@@ -14,9 +14,9 @@ import time
 import uuid
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, Literal
 
-from sqlalchemy import func, literal_column, or_, select
+from sqlalchemy import Select, func, literal_column, or_, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -28,6 +28,7 @@ from app.models import (
     AccessEvent,
     GateCommandRecord,
     GateMalfunctionState,
+    GateStateObservation,
     MaintenanceModeState,
     MissedExitRecoveryAttempt,
     MovementSagaRecord,
@@ -57,7 +58,11 @@ from app.services.ha_presence_contracts import HaCoordinationBusy
 from app.services.ha_presence_reservations import reserve_all_in_session
 from app.services.leaderboard import get_leaderboard_service
 from app.services.notification_runs import NotificationRunStore
-from app.services.resident_location_contracts import LOCATION_UPDATED, LocationRefresh
+from app.services.resident_location_contracts import (
+    LOCATION_UPDATED,
+    PHONE_LOCATION_FOLLOWUP,
+    LocationRefresh,
+)
 from app.services.resident_recovery_evidence import (
     MAX_SAMPLES,
     POLICY_VERSION,
@@ -65,6 +70,7 @@ from app.services.resident_recovery_evidence import (
     evaluate_journey,
     evaluate_refreshed_journey,
     gate_coordinates,
+    location_matches_capture,
     location_sample,
     parse_time,
 )
@@ -189,11 +195,18 @@ async def observe_tracker(entity_id: str, new_state: dict, old_state: dict) -> N
         if not _connected or received_epoch != _epoch:
             await session.rollback()
             return
+        pending = None
+        if sample["distance_m"] + sample["accuracy_m"] <= 150:
+            pending = await session.scalar(select(NotificationActionContext.id).where(
+                NotificationActionContext.person_id == person.id, NotificationActionContext.action == ACTION,
+                NotificationActionContext.consumed_at.is_(None), NotificationActionContext.expires_at > now
+            ).order_by(NotificationActionContext.created_at).limit(1))
         await session.commit()
 
     # Wake hints carry no coordinates and never supply authority themselves.
     from app.services.event_bus import event_bus
-    await event_bus.publish(LOCATION_UPDATED, {"person_id": str(person.id)})
+    await event_bus.publish(LOCATION_UPDATED, {"person_id": str(person.id),
+        **({"pending_arrival": str(pending)} if pending else {})})
 
 
 async def has_conflict(session: AsyncSession, person: Person, vehicle: Vehicle, captured_at: datetime) -> bool:
@@ -230,12 +243,29 @@ async def blockers(session: AsyncSession, *, exclude_saga_id: uuid.UUID | None =
     return None
 
 
+async def gate_moved_since(session: AsyncSession, gate_key: str | None, captured_at: datetime) -> bool:
+    """A subsequent close also proves movement when its predecessor was open."""
+    moving = ("opening", "open", "closing")
+    hit = select(GateStateObservation.id).where(
+        GateStateObservation.gate_entity_id == gate_key,
+        GateStateObservation.observed_at >= captured_at,
+        GateStateObservation.observed_at <= captured_at + PHONE_LOCATION_FOLLOWUP,
+        or_(GateStateObservation.state.in_(moving), GateStateObservation.previous_state.in_(moving)),
+    ).limit(1)
+    return await session.scalar(hit) is not None
+
+
+async def _pending_gate_moved(session: AsyncSession, context: NotificationActionContext) -> bool:
+    return await gate_moved_since(session, context.metadata_.get("gate_key"), context.expires_at - PHONE_LOCATION_FOLLOWUP)
+
+
 async def evaluate_phone(session: AsyncSession, *, person: Person, vehicle: Vehicle,
                          read: Any, config: Any, safety_block: str | None, claim: bool = False,
                          refresh: LocationRefresh | None = None) -> tuple[bool, str, dict]:
     started = time.monotonic()
     from app.services.access.reads import _is_exact_known_vehicle_plate_match
     checks: dict = {"policy_version": POLICY_VERSION, "connection_current": _connected,
+                   "plate_captured_at": read.captured_at.isoformat(),
                    "exact_plate": _is_exact_known_vehicle_plate_match(read) and read.registration_number == vehicle.registration_number}
     now = await session.scalar(select(func.clock_timestamp()))
     if not checks["exact_plate"]:
@@ -265,6 +295,16 @@ async def evaluate_phone(session: AsyncSession, *, person: Person, vehicle: Vehi
         return False, "tracker_disconnected", checks
     if gate_coordinates(config) is None:
         return False, "gate_coordinates_missing", checks
+    ready, reason, evidence = await _current_phone_journey(session, person=person, vehicle=vehicle,
+        config=config, captured_at=read.captured_at, now=now, claim=claim, refresh=refresh if refresh_current else None)
+    checks.update(evidence, phone_evaluation_ms=round((time.monotonic()-started)*1000, 2))
+    return ready, reason, checks
+
+
+async def _current_phone_journey(session: AsyncSession, *, person: Person, vehicle: Vehicle, config: Any,
+                                captured_at: datetime, now: datetime, claim: bool,
+                                refresh: LocationRefresh | None = None) -> tuple[bool, str, dict]:
+    checks: dict = {}
     row = await session.get(ResidentRecoveryJourney, person.id, with_for_update=claim, populate_existing=True)
     if row is None:
         return False, "phone_journey_missing", checks
@@ -279,15 +319,15 @@ async def evaluate_phone(session: AsyncSession, *, person: Person, vehicle: Vehi
         or_(MovementSagaRecord.id.is_(None), MovementSagaRecord.admission_status == "verified"),
         AccessEvent.vehicle_id == vehicle.id,
         AccessEvent.person_id == person.id, AccessEvent.direction == AccessDirection.ENTRY,
-        AccessEvent.decision == AccessDecision.GRANTED, AccessEvent.occurred_at < read.captured_at,
+        AccessEvent.decision == AccessDecision.GRANTED, AccessEvent.occurred_at < captured_at,
         ~AccessEvent.source.ilike("%backfill%")).order_by(AccessEvent.occurred_at.desc()).limit(1))
-    if refresh_current:
+    if refresh is not None:
         ready, reason, evidence = evaluate_refreshed_journey(row.samples, prior_entry_at=prior,
-            captured_at=read.captured_at, now=now, refresh=refresh)
+            captured_at=captured_at, now=now, refresh=refresh)
     else:
         ready, reason, evidence = evaluate_journey(row.samples, prior_entry_at=prior,
-                                                 captured_at=read.captured_at, now=now)
-    checks.update(evidence, phone_evaluation_ms=round((time.monotonic()-started)*1000, 2))
+                                                 captured_at=captured_at, now=now)
+    checks.update(evidence)
     return ready, reason, checks
 
 
@@ -364,7 +404,8 @@ async def record_attempt(session: AsyncSession, *, event: AccessEvent, saga: Mov
 
 async def reserve_approval(session: AsyncSession, *, attempt: MissedExitRecoveryAttempt,
                            person: Person, config: Any, now: datetime) -> None:
-    expires = attempt.occurred_at + timedelta(seconds=120)
+    captured_at = parse_time(attempt.checks.get("plate_captured_at")) or attempt.occurred_at
+    expires = min(attempt.occurred_at, captured_at) + PHONE_LOCATION_FOLLOWUP
     if expires <= now:
         attempt.reason, attempt.outcome = "approval_already_expired", "expired"
         return
@@ -382,6 +423,9 @@ async def reserve_approval(session: AsyncSession, *, attempt: MissedExitRecovery
         NotificationActionContext.person_id == person.id, NotificationActionContext.action == ACTION,
         NotificationActionContext.consumed_at.is_(None), NotificationActionContext.expires_at > now)
         .order_by(NotificationActionContext.created_at).limit(1))
+    if existing and await _pending_gate_moved(session, existing):
+        await _revoke_pending_in_session(session, existing.id, "gate_opened_since_read", stage="gate_observation")
+        existing = None
     if existing:
         if (existing.metadata_ or {}).get("vehicle_id") != str(attempt.vehicle_id):
             attempt.reason = "other_vehicle_request_pending"
@@ -407,6 +451,7 @@ async def reserve_approval(session: AsyncSession, *, attempt: MissedExitRecovery
         registration_number=attempt.registration_number, access_event_id=attempt.event_id,
         person_id=person.id, expires_at=expires, metadata_={"version": POLICY_VERSION,
             "binding": configuration_binding(person, config), "attempt_id": str(attempt.id),
+            "phone_epoch": connection_epoch(), "plate_captured_at": captured_at.isoformat(),
             "vehicle_id": str(attempt.vehicle_id), "gate_key": config.gate_admission_device_key,
             "target_plan": target_plan})
     session.add(context)
@@ -415,9 +460,9 @@ async def reserve_approval(session: AsyncSession, *, attempt: MissedExitRecovery
     attempt.outcome = "awaiting_resident"
     attempt.notification = {"status": "queued", "expires_at": expires.isoformat(),
                             "delivery_id": str(uuid.uuid5(identity, "resident-approval-notification"))}
-    message = (f"We couldn't verify your previous exit for {attempt.registration_number}. "
+    message = (f"We recognised {attempt.registration_number}. Your phone location can still confirm this arrival. "
                "If you're waiting at the top gate, touch and hold this notification, then tap Allow entry. "
-               "This request expires in two minutes after the plate read.")
+               "This request expires two minutes after the plate read.")
     await reserve_mobile_output(session, attempt, person, config, kind="approval", message=message,
                                 expires_at=expires, context_id=identity)
     if person.missed_exit_recovery_expiry_notify_service:
@@ -495,6 +540,8 @@ async def _current_resident_authority(session: AsyncSession, context: Notificati
         LprIngestEvent.access_event_id == original.id))
     if provenance is None or context.expires_at > min(provenance, original.occurred_at)+timedelta(seconds=120):
         raise ValueError("approval_provenance_invalid")
+    if await _pending_gate_moved(session, context):
+        raise ValueError("gate_opened_since_read")
     changed = select(AccessEvent.id).where(AccessEvent.person_id == person.id,
         AccessEvent.decision == AccessDecision.GRANTED, AccessEvent.created_at > original.created_at)
     if metadata.get("recovery_event_id"):
@@ -529,7 +576,7 @@ async def _current_resident_authority(session: AsyncSession, context: Notificati
     return person, vehicle, config
 
 
-class _TapContended(Exception):
+class RecoveryContended(Exception):
     def __init__(self, context_id: uuid.UUID) -> None:
         self.context_id = context_id
 
@@ -548,7 +595,7 @@ async def handle_resident_action(action_id: str, *, gate_intent_factory, execute
             return await _apply_resident_tap(token, gate_intent_factory=gate_intent_factory,
                 execute_gate=execute_gate, finalize_admission=finalize_admission,
                 admission_input_factory=admission_input_factory)
-        except _TapContended as busy:
+        except RecoveryContended as busy:
             delay = next(retry_delays, None)
             if delay is None:
                 await _queue_busy_notice(busy.context_id)
@@ -579,12 +626,31 @@ async def _queue_busy_notice(context_id: uuid.UUID) -> None:
 
 async def _apply_resident_tap(token: str, *, gate_intent_factory, execute_gate,
                               finalize_admission, admission_input_factory) -> bool:
+    context = select(NotificationActionContext).where(NotificationActionContext.token_hash == token_hash(token))
+    return await _apply_recovery_context(context, method="resident_confirmation",
+        gate_intent_factory=gate_intent_factory, execute_gate=execute_gate, finalize_admission=finalize_admission,
+        admission_input_factory=admission_input_factory)
+
+
+async def apply_phone_arrival(context_id: uuid.UUID, *, closed_gate_observed_at: datetime,
+                              gate_intent_factory, execute_gate, finalize_admission, admission_input_factory) -> bool:
+    context = select(NotificationActionContext).where(NotificationActionContext.id == context_id)
+    return await _apply_recovery_context(context, method="phone_automatic", closed_gate_observed_at=closed_gate_observed_at,
+        gate_intent_factory=gate_intent_factory, execute_gate=execute_gate,
+        finalize_admission=finalize_admission, admission_input_factory=admission_input_factory)
+
+
+async def _apply_recovery_context(lookup: Select[tuple[NotificationActionContext]], *, gate_intent_factory,
+                                  execute_gate, finalize_admission, admission_input_factory,
+                                  method: Literal["resident_confirmation", "phone_automatic"],
+                                  closed_gate_observed_at: datetime | None = None) -> bool:
     dispatch = None
+    by_phone = method == "phone_automatic"
+    reason = "phone_return_corroborated" if by_phone else "resident_confirmed_entry"
+    actor = "Access Event Automation" if by_phone else None
     async with AsyncSessionLocal() as session:
-        # Snapshot to locate owner; final checks reload every authority under locks.
-        snapshot = await session.scalar(select(NotificationActionContext).where(
-            NotificationActionContext.token_hash == token_hash(token), NotificationActionContext.action == ACTION))
-        if snapshot is None:
+        snapshot = await session.scalar(lookup.where(NotificationActionContext.action == ACTION))
+        if snapshot is None or snapshot.consumed_at:
             return True
         context_id = snapshot.id
         try:
@@ -603,8 +669,19 @@ async def _apply_resident_tap(token: str, *, gate_intent_factory, execute_gate,
                 event_id = uuid.uuid5(context.id, "resident-recovery-event")
                 saga_id = uuid.uuid5(context.id, "resident-recovery-saga")
                 original = await session.get(AccessEvent, context.access_event_id)
+                if by_phone:
+                    if (closed_gate_observed_at is None or not _connected or context.metadata_.get("phone_epoch") != _epoch
+                            or attempt.checks.get("exact_plate") is not True or attempt.checks.get("gate_state") != "closed"
+                            or not 0 <= (now - closed_gate_observed_at).total_seconds() <= 15):
+                        return True
+                    capture = parse_time(context.metadata_.get("plate_captured_at")) or original.occurred_at
+                    ready, _, evidence = await _current_phone_journey(session, person=person, vehicle=vehicle,
+                        config=config, captured_at=capture, now=now, claim=True)
+                    if not ready:
+                        return True
+                    attempt.checks = {**attempt.checks, **evidence}
                 recovery = {"attempt_id": str(attempt.id), "context_id": str(context.id),
-                    "original_event_id": str(original.id), "authority": "resident_confirmation",
+                    "original_event_id": str(original.id), "authority": method,
                     "prior_exit_unverified": True}
                 event = AccessEvent(id=event_id, vehicle_id=vehicle.id, person_id=person.id,
                     registration_number=vehicle.registration_number, direction=AccessDirection.ENTRY,
@@ -612,25 +689,26 @@ async def _apply_resident_tap(token: str, *, gate_intent_factory, execute_gate,
                     source="resident_missed_exit_recovery", occurred_at=original.occurred_at,
                     timing_classification=TimingClassification.UNKNOWN,
                     raw_payload={"resident_recovery": recovery, "direction_resolution": {
-                        "reason": "resident_confirmed_entry", "missed_exit_recovery": {
-                            "method": "resident_confirmation", "reason": "resident_confirmed_entry"}}})
+                        "reason": reason, "missed_exit_recovery": {
+                            "method": method, "reason": reason}}})
                 saga = MovementSagaRecord(id=saga_id, idempotency_key=f"resident-recovery:{context.id}",
                     source=event.source, occurred_at=event.occurred_at, access_event_id=event.id,
                     person_id=person.id, vehicle_id=vehicle.id, registration_number=vehicle.registration_number,
                     direction=AccessDirection.ENTRY, decision=AccessDecision.GRANTED,
                     state=MovementSagaState.DIRECTION_RESOLVED, gate_command_required=True,
                     intent_payload={"allowed": True, "resident_recovery": recovery},
-                    decision_payload={"reason": "resident_confirmed_entry", "resident_recovery": recovery})
+                    decision_payload={"reason": reason, "resident_recovery": recovery})
                 session.add(event)
                 await session.flush()
                 session.add(saga)
                 await session.flush()
                 context.consumed_at, context.outcome = now, "authorized"
-                context.metadata_ = {**context.metadata_, "recovery_event_id": str(event_id), "saga_id": str(saga_id)}
+                context.metadata_ = {**context.metadata_, "authority": method, "recovery_event_id": str(event_id), "saga_id": str(saga_id)}
                 attempt.recovery_event_id, attempt.saga_id = event_id, saga_id
-                attempt.method, attempt.outcome, attempt.reason = "resident_confirmation", "authorized", "resident_confirmed_entry"
-                attempt.notification = {**attempt.notification, "action_at": now.isoformat()}
-                add_stage(attempt, "resident_action", "authorized", "resident_confirmed_entry", at=now)
+                attempt.method, attempt.outcome, attempt.reason = method, "authorized", reason
+                if not by_phone:
+                    attempt.notification = {**attempt.notification, "action_at": now.isoformat()}
+                add_stage(attempt, "phone_arrival" if by_phone else "resident_action", "authorized", reason, at=now)
                 await invalidate_owner_in_session(session, person.id, event=event)
                 from app.modules.lpr.base import PlateRead
                 from app.services.access.delivery import reserve_observation_outputs
@@ -643,9 +721,9 @@ async def _apply_resident_tap(token: str, *, gate_intent_factory, execute_gate,
                     visitor_pass=None, visitor_pass_mode=None, anomalies=[])
                 from app.services.telemetry import TELEMETRY_CATEGORY_ACCESS, write_audit_log
                 await write_audit_log(session, category=TELEMETRY_CATEGORY_ACCESS,
-                    action=ACTION, actor=person.display_name, target_entity="AccessEvent", target_id=event.id,
+                    action="resident.missed_exit.phone_entry" if by_phone else ACTION, actor=actor or person.display_name, target_entity="AccessEvent", target_id=event.id,
                     outcome="authorized", metadata={"person_id": str(person.id), "original_event_id": str(original.id),
-                         "attempt_id": str(attempt.id), "authority": "resident_confirmation"})
+                         "attempt_id": str(attempt.id), "authority": method})
                 await reserve_initial_publication_in_session(session, event.id)
                 try:
                     chart_origin = await recognition_origin_for_event(session, event)
@@ -662,17 +740,14 @@ async def _apply_resident_tap(token: str, *, gate_intent_factory, execute_gate,
                 isinstance(exc, DBAPIError) and getattr(exc.orig, "sqlstate", None) == "55P03"
             ):
                 await session.rollback()
-                raise _TapContended(context_id) from exc
+                raise RecoveryContended(context_id) from exc
             # Rollback nested domain work; record only bounded reason codes, never a token/error payload.
             reason = str(exc) if isinstance(exc, ValueError) and re.fullmatch(r"[a-z_]{1,120}", str(exc)) else "current_authority_unavailable"
-            context = await session.get(NotificationActionContext, snapshot.id, with_for_update=True, populate_existing=True)
-            if context and not context.consumed_at:
-                context.consumed_at, context.outcome, context.outcome_detail = datetime.now(UTC), "revoked", reason
-                attempt = await session.get(MissedExitRecoveryAttempt, uuid.UUID(context.metadata_["attempt_id"]), with_for_update=True)
-                if attempt:
-                    attempt.outcome, attempt.reason = "expired" if reason == "approval_expired_or_disabled" else "revoked", reason
-                    add_stage(attempt, "resident_action", attempt.outcome, reason)
-                await session.commit()
+            if by_phone and reason != "gate_opened_since_read":
+                return True  # An unavailable automatic proof leaves resident approval available.
+            await _revoke_pending_in_session(session, snapshot.id, reason,
+                                             stage="phone_arrival" if by_phone else "resident_action")
+            await session.commit()
             return True
     if dispatch:
         get_leaderboard_service().wake()
@@ -680,19 +755,37 @@ async def _apply_resident_tap(token: str, *, gate_intent_factory, execute_gate,
         async def authorize_dispatch(session: AsyncSession) -> None:
             await authorize_recovery_dispatch(session, context_id=context_id, event_id=event_id)
         outcome = await execute_gate(gate_intent_factory(
-            reason=f"Resident confirmed entry for {plate} ({name}); prior exit unverified",
-            source="resident_missed_exit_recovery", actor=name, registration_number=plate,
+            reason=f"Phone confirmed return for {plate}" if by_phone else f"Resident confirmed entry for {plate} ({name}); prior exit unverified",
+            source="resident_missed_exit_recovery", actor=actor or name, registration_number=plate,
             event_id=str(event_id), movement_saga_id=str(saga_id), target_device_key=gate_key, target_plan=target_plan,
             idempotency_key=f"gate-command:resident-recovery:{context_id}",
             intent_id=str(uuid.uuid5(context_id, "resident-gate-open")), expires_at=expires,
             automatic_entry_policy=True, authorize_dispatch=authorize_dispatch,
             metadata={"resident_context_id": str(context_id), "person_id": str(snapshot.person_id),
-                      "authority": "resident_confirmation"}))
+                      "authority": method}))
         async with AsyncSessionLocal() as session:
             admission = await finalize_admission(session, saga_id=saga_id, gate_command_id=outcome.command_id)
             await reserve_all_in_session(session, [admission.ha_reservation] if admission.ha_reservation else [])
             await session.commit()
     return True
+
+
+async def _revoke_pending_in_session(session: AsyncSession, context_id: uuid.UUID, reason: str, *, stage: str) -> None:
+    context = await session.get(NotificationActionContext, context_id, with_for_update=True, populate_existing=True)
+    if context is None or context.action != ACTION or context.consumed_at is not None:
+        return
+    context.consumed_at, context.outcome, context.outcome_detail = datetime.now(UTC), "revoked", reason
+    attempt = await session.get(MissedExitRecoveryAttempt, uuid.UUID(context.metadata_["attempt_id"]), with_for_update=True)
+    if attempt:
+        attempt.outcome = "expired" if reason == "approval_expired_or_disabled" else "revoked"
+        attempt.reason = reason
+        add_stage(attempt, stage, attempt.outcome, reason)
+
+
+async def discard_opened_arrival(context_id: uuid.UUID) -> None:
+    async with AsyncSessionLocal() as session:
+        await _revoke_pending_in_session(session, context_id, "gate_opened_since_read", stage="phone_arrival")
+        await session.commit()
 
 
 async def authorize_recovery_dispatch(session: AsyncSession, *, context_id: uuid.UUID,
@@ -715,6 +808,13 @@ async def _authorize_recovery_dispatch_facts(session: AsyncSession, *, context_i
     await _current_resident_authority(session, context, now=now, dispatch=True)
     context = await session.get(NotificationActionContext, context_id,
         with_for_update={"nowait": True}, populate_existing=True)
+    if context.metadata_.get("authority") == "phone_automatic":
+        trip = await session.get(ResidentRecoveryJourney, context.person_id, with_for_update={"nowait": True})
+        capture = parse_time(context.metadata_.get("plate_captured_at"))
+        if (not _connected or context.metadata_.get("phone_epoch") != _epoch or trip is None
+                or trip.epoch != _epoch or trip.claimed_event_id != event_id or trip.latest_at is None
+                or capture is None or not location_matches_capture(trip.latest_at, capture, now)):
+            raise ValueError("recovery_phone_authority_stale")
     if context.action != ACTION or context.outcome != "authorized" or context.metadata_.get("recovery_event_id") != str(event_id):
         raise ValueError("resident_dispatch_revoked")
 
@@ -752,7 +852,7 @@ async def authorize_mobile_output(session: AsyncSession, payload: dict, run_id: 
                     or context.access_event_id != attempt.event_id or context.person_id != person.id
                     or context.notify_service != destination or context.consumed_at or context.expires_at <= now
                     or context.metadata_.get("binding") != origin.get("binding")
-                    or attempt.outcome != "awaiting_resident"):
+                    or attempt.outcome != "awaiting_resident" or await _pending_gate_moved(session, context)):
                 return "recovery_request_resolved"
             expected = uuid.uuid5(context.id, "resident-approval-busy")
         elif origin["kind"] == "expiry":
@@ -760,7 +860,7 @@ async def authorize_mobile_output(session: AsyncSession, payload: dict, run_id: 
             if (context is None or context.id != attempt.action_context_id or context.action != ACTION
                     or context.access_event_id != attempt.event_id or context.person_id != person.id
                     or context.expires_at > now or context.consumed_at or context.outcome
-                    or attempt.outcome != "awaiting_resident"):
+                    or attempt.outcome != "awaiting_resident" or await _pending_gate_moved(session, context)):
                 return "recovery_request_resolved"
             expected = uuid.uuid5(context.id, "resident-expiry-notification")
         elif origin["kind"] == "apology" and attempt.outcome == "verified":
@@ -846,8 +946,13 @@ async def _authorize_automatic_recovery_facts(session: AsyncSession, *, event_id
                              exclude_command_key=f"gate-command:open:default:event:{event.id}")
     if blocked:
         raise ValueError(blocked)
+    captured_at = parse_time((recovery.get("checks") or {}).get("plate_captured_at"))
+    if await gate_moved_since(session, config.gate_admission_device_key, min(captured_at or event.occurred_at, event.occurred_at)):
+        raise ValueError("gate_opened_since_read")
     if recovery.get("method") == "phone_automatic":
         row = await session.get(ResidentRecoveryJourney, person.id, with_for_update={"nowait": True})
+        # The direction read can precede the best plate image in the same debounce window.
         if (not _connected or row is None or row.epoch != _epoch or row.claimed_event_id != event.id
-                or row.latest_at is None or not 0 <= (now-row.latest_at).total_seconds() <= 60):
+                or row.latest_at is None or captured_at is None
+                or not location_matches_capture(row.latest_at, captured_at, now)):
             raise ValueError("recovery_phone_authority_stale")

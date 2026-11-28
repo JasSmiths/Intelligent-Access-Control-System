@@ -122,8 +122,13 @@ owns the durable, one-shot phone request and bounded wait for stale-GPS recovery
 Its typed request binds the resident, plate capture, configuration and tracker
 connection to a 20-second deadline capped by recognition expiry. Notification
 dispatch additionally checks the current window/coordinator lease and destination.
-Committed tracker updates wake the waiter through the event bus; hints carry only
-the resident ID and the waiter re-reads the bounded journey. No SQL transaction
+Committed tracker updates wake the waiter through the event bus. A newly recorded
+near-gate fix can also identify a pending approval context for that resident.
+The [phone arrival worker](../backend/app/services/resident_phone_arrivals.py)
+handles that local update, samples the gate and rechecks the bounded journey.
+It shares the resident confirmation transaction, expiry, command and admission
+owners. The scoped gate history check covers openings followed by a close.
+The worker processes live updates in the same tracker connection epoch. No SQL transaction
 spans the wait. The ordinary three-sample approach policy remains unchanged;
 only an active requested-fix window can use the established-away/near-gate path.
 The [recovery evidence lane](../backend/app/services/access/recovery_evidence_lane.py)

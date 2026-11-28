@@ -48,12 +48,13 @@ async def open_gate_for_access_event(
         if trace
         else None
     )
-    expires_at = await _recognition_expiry(event)
     direction_evidence = (getattr(event, "raw_payload", None) or {}).get("direction_resolution") or {}
     recovery = direction_evidence.get("missed_exit_recovery") or {}
+    phone_gate = recovery.get("method") == "phone_automatic"
+    expires_at = await _recognition_expiry(event, phone_gate=phone_gate)
 
     async def authorize_dispatch(session):
-        await assert_current_recognition_authorization(session, event_id=event.id)
+        await assert_current_recognition_authorization(session, event_id=event.id, phone_gate=phone_gate)
         if recovery:
             from app.services.resident_recovery import authorize_automatic_recovery_dispatch
             await authorize_automatic_recovery_dispatch(session, event_id=event.id)
@@ -101,7 +102,7 @@ async def open_gate_for_access_event(
     return outcome
 
 
-async def _recognition_expiry(event: Any) -> datetime:
+async def _recognition_expiry(event: Any, *, phone_gate: bool = False) -> datetime:
     """Capture the same durable cutoff for every target, including fallbacks.
 
     Missing intake provenance produces an expired intent, retaining a refusal
@@ -110,7 +111,7 @@ async def _recognition_expiry(event: Any) -> datetime:
     """
     async with AsyncSessionLocal() as session:
         try:
-            return await recognition_deadline_for_event(session, event)
+            return await recognition_deadline_for_event(session, event, phone_gate=phone_gate)
         except RecognitionAuthorizationDenied:
             return datetime.min.replace(tzinfo=UTC)
 

@@ -82,6 +82,7 @@ def resolver(monkeypatch, *, schedule_allowed=True):
     monkeypatch.setattr(value, "_classify_timing", AsyncMock(return_value=TimingClassification.UNKNOWN))
     monkeypatch.setattr(recovery, "has_conflict", AsyncMock(return_value=True))
     monkeypatch.setattr(recovery, "blockers", AsyncMock(return_value=None))
+    monkeypatch.setattr(recovery, "gate_moved_since", AsyncMock(return_value=False))
     # The only camera/provider seam is inert in these tests. The final resolver
     # must consume prepared evidence rather than calling a provider in its transaction.
     monkeypatch.setattr(value, "_resolve_duplicate_arrival_with_camera",

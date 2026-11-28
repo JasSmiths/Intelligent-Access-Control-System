@@ -8,10 +8,16 @@ from datetime import UTC, datetime, timedelta
 from itertools import pairwise
 from typing import Any
 
-from app.services.resident_location_contracts import LocationRefresh
+from app.services.resident_location_contracts import PHONE_LOCATION_FOLLOWUP, LocationRefresh
 
-POLICY_VERSION = 1
+POLICY_VERSION = 2
 MAX_SAMPLES = 64
+PHONE_LOCATION_LOOKBACK = timedelta(minutes=5)
+
+
+def location_matches_capture(fix_at: datetime, captured_at: datetime, now: datetime) -> bool:
+    """Match observed phone evidence to the plate's timestamp, including either endpoint."""
+    return fix_at <= now and captured_at - PHONE_LOCATION_LOOKBACK <= fix_at <= captured_at + PHONE_LOCATION_FOLLOWUP
 
 
 def parse_time(value: Any) -> datetime | None:
@@ -73,7 +79,8 @@ def location_sample(new_state: dict, old_state: dict, config: Any, now: datetime
     if not old_state or (lat == finite_number(previous.get("latitude")) and lon == finite_number(previous.get("longitude"))):
         return None, "coordinates_unchanged_or_bootstrap"
     at = parse_time(new_state.get("last_updated"))
-    if at is None or at > now or now - at > timedelta(seconds=60):
+    # The earliest matching fix can reach IACS at the end of a still-pending encounter.
+    if at is None or at > now or now - at > PHONE_LOCATION_LOOKBACK + PHONE_LOCATION_FOLLOWUP:
         return None, "update_timestamp_invalid"
     old_lat, old_lon = finite_number(previous.get("latitude")), finite_number(previous.get("longitude"))
     old_at = parse_time(old_state.get("last_updated"))
@@ -91,7 +98,8 @@ def evaluate_journey(samples: list[dict], *, prior_entry_at: datetime | None,
                      captured_at: datetime, now: datetime) -> tuple[bool, str, dict]:
     checks: dict = {"policy_version": POLICY_VERSION, "sample_count": len(samples),
                     "accuracy_limit_m": 50, "away_threshold_m": 500, "arrival_threshold_m": 150,
-                    "minimum_progress_m": 200, "freshness_limit_s": 60}
+                    "minimum_progress_m": 200, "freshness_limit_s": int(PHONE_LOCATION_LOOKBACK.total_seconds()),
+                    "post_capture_limit_s": int(PHONE_LOCATION_FOLLOWUP.total_seconds())}
     valid = [s for s in samples if parse_time(s.get("at")) is not None]
     if not valid or prior_entry_at is None:
         return False, "prior_entry_or_samples_missing", checks
@@ -108,7 +116,7 @@ def evaluate_journey(samples: list[dict], *, prior_entry_at: datetime | None,
     age_at_decision = (now-latest_at).total_seconds()
     checks.update(latest_age_at_capture_s=age_at_capture, latest_age_at_decision_s=age_at_decision,
                   latest_distance_m=round(latest["distance_m"], 1), latest_accuracy_m=latest["accuracy_m"])
-    if not 0 <= age_at_capture <= 60 or not 0 <= age_at_decision <= 60:
+    if not location_matches_capture(latest_at, captured_at, now):
         return False, "location_stale", checks
     last_away_index = next((i for i in range(len(valid)-1, -1, -1)
                            if valid[i]["distance_m"]-valid[i]["accuracy_m"] >= 500), None)

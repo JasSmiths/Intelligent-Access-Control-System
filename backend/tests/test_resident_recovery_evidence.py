@@ -150,16 +150,26 @@ def test_old_excursion_cannot_be_reused_after_intervening_near_home_arrival():
     assert ready is False
 
 
-@pytest.mark.parametrize("captured_at,now", [
-    (NOW + timedelta(seconds=56), NOW),
-    (NOW, NOW + timedelta(seconds=56)),
-    (NOW - timedelta(seconds=6), NOW),
-    (NOW, NOW - timedelta(seconds=6)),
+@pytest.mark.parametrize("seconds_after_capture,expected", [
+    (-300.000001, False), (-300, True), (0, True), (0.106924, True),
+    (120, True), (120.000001, False),
 ])
-def test_latest_sample_must_be_recent_at_both_capture_and_decision(captured_at, now):
-    ready, reason, _checks = evaluate(return_samples(), captured_at=captured_at, now=now)
-    assert ready is False
-    assert reason == "location_stale"
+def test_phone_fix_matches_either_side_of_plate_capture(seconds_after_capture, expected):
+    latest = NOW - timedelta(seconds=5)
+    capture = latest - timedelta(seconds=seconds_after_capture)
+    decision = max(capture, latest) + timedelta(seconds=1)
+    ready, reason, checks = evaluate(return_samples(), captured_at=capture, now=decision)
+    assert ready is expected
+    assert reason == ("phone_return_corroborated" if expected else "location_stale")
+    assert checks["latest_age_at_capture_s"] == -seconds_after_capture
+    assert checks["freshness_limit_s"] == 300
+    assert checks["post_capture_limit_s"] == 120
+
+
+def test_phone_fix_dated_after_the_decision_is_unusable():
+    latest = NOW - timedelta(seconds=5)
+    assert evaluate(return_samples(), captured_at=latest - timedelta(seconds=1),
+                    now=latest - timedelta(microseconds=1))[:2] == (False, "location_stale")
 
 
 def test_no_prior_entry_or_evidence_before_prior_entry_cannot_repair_an_exit():
@@ -210,11 +220,20 @@ def test_invalid_tracker_coordinates_are_rejected(latitude, longitude):
     assert reason == "invalid_coordinates"
 
 
-@pytest.mark.parametrize("at", [NOW - timedelta(seconds=61), NOW + timedelta(microseconds=1)])
+@pytest.mark.parametrize("at", [NOW - timedelta(minutes=7, microseconds=1), NOW + timedelta(microseconds=1)])
 def test_stale_or_future_tracker_timestamps_are_rejected(at):
     result, reason = evidence.location_sample(state(at=at), state(latitude=51.502), config(), NOW)
     assert result is None
     assert reason == "update_timestamp_invalid"
+
+
+def test_fix_five_minutes_before_capture_can_reach_tracker_at_end_of_encounter():
+    capture = NOW - timedelta(minutes=2)
+    at = capture - timedelta(minutes=5)
+    result, _ = evidence.location_sample(state(at=at), state(latitude=51.502, at=at - timedelta(minutes=1)),
+                                         config(), NOW)
+    assert result is not None and result["at"] == at.isoformat()
+    assert evidence.location_matches_capture(at, capture, NOW)
 
 
 def test_only_coordinate_changes_from_an_existing_gps_tracker_are_evidence():

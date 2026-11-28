@@ -120,6 +120,7 @@ from app.services.movement_fsm import (
     ResolvedMovementWindow,
 )
 from app.services.movement_ledger import get_movement_ledger_repository
+from app.services.resident_phone_arrivals import ResidentPhoneArrivals
 from app.services.settings import RuntimeConfig, get_runtime_config
 from app.services.telemetry import (
     TELEMETRY_CATEGORY_LPR,
@@ -169,6 +170,7 @@ class AccessEventService:
         )
         self._lpr_ingest_repository = LprIngestRepository()
         self._started_at: datetime | None = None
+        self._phone_arrivals = ResidentPhoneArrivals()
         self._last_heartbeat_at: datetime | None = None
         self._last_processed_at: datetime | None = None
         self._last_error: str | None = None
@@ -189,6 +191,7 @@ class AccessEventService:
         event_bus.subscribe(self._handle_local_realtime_event,
             event_types=frozenset({"gate.state_changed"}))
         self._worker = asyncio.create_task(self._process_queue(), name="lpr-durable-coordinator")
+        self._phone_arrivals.start()
         self._wake.set()
         logger.info("access_event_service_started")
 
@@ -202,6 +205,7 @@ class AccessEventService:
         await drain_owned(self._cleanup)
 
     async def _stop_owned(self) -> None:
+        await self._phone_arrivals.stop()
         if self._worker is not None:
             if not self._worker.done() and not self._worker.cancelling():
                 self._worker.cancel()

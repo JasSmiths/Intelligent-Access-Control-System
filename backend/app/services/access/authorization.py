@@ -26,8 +26,9 @@ from app.models import (
     SystemSetting,
     Vehicle,
 )
-from app.models.enums import AccessDecision
+from app.models.enums import AccessDecision, AccessDirection
 from app.services.access.reads import VISITOR_PASS_PAYLOAD_KEY
+from app.services.resident_location_contracts import PHONE_LOCATION_FOLLOWUP
 from app.services.schedules import evaluate_vehicle_schedule
 from app.services.settings import get_runtime_config_for_session
 from app.services.visitor_passes import get_visitor_pass_service
@@ -100,8 +101,23 @@ async def recognition_origin_for_event(session: AsyncSession, event: AccessEvent
     return received_at
 
 
-async def recognition_deadline_for_event(session: AsyncSession, event: AccessEvent) -> datetime:
-    return recognition_deadline(event.occurred_at, await recognition_origin_for_event(session, event))
+async def recognition_deadline_for_event(session: AsyncSession, event: AccessEvent, *, phone_gate: bool = False) -> datetime:
+    received_at = await recognition_origin_for_event(session, event)
+    if phone_gate:
+        recovery = ((event.raw_payload or {}).get("direction_resolution") or {}).get("missed_exit_recovery") or {}
+        checks = recovery.get("checks") or {}
+        if (event.decision != AccessDecision.GRANTED or event.direction != AccessDirection.ENTRY
+                or not event.vehicle_id or not event.person_id or recovery.get("method") != "phone_automatic"
+                or checks.get("exact_plate") is not True or not checks.get("plate_captured_at")):
+            raise RecognitionAuthorizationDenied("Verified resident phone recovery is required.")
+        try:
+            captured = datetime.fromisoformat(checks["plate_captured_at"])
+        except (TypeError, ValueError) as exc:
+            raise RecognitionAuthorizationDenied("Resident phone recovery has an invalid plate timestamp.") from exc
+        if captured.tzinfo is None:
+            raise RecognitionAuthorizationDenied("Resident phone recovery requires a timezone.")
+        return min(event.occurred_at, captured, received_at) + PHONE_LOCATION_FOLLOWUP
+    return recognition_deadline(event.occurred_at, received_at)
 
 
 async def assert_current_recognition_authorization(
@@ -110,6 +126,7 @@ async def assert_current_recognition_authorization(
     event_id: uuid.UUID | str,
     allow_vehicle_schedule_override: bool = False,
     now: datetime | None = None,
+    phone_gate: bool = False,
 ) -> RecognitionDispatchCheckpoint:
     """Hold current authority through the caller's durable hardware checkpoint.
 
@@ -123,6 +140,7 @@ async def assert_current_recognition_authorization(
         allow_vehicle_schedule_override=allow_vehicle_schedule_override,
         now=now,
         hardware=True,
+        phone_gate=phone_gate,
     )
 
 
@@ -155,6 +173,7 @@ async def _authorize(
     allow_vehicle_schedule_override: bool,
     now: datetime | None,
     hardware: bool,
+    phone_gate: bool = False,
 ) -> RecognitionDispatchCheckpoint:
     try:
         # RELEASE SAVEPOINT retains successful row locks until the outer attempt
@@ -166,6 +185,7 @@ async def _authorize(
                 allow_vehicle_schedule_override=allow_vehicle_schedule_override,
                 now=now,
                 hardware=hardware,
+                phone_gate=phone_gate,
             )
     except DBAPIError as exc:
         if getattr(exc.orig, "sqlstate", None) == "55P03":
@@ -182,6 +202,7 @@ async def _current_facts(
     allow_vehicle_schedule_override: bool,
     now: datetime | None,
     hardware: bool,
+    phone_gate: bool = False,
 ) -> RecognitionDispatchCheckpoint:
     checked_at = now or await session.scalar(select(func.clock_timestamp()))
     try:
@@ -203,8 +224,10 @@ async def _current_facts(
         or payload.get("skip_automation_actions")
     ):
         raise RecognitionAuthorizationDenied("Historical observations cannot initiate hardware.")
-    deadline = await recognition_deadline_for_event(session, event)
+    deadline = await recognition_deadline_for_event(session, event, phone_gate=phone_gate)
     if hardware and checked_at > deadline:
+        if phone_gate:
+            raise RecognitionAuthorizationDenied("The resident phone arrival window expired.")
         raise RecognitionAuthorizationDenied("Recognition is older than 60 seconds.")
     visitor_id = None
     if event.vehicle_id:

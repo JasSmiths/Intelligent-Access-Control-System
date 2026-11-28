@@ -3,10 +3,11 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 
 LOCATION_UPDATED = "resident.location_updated"
 LOCATION_REFRESH_TRIGGER = "resident_location_refresh"
+PHONE_LOCATION_FOLLOWUP = timedelta(minutes=2)
 
 
 @dataclass(frozen=True)

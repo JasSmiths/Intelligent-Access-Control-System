@@ -227,7 +227,20 @@ historical saga committed presence and its separate successful operator audit
 identifies that event. A newer live movement takes precedence. Historical repair
 itself sends no hardware commands.
 
-When that resident's recorded GPS location is stale, a live authorised plate
+For automatic missed-exit recovery, the last observed GPS fix in a qualifying
+journey can be timestamped from five minutes before plate capture through two
+minutes after it. IACS checks the fix against the plate timestamp and rejects a
+fix timestamped later than the current decision.
+
+If IACS has already asked the resident to approve the arrival, a newly received
+near-gate fix can complete that same encounter until its two-minute expiry.
+The gate must currently be closed. An observed opening or closing of the
+configured admission gate since capture invalidates the encounter, even if the
+gate is closed again. The phone and the approval button consume the same
+single-use request. The audit records which one authorised entry. Ordinary
+plate-triggered commands retain their 60-second deadline.
+
+When an older GPS fix is stale or still lacks evidence of arrival, a live authorised plate
 observation can reserve one silent Home Assistant `request_location_update`
 notification through the existing notification journal. Requests coalesce across
 the resident's vehicles for one minute. Other residents' plates can proceed

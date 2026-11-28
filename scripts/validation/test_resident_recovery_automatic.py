@@ -9,6 +9,8 @@ from test_recovery_boundaries import isolated_resources as isolated_resources
 import asyncio
 import json
 import statistics
+import time
+import tracemalloc
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -17,10 +19,10 @@ import uuid
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import delete, func, select, text
+from sqlalchemy import delete, event as sql_event, func, select, text
 
 from app.db.session import AsyncSessionLocal
-from app.models import (AccessEvent, Anomaly, NotificationRun, LprIngestEvent, MissedExitRecoveryAttempt,
+from app.models import (AccessEvent, Anomaly, GateStateObservation, NotificationRun, LprIngestEvent, MissedExitRecoveryAttempt,
                         MovementSagaRecord, Person, Presence, ResidentRecoveryJourney,
                         SystemSetting, Vehicle)
 from app.models.enums import AccessDecision, AccessDirection, PresenceState, TimingClassification
@@ -28,6 +30,7 @@ from app.modules.gate.base import CommandDelivery, GateState
 from app.modules.lpr.base import PlateRead
 from app.services import resident_recovery as recovery
 from app.services import resident_location_refresh as location
+from app.services import resident_phone_arrivals as arrivals
 from app.services import notifications
 from app.services.access import recovery_camera as motion_camera
 from app.modules.unifi_protect.client import ProtectMedia
@@ -113,13 +116,13 @@ class Harness:
             detail="Synthetic no-send; final authority checked", started_at=now, completed_at=now,
             command_id=None, delivery=CommandDelivery.NOT_SENT, reconciliation_required=False)
 
-    async def execute(self, read):
+    async def execute(self, read, *, direction_read=None):
         async with AsyncSessionLocal() as session:
             identity = uuid.UUID(read.raw_payload[LPR_INGEST_EVENT_PAYLOAD_KEY]["id"])
             if (await session.get(LprIngestEvent, identity)).status == "succeeded":
                 return None
         async with claimed_window(read) as (window, claim):
-            return await self.service.execute(window, claim=claim, read=read, direction_read=read,
+            return await self.service.execute(window, claim=claim, read=read, direction_read=direction_read or read,
                 runtime=await self.current_runtime(), trace=Trace(),
                 finalize_started_at=datetime.now(UTC), webhook_trace={})
 
@@ -139,7 +142,7 @@ async def connect(runtime):
 @pytest_asyncio.fixture(autouse=True)
 async def h(isolated_resources, monkeypatch):
     async with AsyncSessionLocal() as session:
-        await session.execute(text("TRUNCATE lpr_coordinator_state, ha_presence_effect_resolutions, ha_presence_effects, ha_presence_targets, ha_presence_desired, ha_presence_coordinator, access_chart_dirty_state, people, vehicles, access_events, movement_sagas, movement_sessions, lpr_ingest_events, notification_action_contexts, notification_runs CASCADE"))
+        await session.execute(text("TRUNCATE gate_state_observations, lpr_coordinator_state, ha_presence_effect_resolutions, ha_presence_effects, ha_presence_targets, ha_presence_desired, ha_presence_coordinator, access_chart_dirty_state, people, vehicles, access_events, movement_sagas, movement_sessions, lpr_ingest_events, notification_action_contexts, notification_runs CASCADE"))
         session.add_all([SystemSetting(key=key, category="missed_exit_recovery", value={"plain": value},
             is_secret=False) for key, value in SETTINGS.items()])
         await session.commit()
@@ -163,7 +166,7 @@ async def h(isolated_resources, monkeypatch):
             await session.commit()
 
 
-async def seed(h, *, trip=True):
+async def seed(h, *, trip=True, arrival_age=5):
     async with AsyncSessionLocal() as session:
         now = await session.scalar(select(func.clock_timestamp()))
         person = Person(display_name="Synthetic automatic owner", is_active=True,
@@ -185,11 +188,12 @@ async def seed(h, *, trip=True):
         session.add(Presence(person_id=person.id, state=PresenceState.PRESENT,
             last_changed_at=entries[0].occurred_at, last_event_id=entries[0].id))
         if trip:
-            samples = [{"at": (now-timedelta(seconds=age)).isoformat(), "distance_m": distance,
-                "accuracy_m": 20} for age,distance in [(420,1500), (120,700), (60,350), (5,100)]]
+            arrival = now - timedelta(seconds=arrival_age)
+            samples = [{"at": (arrival-timedelta(seconds=age)).isoformat(), "distance_m": distance,
+                "accuracy_m": 20} for age,distance in [(415,1500), (115,700), (55,350), (0,100)]]
             session.add(ResidentRecoveryJourney(person_id=person.id, epoch=recovery._epoch,
                 binding=configuration_binding(person, await h.runtime(session)), samples=samples,
-                latest_at=now-timedelta(seconds=5)))
+                latest_at=arrival))
         await session.commit()
         return SimpleNamespace(person=person, vehicles=vehicles, now=now)
 
@@ -226,6 +230,23 @@ async def trip_for(item):
         return await session.get(ResidentRecoveryJourney, item.person.id)
 
 
+@pytest.mark.parametrize("arrival_age,capture_age,direction_offset", [(290, 0, 0), (0, 2, 0), (0, 75, 0), (301, 0, 2)])
+async def test_phone_timing_reaches_final_gate_authorization(h, arrival_age, capture_age, direction_offset):
+    item = await seed(h, arrival_age=arrival_age)
+    read = await plate_read(h, item, capture_age=capture_age)
+    direction = replace(read, captured_at=read.captured_at - timedelta(seconds=direction_offset))
+    event_id = await h.execute(read, direction_read=direction)
+    assert h.authorized == [event_id], h.refusals
+    assert len(h.intents) == 1
+    attempt, = await rows(MissedExitRecoveryAttempt)
+    assert attempt.method == "phone_automatic" and attempt.action_context_id is None
+    assert not [run for run in await rows(NotificationRun) if run.trigger_event == location.TRIGGER]
+    if capture_age > 60:
+        async with AsyncSessionLocal() as session:
+            with pytest.raises(authorization.RecognitionAuthorizationDenied, match="60 seconds"):
+                await authorization.assert_current_recognition_authorization(session, event_id=event_id)
+
+
 async def gps_state(latitude):
     async with AsyncSessionLocal() as session:
         now = await session.scalar(select(func.clock_timestamp()))
@@ -249,6 +270,189 @@ async def fresh_fix(item):
     old["last_updated"] = (item.now-timedelta(seconds=140)).isoformat()
     await recovery.observe_tracker(item.person.missed_exit_recovery_tracker_entity_id,
                                    await gps_state(51.00006), old)
+
+
+async def pending_phone_arrival(h, *, read_age=75):
+    item = await seed(h)
+    async with AsyncSessionLocal() as session:
+        journey = await session.get(ResidentRecoveryJourney, item.person.id)
+        journey.samples = [{"at": (item.now - timedelta(seconds=age)).isoformat(), "distance_m": metres,
+            "accuracy_m": 3} for age, metres in [(600, 1800), (186, 700), (120, 330)]]
+        journey.latest_at = item.now - timedelta(seconds=120)
+        await session.commit()
+    read = await plate_read(h, item, capture_age=read_age)
+    await h.execute(read)
+    attempt, = await rows(MissedExitRecoveryAttempt)
+    assert attempt.outcome == "awaiting_resident" and not h.intents
+    return item, attempt.action_context_id
+
+
+async def open_and_close(gate_key):
+    async with AsyncSessionLocal() as session:
+        now = await session.scalar(select(func.clock_timestamp()))
+        for seconds, state, previous in [(2, "open", "closed"), (1, "closed", "open")]:
+            session.add(GateStateObservation(gate_entity_id=gate_key, observed_at=now-timedelta(seconds=seconds),
+                state=state, previous_state=previous, source="synthetic"))
+        await session.commit()
+
+
+@pytest.mark.parametrize("gate_cycle", [None, "synthetic_entry", "unrelated_gate"])
+async def test_late_phone_fix_consumes_original_encounter_only_if_gate_stayed_closed(h, monkeypatch, gate_cycle):
+    from test_resident_recovery import inert_command, invoke_action
+    from app.services import event_bus as events, gate_commands
+
+    item, context_id = await pending_phone_arrival(h)
+    bus = events.EventBus(redis_url="")
+    monkeypatch.setattr(events, "event_bus", bus)
+    monkeypatch.setattr(arrivals, "event_bus", bus)
+    if gate_cycle:
+        await open_and_close(gate_cycle)
+    send = AsyncMock(side_effect=inert_command)
+    monkeypatch.setattr(arrivals, "get_gate_controller", lambda _: SimpleNamespace(
+        current_state=AsyncMock(return_value=GateState.CLOSED)))
+    coordinator = lambda: SimpleNamespace(execute_open=send)
+    monkeypatch.setattr(arrivals, "get_gate_command_coordinator", coordinator)
+    monkeypatch.setattr(gate_commands, "get_gate_command_coordinator", coordinator)
+
+    finished = asyncio.Event()
+    complete = arrivals.complete_phone_arrival
+    async def complete_and_signal(identity):
+        await complete(identity)
+        finished.set()
+    monkeypatch.setattr(arrivals, "complete_phone_arrival", complete_and_signal)
+    worker = arrivals.ResidentPhoneArrivals()
+    worker.start()
+    try:
+        await fresh_fix(item)
+        await asyncio.wait_for(finished.wait(), timeout=5)
+    finally:
+        await worker.stop()
+    attempt, = await rows(MissedExitRecoveryAttempt)
+    if gate_cycle == "synthetic_entry":
+        assert attempt.reason == "gate_opened_since_read" and attempt.recovery_event_id is None
+    else:
+        assert attempt.method == "phone_automatic" and attempt.recovery_event_id
+        assert send.await_count == 1
+        assert send.await_args.args[0].metadata["authority"] == "phone_automatic"
+        assert attempt.checks["latest_age_at_capture_s"] < -60
+    await invoke_action(recovery.PREFIX + recovery.token_for(context_id))
+    await complete(context_id)
+    assert send.await_count == (0 if gate_cycle == "synthetic_entry" else 1)
+
+
+async def test_resident_tap_racing_late_phone_fix_issues_one_command(h, monkeypatch):
+    from test_resident_recovery import inert_command, invoke_action
+    from app.services import gate_commands
+
+    item, context_id = await pending_phone_arrival(h)
+    await fresh_fix(item)
+    send = AsyncMock(side_effect=inert_command)
+    monkeypatch.setattr(gate_commands, "get_gate_command_coordinator", lambda: SimpleNamespace(execute_open=send))
+    monkeypatch.setattr(arrivals, "get_gate_command_coordinator", gate_commands.get_gate_command_coordinator)
+    monkeypatch.setattr(arrivals, "get_gate_controller", lambda _: SimpleNamespace(
+        current_state=AsyncMock(return_value=GateState.CLOSED)))
+    await asyncio.gather(arrivals.complete_phone_arrival(context_id),
+                         invoke_action(recovery.PREFIX + recovery.token_for(context_id)))
+    send.assert_awaited_once()
+    attempt, = await rows(MissedExitRecoveryAttempt)
+    assert attempt.recovery_event_id and attempt.method in {"phone_automatic", "resident_confirmation"}
+
+
+async def test_gate_cycle_between_phone_decision_and_dispatch_refuses_command(h):
+    item = await seed(h)
+    event_id = await h.execute(await plate_read(h, item, capture_age=10))
+    assert h.authorized == [event_id]
+    await open_and_close("synthetic_entry")
+    with pytest.raises(ValueError, match="gate_opened_since_read"):
+        await h.assert_dispatch(h.intents[0])
+
+
+async def test_new_read_after_gate_cycle_gets_its_own_approval(h, monkeypatch):
+    item, first_context = await pending_phone_arrival(h)
+    await open_and_close("synthetic_entry")
+    async def no_new_fix(refresh):
+        return replace(refresh, expires_at=datetime.now(UTC))
+    monkeypatch.setattr(execution, "wait_for_location", no_new_fix)
+    fresh_event = await h.execute(await plate_read(h, item))
+    attempts = await rows(MissedExitRecoveryAttempt)
+    previous = next(row for row in attempts if row.action_context_id == first_context)
+    current = next(row for row in attempts if row.event_id == fresh_event)
+    assert previous.outcome == "revoked" and previous.reason == "gate_opened_since_read"
+    assert current.outcome == "awaiting_resident"
+    assert current.action_context_id is not None and current.action_context_id != first_context
+
+
+async def test_gate_history_cost_with_an_uninterrupted_arrival(h, tmp_path):
+    # Compare the previous safety checks with those same checks plus gate continuity.
+    report = []
+    async with AsyncSessionLocal() as session:
+        connection = await session.connection()
+        captured = await session.scalar(select(func.clock_timestamp()))
+        for population in (250, 25000):
+            await session.execute(text("DELETE FROM gate_state_observations"))
+            await session.execute(text("""
+                INSERT INTO gate_state_observations
+                    (id, gate_entity_id, state, observed_at, source, created_at, updated_at)
+                SELECT gen_random_uuid(), 'synthetic_entry', CASE WHEN n % 2 = 0 THEN 'open' ELSE 'closed' END,
+                       CAST(:captured AS timestamptz) - n * interval '1 second', 'synthetic', now(), now()
+                FROM generate_series(1, :population) n
+            """), {"captured": captured, "population": population})
+            await session.execute(text("ANALYZE gate_state_observations"))
+            metrics = {}
+            for extended in (False, True):
+                elapsed = []
+                tracemalloc.start()
+                try:
+                    for _ in range(5):
+                        started = time.perf_counter()
+                        reason = await recovery.blockers(session)
+                        if extended and await recovery.gate_moved_since(session, "synthetic_entry", captured):
+                            reason = "gate_opened_since_read"
+                        elapsed.append((time.perf_counter() - started) * 1000)
+                        assert reason is None
+                    metrics["with_history" if extended else "before"] = {
+                        "median_ms": statistics.median(elapsed), "peak_python_bytes": tracemalloc.get_traced_memory()[1],
+                        "result_json_bytes": len(json.dumps(reason).encode())}
+                finally:
+                    tracemalloc.stop()
+            queries = []
+            def capture(_conn, _cursor, statement, parameters, _context, _many):
+                queries.append((statement, parameters))
+            sql_event.listen(connection.sync_connection, "before_cursor_execute", capture)
+            try:
+                assert not await recovery.gate_moved_since(session, "synthetic_entry", captured)
+            finally:
+                sql_event.remove(connection.sync_connection, "before_cursor_execute", capture)
+            (statement, parameters), = queries
+            plan = (await connection.exec_driver_sql("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + statement,
+                                                      parameters)).scalar_one()
+            if isinstance(plan, str):
+                plan = json.loads(plan)
+            assert plan[0]["Plan"]["Actual Rows"] == 0
+            if population == 25000:
+                assert "Index" in json.dumps(plan)
+            report.append({"historical_gate_observations": population, "additional_queries": len(queries),
+                           "metrics": metrics, "plan": plan})
+    (tmp_path / "resident-gate-history-cost.json").write_text(json.dumps(report, indent=2))
+
+
+async def test_open_gate_sample_discards_pending_encounter_even_before_history_arrives(h, monkeypatch):
+    from test_resident_recovery import invoke_action
+    from app.services import gate_commands
+
+    item, context_id = await pending_phone_arrival(h)
+    await fresh_fix(item)
+    state = AsyncMock(side_effect=[GateState.OPENING, GateState.CLOSED])
+    monkeypatch.setattr(arrivals, "get_gate_controller", lambda _: SimpleNamespace(current_state=state))
+    send = AsyncMock()
+    monkeypatch.setattr(arrivals, "get_gate_command_coordinator", lambda: SimpleNamespace(execute_open=send))
+    monkeypatch.setattr(gate_commands, "get_gate_command_coordinator", arrivals.get_gate_command_coordinator)
+    await arrivals.complete_phone_arrival(context_id)
+    await arrivals.complete_phone_arrival(context_id)
+    await invoke_action(recovery.PREFIX + recovery.token_for(context_id))
+    attempt, = await rows(MissedExitRecoveryAttempt)
+    assert attempt.reason == "gate_opened_since_read" and attempt.outcome == "revoked"
+    send.assert_not_awaited()
 
 
 async def test_requested_fix_completes_admission_and_request_is_single_use(h, monkeypatch):

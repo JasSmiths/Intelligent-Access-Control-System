@@ -249,17 +249,28 @@ class AccessEvidenceResolver:
         if (not external_admission and person and vehicle
                 and getattr(runtime, "missed_exit_recovery_enabled", False)
                 and getattr(person, "missed_exit_recovery_enabled", False)):
-            from app.services.resident_recovery import blockers, evaluate_phone, has_conflict
+            from app.services.resident_recovery import (
+                blockers,
+                evaluate_phone,
+                gate_moved_since,
+                has_conflict,
+            )
             candidate_presence = await self._presence_state_for_person(session, person)
             observation_state = coerce_gate_state(gate_observation_from_read(direction_read).get("state"))
             relevant_conflict = self._movement_direction_fsm.recovery_conflict_is_relevant(
                 observation_state, candidate_presence, explicit_direction_from_read(direction_read))
             if relevant_conflict and await has_conflict(session, person, vehicle, read.captured_at):
                 safety_block = await blockers(session)
+                if not safety_block and await gate_moved_since(session, runtime.gate_admission_device_key,
+                                                              min(read.captured_at, direction_read.captured_at)):
+                    safety_block = "gate_opened_since_read"
                 ready, reason, checks = (await evaluate_phone(session, person=person, vehicle=vehicle,
                     read=direction_read, config=runtime, safety_block=safety_block, claim=not probe_camera, refresh=location_refresh) if allowed else
                     (False, "schedule_or_identity_denied", {"exact_plate": _is_exact_known_vehicle_plate_match(read) and read.registration_number == vehicle.registration_number}))
-                if probe_location and allowed and not ready and reason == "location_stale":
+                # An older away fix can be within the capture window and still need a near-gate update.
+                if probe_location and allowed and not ready and reason in {
+                    "location_stale", "approach_not_established", "outside_gate_proximity",
+                }:
                     raise LocationRefreshRequired(person, vehicle)
                 recovery = {"ready": ready, "reason": reason, "checks": checks, "method": "none",
                             "approval_eligible": False}

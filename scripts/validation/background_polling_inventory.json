@@ -148,6 +148,12 @@
       "purpose": "During a single outstanding silent phone request, recheck its indexed journal checkpoint every half second until delivery or the original recognition deadline."
     },
     {
+      "path": "backend/app/services/resident_phone_arrivals.py",
+      "timer_sites": 1,
+      "classification": "bounded_request",
+      "purpose": "A live near-gate update for a pending encounter retries an unavailable gate reading or lock contention after 100 and 300 milliseconds."
+    },
+    {
       "path": "backend/app/services/resident_recovery.py",
       "timer_sites": 1,
       "classification": "bounded_request",

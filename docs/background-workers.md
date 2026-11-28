@@ -71,6 +71,11 @@ window only releases its remaining dependencies during restart.
 [Evidence worker](../backend/app/services/access/recovery_evidence_lane.py)
 and [durable queue](../backend/app/services/access/recovery_queue.py).
 
+A committed near-gate fix wakes the [resident phone arrival worker](../backend/app/services/resident_phone_arrivals.py)
+when a resident has a pending encounter. It checks the configured gate and the
+original two-minute expiry. Gate movement retires the read. The worker retries a
+transient state or lock failure twice and performs no periodic idle scans.
+
 
 Visitor processing uses up to three indexed claims for scheduled starts, active
 expiries and malformed explicit windows, sharing a total 25-row lock budget.

@@ -160,7 +160,8 @@ class MovementDirectionFSM:
         if clear_motion and intent.camera_direction == AccessDirection.ENTRY and eligible:
             return RecoveryDirectionDecision(AccessDirection.ENTRY, True, ready, "camera_confirmed_entry", method="camera_automatic")
         approval = bool(intent.allowed and intent.exact_plate and reason not in {
-            "maintenance_mode", "gate_malfunction", "unresolved_gate_command", "unresolved_entry", "departure_evidence"})
+            "maintenance_mode", "gate_malfunction", "unresolved_gate_command", "unresolved_entry", "departure_evidence",
+            "gate_opened_since_read"})
         return RecoveryDirectionDecision(AccessDirection.ENTRY, False, ready, reason, approval_eligible=approval)
 
     def resolve(self, intent: MovementIntent) -> MovementDecision:
