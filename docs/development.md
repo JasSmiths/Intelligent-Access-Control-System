@@ -256,9 +256,10 @@ SQLAlchemy stays on the patched 2.0 line (`>=2.0.58,<2.1`). Review transaction
 and fixture ownership separately before changing this dependency bound; retain
 the supported recovery expiry and rollback assertions.
 
-Use the [isolated validation harness](validation.md) for backend regression.
-Use full mode for backend regression; add `--database-restore` only when the user
-explicitly requests the synthetic restore rehearsal.
+Use the [isolated validation harness](validation.md#fast-feedback-while-editing)
+for local backend drafts. Select the tests that exercise the change. Reserve
+[full validation](validation.md#release-and-ci) for release, CI or an explicit
+request. Add `--database-restore` only when the user requests a restore rehearsal.
 If backend source is mounted into a running installation, report that constraint
 before editing it; do not create a branch or worktree automatically. Existing
 installation startup, deployment, production migration, provider sends, and hardware tests require
@@ -279,7 +280,12 @@ and, for a hot path, how read/query count, retained history and payload size sca
 Extend an existing owner when its responsibility fits; a new feature should not
 require copying policy into routes, the shell, vendor modules or multiple facades.
 
-During implementation, use [focused validation](validation.md#fast-feedback-while-editing) for the affected tests. At handoff, report the local full result or the [verified CI run](validation.md#count-an-existing-ci-result) for the exact committed source.
+Treat an ordinary edit as a local draft. Hand it back with the affected tests,
+their results and any coverage still outstanding. A draft can be uncommitted.
+Committing or pushing alone does not require a second local run or waiting on CI.
+Before release or deployment, report full results for the exact candidate or the
+[verified CI run](validation.md#count-an-existing-ci-result) for clean committed
+source. Keep deployment authorization separate.
 
 Before handing off a change, review the complete implementation against these
 requirements and fix concrete issues found:

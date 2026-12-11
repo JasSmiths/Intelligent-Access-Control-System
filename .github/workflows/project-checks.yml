@@ -56,17 +56,16 @@ jobs:
         run: >-
           python3 scripts/validation/runtime_pdf_smoke.py --image iacs-backend:ci-runtime
           --evidence-root "${{ runner.temp }}/iacs-runtime-pdf-evidence"
-      - name: Run the same isolated locked checks as local development
+      - name: Run full isolated validation
         env:
           VALIDATION_EVENT: ${{ github.event_name }}
           DATABASE_RESTORE_REQUESTED: ${{ inputs.database_restore }}
         run: |
-          restore_args=()
+          validation_args=(--evidence-root "${{ runner.temp }}/iacs-evidence")
           if [[ "$VALIDATION_EVENT" == "workflow_dispatch" && "$DATABASE_RESTORE_REQUESTED" == "true" ]]; then
-            restore_args+=(--database-restore)
+            validation_args+=(--database-restore)
           fi
-          python3 scripts/validation/validate.py --mode full --allow-downloads \
-            --evidence-root "${{ runner.temp }}/iacs-evidence" "${restore_args[@]}"
+          python3 scripts/validation/validate.py --mode full --allow-downloads "${validation_args[@]}"
       - name: Select named validation evidence without test scratch
         if: always()
         run: >-

@@ -152,9 +152,12 @@ class HarnessSafetyTests(unittest.TestCase):
         self.assertEqual(arguments(['--no-migrations', '--reuse-dependencies', '/temporary/deps']).mode, 'db-free')
 
     def test_runtime_modes_require_dependency_authorization(self):
-        with patch('sys.stderr'), self.assertRaises(SystemExit):
-            arguments([])
-        self.assertEqual(arguments(['--allow-downloads']).mode, 'full')
+        for flags, mode in ((['--test', 'backend/tests/test_plate_lookup.py'], 'focused'),
+                            (['--mode', 'full'], 'full'), (['--mode', 'db-free'], 'db-free')):
+            with self.subTest(mode=mode):
+                with patch('sys.stderr'), self.assertRaises(SystemExit):
+                    arguments(flags)
+                self.assertEqual(arguments([*flags, '--allow-downloads']).mode, mode)
 
     def test_db_free_mode_rejects_schema_dependent_requests(self):
         for flag in ('--diagnostic', '--persistence-test', '--schema-check'):
@@ -162,8 +165,10 @@ class HarnessSafetyTests(unittest.TestCase):
                 arguments(['--mode', 'db-free', '--reuse-dependencies', '/temporary/deps', flag, 'scripts/validation/test_probe.py'])
 
     def test_conflicting_safe_mode_aliases_are_rejected(self):
-        with patch('sys.stderr'), self.assertRaises(SystemExit):
-            arguments(['--check-only', '--no-migrations'])
+        for flags in (['--check-only', '--no-migrations'], ['--mode', 'full', '--check-only'],
+                      ['--mode', 'full', '--no-migrations']):
+            with self.subTest(flags=flags), patch('sys.stderr'), self.assertRaises(SystemExit):
+                arguments([*flags, '--allow-downloads'])
 
     def test_evidence_and_reuse_paths_cannot_overlap_production_binds(self):
         production = {'containers': [{'Mounts': [{'Type': 'bind', 'Source': str(self.root / 'live')}]}]}

@@ -104,15 +104,21 @@ Read only the guides relevant to the task:
 ## Required checks
 
 - Docs only: check links, source paths/commands, and `git diff --check`.
-- Frontend only: `cd frontend && npm run build && npm test`; follow validation's
-  browser checks when interaction or layout changes.
-- Backend, schema, or cross-system: iterate with `--mode focused --test FILE[::NODE]`
-  and a verified dependency preparation. At handoff run the full isolated harness
-  with `--mode full` and `--reuse-dependencies` or `--allow-downloads`, or for
-  a clean committed checkout use `python3 scripts/validation/ci_receipt.py verify`
-  and retain its successful Project Checks run URL. Use local full validation for
-  uncommitted code or when matching CI proof is unavailable. See the validation guide.
-  It includes source, backend/frontend, migration, persistence and diagnostic checks.
+- Frontend changes: `cd frontend && npm run build && npm test` and the applicable
+  [browser checks](docs/validation.md#frontend-browser-checks).
+- Local edits are drafts by default. For backend, schema or cross-system drafts
+  run [focused checks](docs/validation.md#fast-feedback-while-editing) with
+  `python3 scripts/validation/validate.py --test FILE[::NODE]` and explicit
+  dependency reuse or downloads. Group related targets in one run. Include
+  isolated database tests for persistence or migration changes. Report the
+  selection, results and gaps. Stop there for a draft, even on a dirty checkout.
+  Do not launch full checks or wait for CI just to hand back local edits.
+- Before release or deployment, or when full validation is requested, require
+  [full validation](docs/validation.md#release-and-ci) of the exact candidate.
+  Run `--mode full` with `--reuse-dependencies` or `--allow-downloads` if no
+  matching proof exists. For clean committed source a successful
+  `python3 scripts/validation/ci_receipt.py verify` and its Project Checks URL
+  count. CI still runs the full inventory. Focused checks cannot approve release.
   Add `--database-restore` only when the user explicitly requests a restore rehearsal.
   CI push/PR checks omit rehearsals; a requested manual run must explicitly enable
   its `database_restore` input. Report checks that were not attempted.

@@ -162,7 +162,7 @@ class TypeCoverageTests(unittest.TestCase):
 
 class RecoveryProfileTests(unittest.TestCase):
     def test_restore_rehearsal_requires_explicit_full_mode_selection(self):
-        self.assertFalse(arguments(['--allow-downloads']).database_restore)
+        self.assertFalse(arguments(['--mode', 'full', '--allow-downloads']).database_restore)
         requested = arguments(['--mode', 'full', '--allow-downloads', '--database-restore'])
         self.assertTrue(requested.database_restore)
         for mode in ('snapshot', 'db-free'):
@@ -225,8 +225,8 @@ class RecoveryProfileTests(unittest.TestCase):
         self.assertEqual(recovery_checks.schema_checks(args), ['scripts/validation/test_schema_contract.py'])
 
     def test_explicit_selections_are_additive_and_duplicate_paths_run_once(self):
-        default = arguments(['--allow-downloads'])
-        args = arguments(['--allow-downloads', '--diagnostic', 'scripts/validation/test_access_pipeline.py',
+        default = arguments(['--mode', 'full', '--allow-downloads'])
+        args = arguments(['--mode', 'full', '--allow-downloads', '--diagnostic', 'scripts/validation/test_access_pipeline.py',
                           '--persistence-test', 'scripts/validation/test_additional.py',
                           '--schema-check', 'scripts/validation/test_schema_contract.py'])
         selected = recovery_checks.persistence_checks(args)
@@ -236,7 +236,7 @@ class RecoveryProfileTests(unittest.TestCase):
         self.assertEqual(recovery_checks.schema_checks(args), recovery_checks.schema_checks(default))
 
     def test_full_snapshot_requires_new_helpers_host_checks_and_all_executed_files(self):
-        args = arguments(['--allow-downloads', '--include', 'backend/app/synthetic_new.py'])
+        args = arguments(['--mode', 'full', '--allow-downloads', '--include', 'backend/app/synthetic_new.py'])
         selected = set(recovery_checks.required_sources(args))
         expected = set(list(recovery_checks.HOST_CHECKS.values()) + recovery_checks.REQUIRED_HELPERS + recovery_checks.SCHEMA_CHECKS)
         expected.update(path for path, _ in recovery_checks.persistence_checks(args))
@@ -248,7 +248,7 @@ class RecoveryProfileTests(unittest.TestCase):
         self.assertEqual(recovery_checks.required_sources(args), ['backend/app/synthetic_new.py'])
 
     def test_unclassified_full_check_is_refused_before_snapshot_or_docker(self):
-        args = arguments(['--allow-downloads'])
+        args = arguments(['--mode', 'full', '--allow-downloads'])
         with patch('validate.inventory_errors', return_value=['Unclassified validation test: synthetic.py']), \
              patch('validate.discover_sources') as discover, \
              patch.object(Harness, 'production_state') as production, patch('sys.stderr'):
@@ -276,9 +276,9 @@ class RecoveryProfileTests(unittest.TestCase):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 recovery_checks.pytest_arguments(invalid)
 
-    def test_ci_uses_default_full_inventory_and_uploads_curated_recovery_evidence(self):
+    def test_ci_explicitly_runs_full_inventory_and_uploads_curated_recovery_evidence(self):
         workflow = (ROOT / '.github/workflows/project-checks.yml').read_text()
-        step = workflow.split('name: Run the same isolated locked checks as local development', 1)[1]
+        step = workflow.split('name: Run full isolated validation', 1)[1]
         step = step.split('      - name:', 1)[0]
         self.assertIn('scripts/validation/validate.py --mode full --allow-downloads', step)
         self.assertIn('IACS_VALIDATION_BACKEND_IMAGE: iacs-backend:ci-runtime', workflow)
@@ -292,6 +292,27 @@ class RecoveryProfileTests(unittest.TestCase):
 
 
 class FocusedSelectionTests(unittest.TestCase):
+    def test_draft_defaults_to_only_the_requested_targets(self):
+        unit = 'backend/tests/test_plate_lookup.py'
+        path = recovery_checks.PERSISTENCE_TESTS[0]
+        for deps in (['--allow-downloads'], ['--reuse-dependencies', '/prior']):
+            with self.subTest(deps=deps):
+                args = arguments([*deps, '--test', unit, '--test', path + '::test_one'])
+                self.assertEqual(args.mode, 'focused')
+                self.assertEqual(args.targets, {unit: [unit], path: [path + '::test_one']})
+                self.assertEqual(recovery_checks.persistence_checks(args), [(path, 'persistence')])
+                self.assertEqual(recovery_checks.schema_checks(args), [])
+                self.assertFalse(args.database_restore)
+
+    def test_missing_draft_targets_cannot_start_a_full_run(self):
+        for deps in (['--allow-downloads'], ['--reuse-dependencies', '/prior']):
+            with self.subTest(deps=deps), patch('sys.stderr', new_callable=io.StringIO) as error:
+                with self.assertRaises(SystemExit) as exit_:
+                    arguments(deps)
+                self.assertEqual(exit_.exception.code, 2)
+                self.assertIn('--test', error.getvalue())
+                self.assertIn('--mode full', error.getvalue())
+
     def test_full_file_and_nodes_are_grouped_without_broadening_other_files(self):
         path, other = recovery_checks.PERSISTENCE_TESTS[:2]
         args = arguments(['--mode', 'focused', '--allow-downloads', '--test', path + '::test_a',
@@ -301,7 +322,8 @@ class FocusedSelectionTests(unittest.TestCase):
         self.assertEqual(recovery_checks.persistence_checks(args), [(path, 'persistence'), (other, 'persistence')])
 
     def test_invalid_targets_and_modes_are_refused(self):
-        for args in (['--mode', 'focused'], ['--test', 'backend/tests/test_a.py'],
+        for args in (['--mode', 'focused'], ['--mode', 'full', '--test', 'backend/tests/test_a.py'],
+                     ['--test', 'backend/tests/test_a.py', '--database-restore'],
                      ['--mode', 'focused', '--test', '../backend/tests/test_a.py'],
                      ['--mode', 'focused', '--test', 'backend/tests/test_a.py::'],
                      ['--mode', 'focused', '--test', 'backend/tests/test_a.py', '--database-restore']):
@@ -406,6 +428,18 @@ class IsolatedCommandTests(unittest.TestCase):
             self.harness.execute()
         return restore
 
+    def test_nonfatal_failure_reports_log_immediately_and_retains_check_time(self):
+        from unittest.mock import Mock
+        self.harness.storage = Mock(cleaning=False)
+        with patch('validate.subprocess.Popen') as popen, patch('sys.stderr', new_callable=io.StringIO) as error, \
+             patch('validate.time.monotonic', side_effect=[20, 21, 24.5]):
+            popen.return_value.wait.return_value = 1
+            self.assertEqual(self.harness.check('ruff', ['synthetic']), 1)
+        self.assertIn(str(self.run / 'ruff.log'), error.getvalue())
+        check = json.loads((self.run / 'checks.json').read_text())['ruff']
+        self.assertEqual(check['status'], 'failed')
+        self.assertEqual(check['elapsed_seconds'], 4.5)
+
     def test_focused_node_uses_migrated_clone_and_only_selected_pytest_node(self):
         path = recovery_checks.PERSISTENCE_TESTS[0]
         target = path + '::test_synthetic'
@@ -419,7 +453,7 @@ class IsolatedCommandTests(unittest.TestCase):
             self.assertNotIn(name, commands)
 
     def test_focused_unit_skips_database_and_broad_checks(self):
-        self.harness.args = arguments(['--mode', 'focused', '--test', 'backend/tests/test_plate_lookup.py', '--allow-downloads'])
+        self.harness.args = arguments(['--test', 'backend/tests/test_plate_lookup.py', '--allow-downloads'])
         self.execute()
         commands = {name: cmd for name, cmd, _ in self.calls}
         self.assertIn('/workspace/backend/tests/test_plate_lookup.py', commands['focused-unit-tests'])

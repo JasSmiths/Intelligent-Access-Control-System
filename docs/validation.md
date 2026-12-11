@@ -16,8 +16,13 @@ these opt-in actions. Preserve existing backups and evidence.
 | --- | --- |
 | Documentation | Check links, referenced paths and commands; run `git diff --check`. |
 | Frontend | In `frontend/`, run `npm run build` and `npm test`. Add browser checks for layout, interaction, navigation or role changes. |
-| Backend, schema or cross-system | Use focused tests while editing. At handoff run the full isolated harness or verify a matching green CI receipt for the clean committed checkout. Add `--database-restore` only when the user explicitly requests a restore rehearsal. |
+| Backend, schema or cross-system draft | Run [focused tests](#fast-feedback-while-editing) for the affected behavior. Include isolated database coverage for persistence or migration changes. Apply the frontend row too if the frontend changes. |
 | Harness or source selection | Also run `python3 scripts/validation/test_source_snapshot.py` and `python3 scripts/validation/test_harness_configuration.py`. |
+| Release, deployment or requested full validation | Require [full validation](#release-and-ci) on the exact candidate. A [verified CI receipt](#count-an-existing-ci-result) can satisfy this for clean committed source. |
+
+Ordinary local changes are drafts. Report the targets, results, gaps and whether
+full validation remains outstanding. Handing back a draft does not require a
+commit, push, full run or CI wait.
 
 Current source and tests are the contract. A past passing run does not validate
 the current checkout. Live provider tests, hardware operation, deployment and
@@ -201,16 +206,19 @@ an operational bind mount: report a live-source constraint before editing mounte
 backend source; create isolation only when explicitly requested. Do not use
 `scripts/backend-pytest` for isolated regression; it can select the running Compose backend.
 
-Use Python 3.12 or newer for the host harness and source checks; the architecture
-scanner parses Python 3.12 syntax. Execution also needs Docker and a compatible
-local backend tooling image with Python 3.12 and `uv`. Build a dedicated image, allowing its image/package downloads:
+Check `python3 --version` first. The host harness and source checks need Python
+3.12 or newer. If the default interpreter is older, use an existing compatible
+interpreter for the commands below. Execution also needs Docker and a local
+backend image with Python 3.12 and `uv`. Reuse a compatible cached image by
+setting `IACS_VALIDATION_BACKEND_IMAGE` to its immutable ID. Only if one is
+unavailable, build a dedicated image with image and package downloads:
 
 ```sh
 docker build --target development -t iacs-validation-tooling:local backend
 export IACS_VALIDATION_BACKEND_IMAGE=iacs-validation-tooling:local
 ```
 
-An existing compatible image can be selected instead. Without the override, the
+Without the override, the
 harness uses `intelligentaccesssystem-backend:latest`. `--allow-downloads` can pull
 missing images but does not build this tooling image. Node, PostgreSQL and Redis
 image references come from the copied Dockerfile and Compose configuration.
@@ -222,54 +230,72 @@ and `iacs_validation_*` synthetic databases. The harness and simulator require t
 matching `IACS_VALIDATION_MODE` and synthetic identity. Retained evidence from
 earlier runs keeps its original names and contents.
 
-Run from the repository root. Choose an evidence directory outside the
-repository and operational bind mounts:
-
-```sh
-# Default checks with exact-lock installation and image pulls permitted.
-python3 scripts/validation/validate.py --mode full --allow-downloads \
-  --evidence-root /private/tmp/iacs-validation-evidence
-
-# Deliberately keep one new verified preparation for later read-only reuse.
-python3 scripts/validation/validate.py --mode full --allow-downloads --retain-dependencies \
-  --evidence-root /private/tmp/iacs-validation-evidence
-
-# Default checks with an existing trusted dependency preparation.
-python3 scripts/validation/validate.py --mode full \
-  --reuse-dependencies /absolute/path/to/prior-run \
-  --evidence-root /private/tmp/iacs-validation-evidence
-
-# Only after the user explicitly requests a database restore rehearsal.
-python3 scripts/validation/validate.py --mode full --database-restore \
-  --reuse-dependencies /absolute/path/to/prior-run \
-  --evidence-root /private/tmp/iacs-validation-evidence
-
-# Source capture only: no Docker, imports, installs or application tests.
-python3 scripts/validation/validate.py --mode snapshot \
-  --evidence-root /private/tmp/iacs-validation-evidence
-```
-
 ### Fast feedback while editing
 
-Use Python 3.12+, the same evidence root across iterations and the trusted preparation
-described above. Each `--test` selects a registered database or diagnostic suite,
+Run from the repository root after [storage admission](#disk-space-safety).
+Use a trusted evidence directory outside the repository and operational bind
+mounts. Look for a trusted run with `retained-preparation.json` and both dependency
+directories. Its `images.json` records the backend ID to use with
+`IACS_VALIDATION_BACKEND_IMAGE`. The harness verifies locks and image identities
+on every run. Prefer reuse to repeating installations.
+
+```sh
+evidence="$HOME/Documents/IACS Regression Baselines/local-drafts"
+
+# Use the matching run directory printed by the harness.
+prep="/absolute/path/to/prior-run"
+python3 scripts/validation/validate.py \
+  --test backend/tests/test_resident_recovery_evidence.py \
+  --test scripts/validation/test_resident_recovery_automatic.py::test_late_phone_fix_consumes_original_encounter_only_if_gate_stayed_closed \
+  --reuse-dependencies "$prep" --evidence-root "$evidence"
+```
+
+If there is no matching preparation, use the first draft run to create one.
+Keep the resulting path for subsequent iterations.
+
+```sh
+python3 scripts/validation/validate.py --test backend/tests/test_resident_recovery_evidence.py \
+  --allow-downloads --retain-dependencies --evidence-root "$evidence"
+```
+
+Focused mode is the default. Replace the example targets with the tests for the
+change. Group related files and nodes in one invocation to share setup. For a
+behavior change cover success and failure paths. Select a registered persistence
+or upgrade suite for database work. If coverage is missing, add a relevant test
+or report the gap. A unit run alone cannot establish persistence or schema behavior.
+
+Each `--test` selects a registered database or diagnostic suite,
 a backend unit-test file, or a pytest node within one. Quote parameterized node IDs.
 Selections from one file share one pytest process. Each selected persistence file
 gets a fresh migrated database clone and Redis namespace. Unit-only runs use the
 disconnected test environment. The shared execution lock, storage checks and cleanup
-also apply to focused runs. The exit status covers only the selected tests.
+also apply to focused runs. The exit status covers only the selected tests and
+their setup and cleanup. Omitting both a mode and targets stops before allocation.
+
+### Release and CI
+
+Require the complete inventory before release or deployment. Use an existing
+[verified CI result](#count-an-existing-ci-result) for the exact clean candidate
+when available. Otherwise run full mode on the candidate, including uncommitted
+changes. Never use focused, DB-free or snapshot results for release approval.
+Full validation does not authorize deployment.
 
 ```sh
-python3 scripts/validation/validate.py --mode focused \
-  --test scripts/validation/test_resident_recovery_automatic.py::test_parked_phone_preserves_resident_order_while_another_vehicle_passes \
-  --test scripts/validation/test_access_pipeline_persistence.py \
-  --test backend/tests/test_access_device_command_journal.py \
-  --reuse-dependencies /absolute/path/to/prior-run \
-  --evidence-root /private/tmp/iacs-validation-evidence
+# Choose one full run. Use the evidence and prep paths from the draft setup.
+python3 scripts/validation/validate.py --mode full \
+  --reuse-dependencies "$prep" --evidence-root "$evidence"
+
+# With no matching preparation, permit exact-lock installation and image pulls.
+python3 scripts/validation/validate.py --mode full --allow-downloads \
+  --evidence-root "$evidence"
+
+# Only after the user explicitly requests a database restore rehearsal.
+python3 scripts/validation/validate.py --mode full --database-restore \
+  --reuse-dependencies "$prep" --evidence-root "$evidence"
 ```
 
-Once focused checks pass, use full validation for handoff. Full mode orders its
-database and diagnostic suites using recent failures from this checkout, changed
+Full mode rejects `--test` filters. It orders database and diagnostic suites
+using recent failures from this checkout, changed
 test files, recently focused suites and source-name matches. It reads up to eight
 recent runs from the evidence root. With a clean checkout it uses the latest
 commit's changes when its parent is available. The complete inventory still runs.
@@ -290,12 +316,15 @@ checks GitHub's completed Project Checks workflow, the isolated job, its current
 attempt, and its unexpired receipt for the exact Git tree and source fingerprint.
 For a same-repository pull request, the tested merge tree must equal the checkout
 being handed over. A merge that changes files requires its own validation.
-CI retains receipts for 14 days. Dirty worktrees, older workflows without a
-receipt, expired receipts and unavailable GitHub access use local full validation.
+CI retains receipts for 14 days. When full validation is required, dirty worktrees,
+older workflows without a receipt, expired receipts and unavailable GitHub access
+require local full validation.
 Separately requested checks such as browser testing or a restore rehearsal still
 need their own evidence.
 
-The executable defaults to full mode, with database restore rehearsals disabled.
+### Harness modes and dependencies
+
+The executable defaults to focused mode with restore rehearsals disabled.
 Only `--database-restore` opts in, and it requires full mode plus the user's
 explicit request. The [project-checks.yml](../.github/workflows/project-checks.yml)
 CI workflow runs full validation on matching pushes and pull requests without
@@ -341,10 +370,11 @@ rehearsal dump are created. An opted-in run records `database_restore: true`.
 [recovery_checks.py](../scripts/validation/recovery_checks.py) owns the required
 inventory; new `scripts/validation/test_*.py` suites must be classified there.
 
-`--mode db-free` runs the checks that need no database services or migrations;
-it cannot establish persistence, recovery or schema behavior. `--check-only`
-aliases snapshot mode; `--no-migrations` aliases DB-free mode. Snapshot success
-establishes source capture only. Full mode omits the restore rehearsal unless
+`--mode snapshot` captures source without Docker, installs or application tests.
+`--mode db-free` runs checks that need no database services or migrations.
+It cannot establish persistence, recovery or schema behavior. Use `--check-only`
+for snapshot mode or `--no-migrations` for DB-free mode. Neither alias can be
+combined with `--mode`. Full mode omits the restore rehearsal unless
 `--database-restore` is supplied. Additional `--persistence-test`,
 `--diagnostic` and `--schema-check` selections are additive and full-mode only.
 These selections do not imply a restore request. Review their side effects before
@@ -457,8 +487,10 @@ network-enabled preparation step. Full runs are serialized by a host lock.
 
 Each run prints its retained directory. `manifest.json` records source selection
 and hashes; `images.json` and `dependencies.json` record runtime identities.
-`checks.json`, `results.json` and logs record commands, outcomes and skipped
-checks. `artifacts/` holds pytest, schema, diagnostic and restore evidence.
+`checks.json` records commands, outcomes and elapsed seconds for executed checks,
+including their storage checks. It also records explicit skips. `results.json`
+and individual logs retain exit codes and diagnostics. `artifacts/` holds pytest,
+schema, diagnostic and restore evidence.
 `source-integrity.json`, production before/after records, `owned-containers.json`
 and `cleanup.json` record preservation and resource cleanup.
 

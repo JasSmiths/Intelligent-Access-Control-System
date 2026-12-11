@@ -42,10 +42,12 @@ def arguments(argv=None):
                         help='Require a safe new/ignored source or fixture file in the snapshot.')
     parser.add_argument('--evidence-root', type=Path,
                         default=Path.home() / 'Documents' / 'IACS Regression Baselines')
-    parser.add_argument('--mode', choices=('snapshot', 'db-free', 'focused', 'full'), default='full',
-                        help='snapshot: host-only; db-free: no services/migrations; focused: selected pytest targets; full: complete inventory.')
-    parser.add_argument('--check-only', action='store_true', help='Alias for --mode snapshot; no Docker/imports/install.')
-    parser.add_argument('--no-migrations', action='store_true', help='Alias for --mode db-free; no DB services or persistence checks.')
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument('--mode', choices=('snapshot', 'db-free', 'focused', 'full'), default='focused',
+                       help='focused (default) runs selected draft tests. Full runs the release/CI inventory. '
+                            'Snapshot only captures source. DB-free excludes services and migrations.')
+    modes.add_argument('--check-only', dest='mode', action='store_const', const='snapshot', help='Alias for --mode snapshot.')
+    modes.add_argument('--no-migrations', dest='mode', action='store_const', const='db-free', help='Alias for --mode db-free.')
     parser.add_argument('--reuse-dependencies', type=Path, metavar='PRIOR_RUN',
                         help='Verify and mount an existing dependency preparation read-only; no package copy.')
     parser.add_argument('--retain-dependencies', action='store_true',
@@ -65,18 +67,14 @@ def arguments(argv=None):
     args = parser.parse_args(argv)
     if 'PHASE1_BACKEND_IMAGE' in os.environ:
         parser.error('PHASE1_BACKEND_IMAGE is no longer supported; use IACS_VALIDATION_BACKEND_IMAGE')
-    if args.check_only and args.no_migrations:
-        parser.error('--check-only and --no-migrations cannot be combined')
-    if args.check_only:
-        args.mode = 'snapshot'
-    if args.no_migrations:
-        args.mode = 'db-free'
     if args.retain_dependencies and (not args.allow_downloads or args.reuse_dependencies or args.mode == 'snapshot'):
         parser.error('--retain-dependencies requires a new --allow-downloads preparation')
     if args.mode != 'full' and (args.diagnostic or args.persistence_test or args.schema_check or args.database_restore):
         parser.error('Diagnostics, persistence tests, schema checks and restore rehearsals require --mode full')
-    if bool(args.test) != (args.mode == 'focused'):
-        parser.error('--mode focused requires at least one --test; --test is for focused mode only')
+    if args.mode == 'focused' and not args.test:
+        parser.error('Select a draft test with --test FILE[::NODE] or request the complete run with --mode full')
+    if args.test and args.mode != 'focused':
+        parser.error('--test is for focused mode only and cannot filter a full run')
     try:
         args.targets = focused_targets(args.test, PERSISTENCE_TESTS + DIAGNOSTIC_TESTS)
     except ValueError as exc:
@@ -227,6 +225,7 @@ class Harness:
     def check(self, name, command, required=False, timeout=1200, classification='static'):
         if self.storage and self.storage.cleaning:
             raise StorageViolation('Run is stopping; no further checks may allocate resources')
+        started = time.monotonic()
         self.begin_storage()
         print(name, flush=True)
         self.checks[name] = {'command': command, 'cwd': str(self.snapshot),
@@ -258,10 +257,14 @@ class Harness:
                 self.results[name] = code
                 self.checks[name]['status'] = 'passed' if code == 0 else 'failed'
                 self.checks[name]['exit_code'] = code
+                self.checks[name]['elapsed_seconds'] = round(time.monotonic() - started, 3)
                 self.write('checks.json', self.checks)
                 self.write('results.json', self.results)
-        if required and code:
-            raise RuntimeError(f'{name} failed ({code}); see retained log')
+        if code:
+            message = f'{name} failed ({code}). See {log.name}'
+            if required:
+                raise RuntimeError(message)
+            print(message, file=sys.stderr, flush=True)
         return code
 
     def skip(self, name, reason):
@@ -653,6 +656,8 @@ def run(args):
             signal.signal(signal.SIGTERM, previous_handler)
             signal.signal(signal.SIGINT, old_int)
         print(json.dumps(harness.results, indent=2), flush=True)
+        if args.mode == 'focused':
+            print('Focused draft only. Full validation remains required before release.', flush=True)
         print('Retained results: ' + str(run), flush=True)
     return 0 if harness.results.get('production_unchanged') and all(
         value == 0 for key, value in harness.results.items() if key != 'production_unchanged') else 1
@@ -664,7 +669,7 @@ def main(argv=None):
         with validation_run_lock(args.mode), validation_interrupts():
             return run(args)
     except (ValidationRunBusyError, OSError) as exc:
-        print(f'Full harness refused: {exc}', file=sys.stderr)
+        print(f'Isolated validation refused: {exc}', file=sys.stderr)
         return 2
 
 

@@ -312,11 +312,11 @@ class CIEvidenceTests(unittest.TestCase):
                 result = subprocess.run(["/bin/bash", "-euo", "pipefail", "-c", script],
                     env={"VALIDATION_EVENT": event, "DATABASE_RESTORE_REQUESTED": requested},
                     capture_output=True, text=True, check=True)
-                arguments = result.stdout.splitlines()
-                self.assertIn("--mode", arguments)
-                self.assertIn("full", arguments)
-                self.assertEqual("--database-restore" in arguments,
-                    event == "workflow_dispatch" and requested == "true")
+                expected = ["scripts/validation/validate.py", "--mode", "full", "--allow-downloads",
+                            "--evidence-root", "/synthetic/iacs-evidence"]
+                if event == "workflow_dispatch" and requested == "true":
+                    expected.append("--database-restore")
+                self.assertEqual(result.stdout.splitlines(), expected)
 
 
 class CIReceiptTests(unittest.TestCase):
