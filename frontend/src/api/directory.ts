@@ -22,8 +22,6 @@ export function readDirectory<K extends DirectoryKind>(kind: K, query: Directory
 }
 export const listPeople = (query: DirectoryQuery = {}, options: ApiRequestOptions = {}) => readDirectory("people", query, options);
 export const listVehicles = (query: DirectoryQuery = {}, options: ApiRequestOptions = {}) => readDirectory("vehicles", query, options);
-export const getPerson = (id: string, options: ApiRequestOptions = {}) => api.get<Person>(`/api/v1/people/${encodeURIComponent(id)}`, options);
-export const getVehicle = (id: string, options: ApiRequestOptions = {}) => api.get<Vehicle>(`/api/v1/vehicles/${encodeURIComponent(id)}`, options);
 
 export async function lookupDirectory<K extends DirectoryKind>(kind: K, ids: string[], options: ApiRequestOptions = {}): Promise<DirectoryItem<K>[]> {
   const unique = [...new Set(ids)];
@@ -36,7 +34,6 @@ export async function lookupDirectory<K extends DirectoryKind>(kind: K, ids: str
   return items;
 }
 export const lookupPeople = (ids: string[], options: ApiRequestOptions = {}) => lookupDirectory("people", ids, options);
-export const lookupVehicles = (ids: string[], options: ApiRequestOptions = {}) => lookupDirectory("vehicles", ids, options);
 
 export async function lookupVehicleRegistrations(registrations: string[], options: ApiRequestOptions = {}): Promise<Vehicle[]> {
   const unique = [...new Set(registrations.map((value) => value.trim().toUpperCase().replaceAll(" ", "")))];

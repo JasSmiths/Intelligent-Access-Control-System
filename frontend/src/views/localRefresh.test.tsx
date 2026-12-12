@@ -98,7 +98,7 @@ for (const kind of ["Vehicle", "Schedule"] as const) {
 
 it("settles one alert history reload plus the shared alert read while unrelated maintenance remains blocked", async () => {
   const maintenance = deferred<unknown>(); let resolved = false;
-  const alert = { id: "alert", alert_ids: ["alert"], grouped: false, type: "outside_schedule", severity: "warning", status: "open", message: "Synthetic alert", registration_number: "TEST123", count: 1, created_at: "2026-10-07T12:00:00Z", first_seen_at: "2026-10-07T12:00:00Z", last_seen_at: "2026-10-07T12:00:00Z" } as Anomaly;
+  const alert = { id: "alert", grouped: false, type: "outside_schedule", severity: "warning", status: "open", message: "Synthetic alert", registration_number: "TEST123", count: 1, created_at: "2026-10-07T12:00:00Z", first_seen_at: "2026-10-07T12:00:00Z", last_seen_at: "2026-10-07T12:00:00Z" } as Anomaly;
   const get = vi.spyOn(api, "get").mockImplementation(async (path) => {
     if (path.includes("maintenance")) return maintenance.promise;
     if (path.includes("alerts/history?")) return { items: resolved ? [] : [alert], next_cursor: null, as_of: "2026-10-07T12:00:00Z" };

@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import AccessEvent
 from app.models.enums import AccessDecision, AccessDirection, PresenceState, TimingClassification
-from app.modules.gate.base import GateState
+from app.modules.gate.base import CommandDelivery, GateState
 from app.modules.lpr.base import PlateRead
 from app.services import access_events as access_events_module
 from app.services.access import hardware as access_hardware_module
@@ -40,6 +40,7 @@ from app.services.access.reads import (
 from app.services.access.snapshots import capture_access_event_snapshot
 from app.services.access.window_candidates import WindowCandidate
 from app.services.access.window_store import StoredWindow
+from app.services.access_device_outcomes import AccessDeviceOperationResult
 from app.services.access_events import AccessEventService
 from app.services.gate_commands import GateCommandIntent, GateCommandOutcome
 from app.services.movement import sessions as movement_sessions_module
@@ -126,29 +127,11 @@ class FakeAccessDeviceService:
 
     async def command_device(self, device_key: str, action: str, reason: str, **_kwargs):
         self.commands.append((device_key, action, reason))
-        return SimpleNamespace(
-            device=self.device,
-            action=action,
-            accepted=self.accepted,
-            state=self.state,
-            detail=self.detail or reason,
-            used_provider="home_assistant",
-            primary_provider="home_assistant",
-            failover_used=False,
-            attempts=[],
-            delivery="accepted" if self.accepted else "not_sent" if self.metadata.get("schedule_denied") or self.metadata.get("verified") else "rejected",
-            requires_reconciliation=False,
-            verified=bool(self.metadata.get("verified")),
-            metadata=self.metadata,
-            as_payload=lambda: {
-                "entity_id": self.device.key,
-                "name": self.device.name,
-                "accepted": self.accepted,
-                "delivery": "accepted" if self.accepted else "not_sent" if self.metadata.get("schedule_denied") or self.metadata.get("verified") else "rejected",
-                "verified": bool(self.metadata.get("verified")),
-                "state": self.state.value,
-                "detail": self.detail or reason,
-            },
+        no_send = self.metadata.get("reason_code") == "outside_schedule" or self.metadata.get("verified")
+        return AccessDeviceOperationResult(
+            device=self.device, action=action, accepted=self.accepted, state=self.state,
+            detail=self.detail or reason, used_provider="home_assistant", primary_provider="home_assistant",
+            delivery=CommandDelivery.NOT_SENT if no_send else None, metadata=self.metadata,
         )
 
 
@@ -575,7 +558,6 @@ async def test_external_admission_anomalies_alert_arrival_but_not_linked_departu
         event_for("arrival"),
         None,
         None,
-        True,
         external_admission={"mode": "arrival", "source": "gate_state_changed"},
     )
     departure = await service._build_anomalies(
@@ -583,10 +565,9 @@ async def test_external_admission_anomalies_alert_arrival_but_not_linked_departu
         event_for("departure"),
         None,
         None,
-        True,
         external_admission={"mode": "departure", "source": "external_vehicle_session"},
     )
-    denied = await service._build_anomalies(FakePresenceSession(), event_for(None), None, None, False)
+    denied = await service._build_anomalies(FakePresenceSession(), event_for(None), None, None)
 
     assert [item.message for item in arrival] == ["Unauthorised Plate, Admitted Externally"]
     assert arrival[0].context["external_admission"]["mode"] == "arrival"
@@ -1139,7 +1120,7 @@ async def test_automatic_garage_door_schedule_denial_records_not_sent(monkeypatc
         accepted=False,
         state=GateState.FAULT,
         detail="Main Garage is outside schedule.",
-        metadata={"schedule_denied": True},
+        metadata={"reason_code": "outside_schedule"},
     )
 
     monkeypatch.setattr(access_hardware_module, "get_access_device_service", lambda: devices)
@@ -1151,7 +1132,8 @@ async def test_automatic_garage_door_schedule_denial_records_not_sent(monkeypatc
     assert access_hardware_module.reserve_garage_outcome_outputs.await_args.kwargs["command_id"] == uuid.UUID(devices.metadata["command_id"])
     assert published[-1][1]["delivery"] == "not_sent"
     assert devices.commands == [("cover.main_garage_door", "open", "Automatic LPR grant")]
-    assert any(event_type == "garage_door.open_failed" for event_type, _payload in published)
+    assert published[-1][0] == "garage_door.open_skipped"
+    assert not any(name == "garage_door.open_failed" for name, _ in published)
     assert notifications.contexts == []
 
 
@@ -1309,5 +1291,5 @@ async def test_verified_already_open_garage_preserves_no_send_truth_without_fail
     assert published[-1][1]["accepted"] is False and published[-1][1]["receipt"]["verified"] is True
     assert published[-1][1]["delivery"] == "not_sent"
     assert notifications.contexts == []
-    assert any(kind == "garage_door.open_requested" for kind, _ in published)
+    assert any(kind == "garage_door.open_skipped" for kind, _ in published)
     assert not any(kind == "garage_door.open_failed" for kind, _ in published)

@@ -3,9 +3,9 @@ import { expect, test, type Page } from "playwright/test";
 const now = "2026-10-07T12:00:00Z";
 const vehicle = { id: "vehicle", registration_number: "AB12 CDE", make: "Ford", model: "Original model", color: "Blue", description: "", is_active: true, person_id: null, person_ids: [], owners: [], owner: null, schedule_id: null, schedule: null, vehicle_photo_url: null };
 const person = { id: "person", first_name: "Ada", last_name: "Resident", display_name: "Ada Resident", group_id: null, group: null, category: null, schedule_id: null, schedule: null, vehicles: [], is_active: true, profile_photo_url: null, garage_door_entity_ids: [], home_assistant_presence_input_boolean_entity_ids: [] };
-const event = { id: "event", registration_number: "AB12 CDE", direction: "entry", decision: "granted", confidence: .98, occurred_at: now, anomaly_count: 0, visitor_name: null, snapshot_url: null, movement_saga: null };
+const event = { id: "event", registration_number: "AB12 CDE", direction: "entry", decision: "granted", confidence: .98, occurred_at: now, outcome: "confirmed", open_anomaly_count: 0, anomaly_count: 0, visitor_name: null, snapshot_url: null, movement_saga: null };
 
-async function fixtures(page: Page, initialDirectoryFailure?: "people" | "vehicles", failGroupsAfterChange = true) {
+async function fixtures(page: Page, initialDirectoryFailure?: "people" | "vehicles", failGroupsAfterChange = true, role = "admin") {
   const unexpected: string[] = [];
   let changed = false;
   let authenticated = true;
@@ -22,11 +22,11 @@ async function fixtures(page: Page, initialDirectoryFailure?: "people" | "vehicl
     if (changed && failGroupsAfterChange && url.pathname === "/api/v1/groups") { await route.fulfill({ status: 503, json: { detail: "Synthetic unrelated groups outage" } }); return; }
     let body: unknown;
     switch (url.pathname) {
-      case "/api/v1/auth/status": authReads += 1; body = { setup_required: false, authenticated, user: authenticated ? { id: "fixture-admin", username: "fixture-admin", first_name: "Alex", last_name: "Operator", full_name: "Alex Operator", role: "admin", is_active: true, preferences: { sidebarCollapsed: false } } : null }; break;
+      case "/api/v1/auth/status": authReads += 1; body = { setup_required: false, authenticated, user: authenticated ? { id: "fixture-admin", username: "fixture-admin", first_name: "Alex", last_name: "Operator", full_name: "Alex Operator", role, is_active: true, preferences: { sidebarCollapsed: false } } : null }; break;
       case "/api/v1/people": body = { items: [{ ...person, display_name: changed ? "Ada Updated" : person.display_name }], total: 1, next_cursor: null }; break;
       case "/api/v1/vehicles": body = { items: [{ ...vehicle, model: changed ? "Updated model" : vehicle.model }], total: 1, next_cursor: null }; break;
       case "/api/v1/events": body = [event]; break;
-      case "/api/v1/events/history": body = { items: [{ ...event, id: url.searchParams.has("cursor") ? "older" : "event", registration_number: url.searchParams.has("cursor") ? "OLDER" : changed ? "LATEST" : "ORIGINAL" }], next_cursor: url.searchParams.has("cursor") ? null : "older", as_of: now }; break;
+      case "/api/v1/events/history": body = { items: [{ ...event, id: url.searchParams.has("cursor") ? "older" : "event", registration_number: url.searchParams.has("cursor") ? "OLDER" : changed ? "LATEST" : "ORIGINAL" }], cursor: url.searchParams.get("cursor") ?? "first", next_cursor: url.searchParams.has("cursor") ? null : "older", as_of: now }; break;
       case "/api/v1/maintenance/status": body = { is_active: false, enabled_by: null, enabled_at: null, source: null, reason: null, duration_seconds: 0, duration_label: null }; break;
       case "/api/v1/integrations/gate/status": body = { configured: false, connected: false, gate_entity_id: null, default_media_player: null, last_gate_state: "unknown", garage_door_entities: [] }; break;
       case "/api/v1/groups": case "/api/v1/schedules": case "/api/v1/alerts": case "/api/v1/settings": body = []; break;
@@ -179,3 +179,85 @@ test("server authority loss revalidates the session and leaves the protected scr
   await expect.poll(fixture.authReads).toBeGreaterThanOrEqual(2);
   expect(fixture.unexpected).toEqual([]);
 });
+
+for (const role of ["standard", "admin"]) {
+  for (const width of [390, 1440]) {
+    test(`the ${role} visit stays open through verification and alert resolution at ${width}px`, async ({ page }, testInfo) => {
+      await page.setViewportSize({ width, height: 830 });
+      const fixture = await fixtures(page, undefined, false, role);
+      const admin = role === "admin";
+      let reads = 0;
+      let confirmed = false;
+      let uncertain = false;
+      let reviewed = false;
+      await page.route("**/api/v1/events/event", async route => {
+        expect(route.request().method()).toBe("GET");
+        reads++;
+        await route.fulfill({ json: {
+          ...event, source: "Gate camera", outcome: confirmed ? "confirmed" : "pending",
+          anomaly_count: 1, open_anomaly_count: reviewed ? 0 : 1,
+          activity: {
+            title: confirmed ? "Ada arrived" : "Ada · Awaiting confirmation",
+            steps: [
+              { kind: "recognition", tone: "confirmed", text: "The camera recognised the vehicle." },
+              { kind: "recovery", tone: "information", text: "An earlier departure was missing from the records." },
+              { kind: "recovery", tone: "confirmed", text: admin ? "Phone location confirmed the return." : "The return was confirmed." },
+              { kind: "access", tone: "confirmed", text: "Entry was authorised." },
+              confirmed ? { kind: "gate", tone: "confirmed", text: "Main gate was confirmed open or opening." } :
+                { kind: "gate", tone: "pending", text: "Main gate opening is awaiting confirmation." },
+              ...(confirmed ? [
+                { kind: "garage", tone: "information", text: "Garage opening was prevented by its schedule." },
+                { kind: "presence", tone: "confirmed", text: "Presence was updated to inside." }
+              ] : [{ kind: "presence", tone: "pending", text: "Presence is waiting for admission confirmation." }]),
+              reviewed ? { kind: "alert", tone: "information", text: "1 alert was resolved." } :
+                { kind: "alert", tone: "pending", text: "1 open alert needs attention." },
+              ...(admin && uncertain ? [reviewed
+                ? { kind: "notification", tone: "information", text: "Notification reviewed. Delivery remains uncertain." }
+                : { kind: "notification", tone: "pending", text: "A notification outcome needs review." }] : []),
+            ],
+          },
+          ...(admin ? { evidence: [{ kind: "notification", label: "Entry notification", id: "receipt",
+            value: uncertain ? "Delivery uncertain · 0 accepted · 0 failed" : "queued · 0 accepted · 0 failed" }] } : {}),
+        } });
+      });
+      await page.goto(admin ? "/activity?event=event" : "/activity?event=event&movement=private&filter=movements");
+      const detail = page.getByRole("dialog");
+      await expect(detail.getByText("Main gate opening is awaiting confirmation.")).toBeVisible();
+      if (admin) {
+        await detail.getByText("Technical evidence").click();
+        await expect(detail.getByRole("link", { name: "Open receipt" })).toHaveAttribute("href", "/api/v1/notifications/runs/receipt");
+      } else {
+        await expect(page.locator(".activity-picker option")).toHaveCount(5);
+        await expect(detail).not.toContainText(/Technical evidence|phone|notification|receipt/i);
+      }
+      await expect(detail.getByText("1 open alert needs attention.")).toBeVisible();
+      const initial = reads;
+      confirmed = true;
+      await fixture.update("audit.log.created", { action: "access_device.command.verified" });
+      await fixture.update("garage_door.open_skipped");
+      await fixture.update("access_event.updated", admin ? { id: "event" } : {});
+      await expect(detail.getByText("Main gate was confirmed open or opening.")).toBeVisible({ timeout: 10000 });
+      await expect(detail.getByText("Garage opening was prevented by its schedule.")).toBeVisible();
+      expect(reads).toBe(initial + 1);
+      if (admin) {
+        uncertain = true;
+        await fixture.update("audit.log.created", { log: { action: "notification.delivery.checkpoint" } });
+        await expect(detail.getByText("A notification outcome needs review.")).toBeVisible({ timeout: 10000 });
+        await expect(detail.getByText("Delivery uncertain · 0 accepted · 0 failed")).toBeVisible();
+        expect(reads).toBe(initial + 2);
+      }
+      reviewed = true;
+      await fixture.update("alerts.updated");
+      await expect(detail.getByText("1 alert was resolved.")).toBeVisible({ timeout: 10000 });
+      await expect(detail.getByText("1 open alert needs attention.")).toHaveCount(0);
+      expect(reads).toBe(initial + (admin ? 3 : 2));
+      await expect(detail.getByText(admin ? "Phone location confirmed the return." : "The return was confirmed.")).toBeVisible();
+      if (admin) {
+        await expect(detail.getByText("Notification reviewed. Delivery remains uncertain.")).toBeVisible();
+        await expect(detail.getByText("Delivery uncertain · 0 accepted · 0 failed")).toBeVisible();
+      } else await expect(detail).not.toContainText(/Technical evidence|phone|notification|receipt/i);
+      await page.screenshot({ path: testInfo.outputPath(`visit-${role}-${width}.png`), animations: "disabled" });
+      expect(fixture.unexpected).toEqual([]);
+    });
+  }
+}

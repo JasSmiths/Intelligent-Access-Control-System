@@ -29,6 +29,7 @@ from app.models import (
 from app.models.enums import GateCommandState
 from app.modules.access_devices.base import gate_receipt_projection
 from app.modules.gate.base import CommandDelivery, GateState
+from app.services.access_device_outcomes import DeviceOutcome, device_outcome, recorded_delivery
 from app.services.attention import Problem, commit_with_alerts, report_problem, resolve_problem
 from app.services.durable_work import WorkTopic, notify_work
 from app.services.notification_runs import NotificationRunStore
@@ -87,10 +88,7 @@ def automatic_garage_origin_context(
 
 
 def device_command_receipt(row: AccessDeviceCommandRecord) -> dict[str, Any]:
-    delivery = (CommandDelivery.ACCEPTED if row.accepted is True
-                else CommandDelivery.REJECTED if row.state == "rejected"
-                else CommandDelivery.NOT_SENT if row.state == "not_sent" or row.accepted is False
-                else CommandDelivery.UNKNOWN)
+    delivery = recorded_delivery(row.state, row.accepted)
     return {
         "command_id": str(row.id), "target_device_id": str(row.target_device_id),
         "device_key": row.device_key, "action": row.action, "status": row.state,
@@ -107,6 +105,10 @@ def device_command_receipt(row: AccessDeviceCommandRecord) -> dict[str, Any]:
     }
 
 
+def evidence_overdue(started_at: datetime | None, now: datetime) -> bool:
+    return started_at is None or now > started_at + timedelta(seconds=DEVICE_COMMAND_EVIDENCE_WINDOW_SECONDS)
+
+
 async def _review_device_outcome(
     session: AsyncSession, row: AccessDeviceCommandRecord, now: datetime,
 ) -> None:
@@ -119,14 +121,14 @@ async def _review_device_outcome(
     if garage and not row.outcome_recorded_at:
         return
     problem = Problem.GARAGE if garage else Problem.DEVICE
-    if row.state == "verified":
+    result = device_outcome(
+        recorded_delivery(row.state, row.accepted), verified=row.state == "verified",
+        reason_code=row.reason_code, overdue=evidence_overdue(row.attempted_at, now),
+    )
+    if result in {DeviceOutcome.VERIFIED, DeviceOutcome.ALREADY_SATISFIED}:
         await resolve_problem(session, problem, row.id, "Device movement was confirmed.")
         return
-    if row.reason_code == "outside_schedule" or (not garage and row.state == "not_sent"):
-        return
-    if row.state == "accepted" and row.attempted_at and now <= row.attempted_at + timedelta(
-        seconds=DEVICE_COMMAND_EVIDENCE_WINDOW_SECONDS
-    ):
+    if not result.needs_attention or (not garage and result == DeviceOutcome.NOT_SENT):
         return
     event_id = None
     if garage:
@@ -134,7 +136,7 @@ async def _review_device_outcome(
             AccessEvent.id == uuid.UUID(origin["access_event_id"])
         ))
     label = origin.get("target_label") or row.device_key
-    message = f"{label} rejected the command." if row.state == "rejected" else f"The command for {label} could not be verified."
+    message = f"{label} rejected the command." if result == DeviceOutcome.REJECTED else f"The command for {label} could not be verified."
     await report_problem(session, problem, row.id, message, event_id=event_id, queue=NotificationRunStore())
 
 
@@ -145,9 +147,7 @@ async def review_standalone_gate(
         return
     if parent.mechanically_confirmed:
         await resolve_problem(session, Problem.GATE, parent.id, "Gate movement was confirmed.")
-    elif parent.accepted and parent.completed_at and now <= parent.completed_at + timedelta(
-        seconds=DEVICE_COMMAND_EVIDENCE_WINDOW_SECONDS
-    ):
+    elif parent.accepted and not evidence_overdue(parent.completed_at, now):
         return
     elif (parent.command_metadata or {}).get("delivery") != "not_sent":
         await report_problem(session, Problem.GATE, parent.id,

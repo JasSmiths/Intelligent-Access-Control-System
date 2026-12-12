@@ -14,7 +14,7 @@ const visitorEvent = {
   source: "lpr",
   occurred_at: "2026-09-23T10:30:00Z",
   timing_classification: "on_time",
-  anomaly_count: 0,
+  outcome: "unknown", open_anomaly_count: 0, anomaly_count: 0,
   visitor_pass_id: "visitor-1",
   visitor_name: "Snapshot Guest",
   visitor_pass_mode: "single_use",

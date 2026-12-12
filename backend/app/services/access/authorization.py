@@ -25,6 +25,7 @@ from app.models import (
     ScheduleOverride,
     SystemSetting,
     Vehicle,
+    VisitorPass,
 )
 from app.models.enums import AccessDecision, AccessDirection
 from app.services.access.reads import VISITOR_PASS_PAYLOAD_KEY
@@ -69,6 +70,21 @@ async def recognition_schedule(
         session, vehicle, at, timezone_name=config.site_timezone,
         default_policy=config.schedule_default_policy,
     )
+
+
+async def observation_schedule(
+    session: AsyncSession, vehicle: Vehicle | None, visitor: VisitorPass | None, mode: str | None,
+    captured_at: datetime, config: RuntimeConfig,
+) -> ScheduleEvaluation | None:
+    """Evaluate the identity already selected for this live or retained observation."""
+    if vehicle is not None:
+        return await recognition_schedule(session, vehicle, captured_at, config)
+    if visitor is not None:
+        return ScheduleEvaluation(
+            allowed=True, source=f"visitor_pass_{mode or 'match'}",
+            reason=f"Visitor pass matched for {visitor.visitor_name}.",
+        )
+    return None
 
 
 def recognition_deadline(captured_at: datetime, first_received_at: datetime) -> datetime:

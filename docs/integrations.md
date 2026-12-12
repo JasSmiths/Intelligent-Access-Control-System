@@ -21,7 +21,7 @@ Preserve existing recovery assets and explain any recovery limits.
 | Home Assistant | Cover discovery, gate/garage commands and state observations; mobile notifications, TTS announcements and resident recovery trackers. Configure the URL and token, then select device bindings and notification/announcement targets. [Client](../backend/app/modules/home_assistant/client.py), [cover provider](../backend/app/modules/access_devices/home_assistant.py). |
 | ESPHome | Direct native API cover discovery, commands and state subscriptions; Home Assistant is not required for these bindings. Configure enabled devices with host, port (default `6053`), encryption key and timeout, then bind their covers to IACS access devices. [Provider](../backend/app/modules/access_devices/esphome.py). |
 | UniFi Protect | Camera discovery, events, snapshots, thumbnails, clips and current camera evidence. The client requires host, local username, password **and** Integration API key, with configurable port and TLS verification. It uses the locked `uiprotect` dependency and its private/public channels. [Service](../backend/app/services/unifi_protect.py), [wrapper](../backend/app/modules/unifi_protect/client.py). |
-| Camera image analysis | OpenAI, Gemini, Claude/Anthropic and vision-capable Ollama models analyze images through their native APIs. The `local` selection does not support image analysis. Configure the provider, model, endpoint and applicable credentials. [Providers](../backend/app/ai/providers.py). |
+| Camera analysis | Local by default. Configure the OpenAI key, model and endpoint separately from permission for [automatic direction checks](#camera-privacy). |
 | Notifications | Home Assistant mobile services and Apprise URLs deliver messages through the durable notification service. Rules and automations select recipients and actions; configured URLs can contain credentials. [Delivery owner](../backend/app/services/notifications.py), [adapters](../backend/app/modules/notifications/). |
 | DVLA | Tax and basic vehicle details through the [shared vehicle information owner](../backend/app/services/vehicle_information.py). API key, endpoint and timeout retain their separate configuration and connection test. |
 | DVSA | Optional MOT history and model enrichment through the same owner. Disabled by default; uses OAuth and an API key. [Adapter](../backend/app/modules/dvsa/client.py), [configuration and behavior](#vehicle-information-and-mot-history). |
@@ -190,13 +190,20 @@ An externally opened gate records a separate outcome.
 
 ## Camera privacy
 
-Manual analysis uses the configured provider. Selecting Local prevents
-external camera analysis even when credentials and an earlier permission
-are present. Automatic direction and recorded-frame checks use OpenAI only
-when an Admin has separately confirmed `automatic_openai_analysis_enabled`
-and an OpenAI key is configured. The default is off. The editor explains
-what images and instructions leave the site. The [provider check](../backend/app/ai/providers.py)
-runs again after frame collection. Absence of camera evidence leaves phone
+Local is the default. It prevents all external image analysis. Snapshots,
+recent Protect events and local diagnostics remain available. Saving an OpenAI
+key or checking the connection never enables analysis. Only an Admin can confirm
+Automatic OpenAI direction checks (`automatic_openai_analysis_enabled`).
+When direction needs more evidence, IACS may send a snapshot or two recorded
+frames and the prompt to the configured OpenAI endpoint. Images can contain
+people and registrations. Both paths check permission before collecting
+analysis frames. The [transport](../backend/app/ai/providers.py) reads current
+permission again before sending them. Return to Local to stop further analysis.
+If an older configuration shows automatic checks enabled with a blank key,
+switch to Local before replacing the key. Enabling checks then needs fresh
+confirmation.
+
+Absence of camera evidence leaves phone
 and resident approval available where applicable. A closed gate can still
 support an otherwise authorised ordinary arrival. It cannot by itself satisfy
 missed-exit recovery.
@@ -267,6 +274,17 @@ commands await physical evidence during their reconciliation window. Missing
 confirmation then needs review. A schedule that intentionally keeps a garage
 closed appears in Activity without a fault. Authoritative recovery closes
 the related issue and preserves its history.
+
+[Device outcomes](../backend/app/services/access_device_outcomes.py) distinguish
+an already-open target, a structured schedule refusal and a failed command.
+A garage result cannot erase a successful gate admission. For older unsent
+commands without a structured reason, Activity says “No command was sent. The
+reason wasn’t recorded.” Admins can inspect the original evidence.
+
+For uncertain notifications, an Admin can follow the receipt from Alerts or
+Activity. In Notifications, open delivery history and choose Uncertain deliveries
+to inspect older records. Reviewing and resolving the alert leaves the original
+delivery result intact. It never resends a notification.
 
 External delivery is off by default. An Admin can enable one Needs attention
 rule alongside the specific rules. Matching destinations receive a single

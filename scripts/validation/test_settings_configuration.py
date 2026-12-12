@@ -210,3 +210,44 @@ async def test_unconfirmed_commit_does_not_return_accepted_or_activate(monkeypat
         await coordinator.save({"home_assistant_url": "http://synthetic.invalid"}, user=user, source="synthetic")
     restart.assert_not_awaited()
     assert await stored() == before
+
+
+async def test_only_a_separate_admin_change_with_an_existing_key_can_enable_automatic_images():
+    from test_support.users import synthetic_user
+
+    admin = await synthetic_user()
+    key = "automatic_openai_analysis_enabled"
+    assert (await settings.get_fresh_runtime_config()).automatic_openai_analysis_enabled is False
+    with pytest.raises(ValueError, match="Configure OpenAI"):
+        await settings.update_settings({key: True}, user=admin)
+    with pytest.raises(ValueError, match="own confirmed Admin change"):
+        await settings.update_settings({"openai_api_key": "inert", key: True}, user=admin)
+    await settings.update_settings({"openai_api_key": "inert"}, user=admin)
+    assert (await settings.get_fresh_runtime_config()).automatic_openai_analysis_enabled is False
+    with pytest.raises(ValueError, match="own confirmed Admin change"):
+        await settings.update_settings({key: True})
+    await settings.update_settings({key: True}, user=admin)
+    assert (await settings.get_fresh_runtime_config()).automatic_openai_analysis_enabled is True
+    await settings.update_settings({key: False}, user=admin)
+    await settings.update_settings({"openai_api_key": "another-inert-key"}, user=admin)
+    assert (await settings.get_fresh_runtime_config()).automatic_openai_analysis_enabled is False
+
+
+async def test_replacing_a_legacy_blank_key_never_reactivates_a_dormant_opt_in():
+    from test_support.users import synthetic_user
+
+    admin = await synthetic_user()
+    permission = "automatic_openai_analysis_enabled"
+    async with AsyncSessionLocal() as session:
+        for key, value in (("openai_api_key", "  "), (permission, True)):
+            row = await session.scalar(select(SystemSetting).where(SystemSetting.key == key))
+            row.value = settings.setting_payload(key, value)
+        await session.commit()
+
+    before = await stored()
+    with pytest.raises(ValueError, match="Switch to Local"):
+        await settings.update_settings({"openai_api_key": "inert"}, user=admin)
+    assert await stored() == before
+    await settings.update_settings({permission: False}, user=admin)
+    await settings.update_settings({"openai_api_key": "inert"}, user=admin)
+    assert (await settings.get_fresh_runtime_config()).automatic_openai_analysis_enabled is False

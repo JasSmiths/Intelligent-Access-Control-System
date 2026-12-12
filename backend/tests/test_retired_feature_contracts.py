@@ -9,7 +9,7 @@ import pytest
 from fastapi import FastAPI
 
 import app.models as models
-from app.ai.providers import get_image_provider
+from app.ai.providers import analyze_automatic_frames
 from app.api.router import api_router
 from app.core.config import Settings
 from app.db.base import Base
@@ -60,7 +60,8 @@ async def test_retired_api_groups_and_visitor_outreach_are_not_registered():
         "/visitor-passes/{pass_id}/whatsapp-unblock",
         "/visitor-passes/{pass_id}/timeframe-requests/{request_id}/{decision}",
     }.isdisjoint(paths)
-    assert {"/visitor-passes", "/notifications/catalog", "/settings", "/ai/providers"} <= paths
+    assert {"/visitor-passes", "/notifications/catalog", "/settings"} <= paths
+    assert {"/ai/providers", "/integrations/unifi-protect/cameras/{camera_id}/analyze"}.isdisjoint(paths)
     assert any(path.startswith("/integrations/home-assistant/") for path in paths)
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
@@ -74,11 +75,12 @@ async def test_retired_api_groups_and_visitor_outreach_are_not_registered():
 def test_retired_settings_are_not_environment_fields_or_dynamic_settings():
     for names in (Settings.model_fields, DEFAULT_DYNAMIC_SETTINGS, SECRET_KEYS):
         assert not any(name.startswith(("alfred_", "discord_", "whatsapp_")) for name in names)
-    retained_keys = {"home_assistant_url", "home_assistant_token", "apprise_urls", "llm_provider", "openai_api_key"}
+    retained_keys = {"home_assistant_url", "home_assistant_token", "apprise_urls", "openai_api_key"}
     assert retained_keys <= Settings.model_fields.keys()
     assert retained_keys <= DEFAULT_DYNAMIC_SETTINGS.keys()
     assert {"home_assistant_token", "apprise_urls", "openai_api_key"} <= SECRET_KEYS
-    for key in ("alfred_enabled", "discord_bot_token", "whatsapp_enabled"):
+    for key in ("alfred_enabled", "discord_bot_token", "whatsapp_enabled", "llm_provider",
+                "gemini_api_key", "anthropic_api_key", "ollama_base_url"):
         with pytest.raises(UnknownDynamicSettingsError) as error:
             validate_dynamic_setting_keys({key: "synthetic"})
         assert error.value.unknown_keys == [key]
@@ -130,11 +132,7 @@ def test_retained_notification_and_camera_provider_interfaces_remain_available()
     assert callable(AppriseNotificationSender.send)
     assert callable(HomeAssistantMobileAppNotifier.send)
     assert callable(HomeAssistantTtsAnnouncer.announce)
-    from types import SimpleNamespace
-    for name in ("local", "openai", "gemini", "claude", "ollama"):
-        provider = get_image_provider(SimpleNamespace(llm_provider=name))
-        assert provider.name == name
-        assert callable(provider.analyze_image)
+    assert callable(analyze_automatic_frames)
 
 
 def test_retired_calendar_action_is_rejected_and_not_executable_but_history_is_readable():

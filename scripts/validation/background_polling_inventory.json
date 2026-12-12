@@ -46,6 +46,12 @@
       "purpose": "Required external evidence has an original bounded request lifetime with actual cleanup ownership."
     },
     {
+      "path": "backend/app/services/access/plate_correction.py",
+      "timer_sites": 1,
+      "classification": "bounded_request",
+      "purpose": "An unmatched UniFi plate read can recheck the same event once after 250 ms within the remaining debounce window and the 650 ms probe deadline."
+    },
+    {
       "path": "backend/app/services/access/publication_worker.py",
       "timer_sites": 2,
       "classification": "durable_work",

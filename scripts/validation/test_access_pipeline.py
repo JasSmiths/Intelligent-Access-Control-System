@@ -782,7 +782,7 @@ async def test_historical_backfill_commits_without_hardware_and_replay_is_idempo
     assert any("camera history" in step["text"] for step in details.pop("activity")["steps"])
     assert details == listed.json()[0]
     assert detail.json()['resource_revision'] == 1
-    assert detail.json()['movement_saga']['id'] == str(saga.id)
+    assert detail.json()['movement_saga'] is None and detail.json()['outcome'] == 'historical'
     publications = AccessPublicationStore(); claim = await publications.claim()
     message = await publications.load_message(claim)
     assert message.event_type == 'access_event.finalized' and message.revision == 1
@@ -904,6 +904,16 @@ async def test_assigned_garage_uses_device_owner_after_verified_gate_and_schedul
         assert not [item for item in await rows(Anomaly) if item.anomaly_type.value == "operational"]
         if not garage_allowed:
             assert not [run for run in await rows(NotificationRun) if run.trigger_event == "garage_door_open_failed"]
+            # An old receipt still has the schedule wording but no authoritative reason.
+            async with AsyncSessionLocal() as session:
+                record = await session.get(AccessDeviceCommandRecord, direct[0].id)
+                record.reason_code = None
+                await session.flush()
+                old = await activity_detail(session, event.id, admin=False)
+                step = next(step for step in old["activity"].steps if step.kind == "garage")
+                assert step.tone == "information"
+                assert step.text.endswith("No command was sent. The reason wasn’t recorded.")
+                assert "evidence" not in old
 
 
 async def test_failed_garage_discovery_cannot_undo_primary_admission(h, monkeypatch):
@@ -1064,10 +1074,12 @@ async def test_activity_projects_the_same_visit_for_both_roles_without_leaking_p
         family = response.json()
         assert "evidence" not in family and "PRIVATE_" not in response.text and "notification" not in response.text
         assert "updated to inside" in response.text
-        for resource in ("events/history", "access/movements/history", f"access/movements/{saga.id}"):
-            result = await client.get(f"/api/v1/{resource}")
-            assert result.status_code == 200, result.text
-            assert all(key not in result.text for key in ("gate_commands", "PRIVATE_", "decision_payload", "intent_payload"))
+        assert family["movement_saga"] is None and family["outcome"] == "confirmed"
+        history = await client.get("/api/v1/events/history")
+        assert history.status_code == 200 and history.json()["items"][0]["movement_saga"] is None
+        assert all(key not in history.text for key in ("gate_commands", "PRIVATE_", "decision_payload", "intent_payload"))
+        for resource in ("access/movements", "access/movements/history", f"access/movements/{saga.id}"):
+            assert (await client.get(f"/api/v1/{resource}")).status_code == 403
         assert (await client.get("/api/v1/access/gate-commands")).status_code == 403
         assert (await client.get("/api/v1/missed-exit-recovery/attempts")).status_code == 403
         assert (await client.get(path + "/candidates")).status_code == 403

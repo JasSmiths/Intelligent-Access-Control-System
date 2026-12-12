@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import defer
 
 from app.api.confirmations import require_confirmed_action, send_confirmed_notification
 from app.api.dependencies import admin_user
@@ -12,7 +13,7 @@ from app.db.session import get_db_session
 from app.models import GateMalfunctionNotificationOutbox, NotificationRule, NotificationRun, User
 from app.services import notification_rules
 from app.services.mutation_context import MutationError
-from app.services.notification_runs import review_filter, run_summary
+from app.services.notification_runs import notification_reviews, review_filter, run_summary
 from app.services.notifications import (
     get_notification_service,
     notification_context_from_payload,
@@ -74,7 +75,10 @@ async def list_notification_runs(
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
     offset: Annotated[int, Query(ge=0, le=10000)] = 0,
 ) -> list[dict[str, Any]]:
-    query = select(NotificationRun)
+    query = select(NotificationRun).options(
+        defer(NotificationRun.context), defer(NotificationRun.rules_override),
+        defer(NotificationRun.failures), defer(NotificationRun.skipped_reasons),
+    )
     if review_only:
         query = query.where(review_filter())
     rows = (
@@ -84,7 +88,10 @@ async def list_notification_runs(
             .limit(limit)
         )
     ).all()
-    return [run_summary(row) for row in rows]
+    reviews = await notification_reviews(session, {
+        row.id for row in rows if row.status == "review_required" or row.failed_count
+    })
+    return [run_summary(row, reviews.get(row.id)) for row in rows]
 
 
 @router.get("/runs/{run_id}")
@@ -96,7 +103,8 @@ async def get_notification_run(
     row = await session.get(NotificationRun, run_id)
     if row is None:
         raise HTTPException(status_code=404, detail="Notification run not found")
-    return run_summary(row)
+    reviews = await notification_reviews(session, {row.id})
+    return run_summary(row, reviews.get(row.id))
 
 
 @router.get("/recovery/gate-outbox")

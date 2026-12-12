@@ -48,6 +48,8 @@ export type ExpectedPresenceSummary = {
   people: ExpectedPresencePerson[];
 };
 export type ExpectedPresenceOverview = ExpectedPresenceSummary & { hidden: number };
+export const visitOutcomes = ["confirmed", "pending", "failed", "denied", "departure", "historical", "external", "suppressed", "unknown"] as const;
+export type VisitOutcome = typeof visitOutcomes[number];
 export type AccessEvent = {
   id: string;
   resource_revision: number;
@@ -58,7 +60,9 @@ export type AccessEvent = {
   source: string;
   occurred_at: string;
   timing_classification: string;
+  outcome: VisitOutcome;
   anomaly_count: number;
+  open_anomaly_count: number;
   visitor_pass_id: string | null;
   visitor_name: string | null;
   visitor_pass_mode: string | null;
@@ -98,8 +102,9 @@ type AlertResolver = {
   display_name: string;
 };
 export type Anomaly = {
+  notification_run_id?: string;
   id: string;
-  alert_ids: string[];
+  representative_id?: string;
   member_hash?: string | null;
   as_of?: string;
   grouped: boolean;

@@ -814,36 +814,6 @@ class AutomationService:
     async def _reserve_due_rules(self) -> int:
         return await self.time_intake.reserve_due()
 
-    async def _evaluate_rule_conditions(
-        self,
-        session: AsyncSession,
-        conditions: list[dict[str, Any]],
-        context: AutomationContext,
-        *,
-        trace: Any,
-    ) -> tuple[str, list[dict[str, Any]]]:
-        results: list[dict[str, Any]] = []
-        for condition in conditions:
-            started_at = datetime.now(tz=UTC)
-            result = await self._evaluate_condition(session, condition, context)
-            results.append(result)
-            trace.record_span(
-                "Automation condition evaluated",
-                started_at=started_at,
-                ended_at=datetime.now(tz=UTC),
-                attributes={
-                    "condition_id": condition.get("id"),
-                    "condition_type": condition.get("type"),
-                    "reason_code": automation_condition_reason_code(result, condition),
-                },
-                input_payload={"condition": condition},
-                output_payload=result,
-                status="ok" if result.get("passed") else "blocked",
-            )
-            if not result.get("passed"):
-                return "skipped", results
-        return "success", results
-
     async def context_for_trigger(
         self, trigger_key: str, payload: dict[str, Any]
     ) -> AutomationContext:

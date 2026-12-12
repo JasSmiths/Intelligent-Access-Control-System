@@ -1,5 +1,5 @@
 import { api } from "./client";
-import type { AccessEvent, MovementSagaSummary } from "./types";
+import type { AccessEvent, MovementSagaSummary, VisitOutcome } from "./types";
 
 type ActivityRecord = {
   kind: "movement" | "gate" | "target" | "garage" | "audit" | "notification" | "recovery";
@@ -12,7 +12,7 @@ export type Visit = AccessEvent & {
   activity: {
     title: string;
     steps: {
-      kind: "recognition" | "direction" | "access" | "recovery" | "gate" | "garage" | "presence" | "notification";
+      kind: "recognition" | "direction" | "access" | "recovery" | "gate" | "garage" | "presence" | "notification" | "alert";
       text: string;
       tone: "information" | "confirmed" | "pending" | "failure";
     }[];
@@ -24,6 +24,7 @@ export type Visit = AccessEvent & {
 
 export type Movement = MovementSagaSummary & {
   id: string;
+  outcome: VisitOutcome;
   source: string;
   access_event_id: string | null;
   registration_number: string | null;
@@ -40,7 +41,7 @@ export const activityApi = {
     api.get<Visit>(`/api/v1/events/${encodeURIComponent(id)}`, { signal }),
   movement: (id: string, signal: AbortSignal) =>
     api.get<Movement>(`/api/v1/access/movements/${encodeURIComponent(id)}`, { signal }),
-  flag: (id: string) => api.post<Movement>(`/api/v1/access/movements/${encodeURIComponent(id)}/reconciliation-required`, {
+  flag: (id: string) => api.post<MovementSagaSummary>(`/api/v1/access/movements/${encodeURIComponent(id)}/reconciliation-required`, {
     reason: "Operator flagged this movement for review in Activity."
   }),
 };

@@ -60,12 +60,16 @@ export type AutomationDryRun = {
 
 export type NotificationRunReceipt = {
   id: string; status: string; trigger_event: string; review_reason: string | null;
+  queued_at: string; review_state: "open" | "reviewed" | null;
   actions: Array<{ index: number; accepted_any: boolean; partial_failure: boolean; review_required: boolean;
     destination_outcomes: Array<{ target: string; delivery: string }> }>;
 };
 
 export const workflowApi = {
-  getNotificationRuns: (options: ApiRequestOptions = {}) => api.get<NotificationRunReceipt[]>("/api/v1/notifications/runs?limit=20", options),
+  getNotificationRuns(offset: number, limit: number, reviewOnly: boolean, options: ApiRequestOptions = {}) {
+    const query = new URLSearchParams({ offset: String(offset), limit: String(limit), review_only: String(reviewOnly) });
+    return api.get<NotificationRunReceipt[]>("/api/v1/notifications/runs?" + query, options);
+  },
   getAutomationRuns(beforeId?: string, options: ApiRequestOptions = {}): Promise<AutomationRunPage> {
     const query = new URLSearchParams({ limit: "25" });
     if (beforeId) query.set("before_id", beforeId);

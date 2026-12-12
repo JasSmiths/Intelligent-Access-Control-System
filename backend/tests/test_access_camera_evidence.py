@@ -27,7 +27,7 @@ def read():
 
 
 def runtime():
-    return SimpleNamespace(site_timezone="UTC", schedule_default_policy="allow", openai_model="synthetic", llm_provider="openai",
+    return SimpleNamespace(site_timezone="UTC", schedule_default_policy="allow", openai_model="synthetic",
                            automatic_openai_analysis_enabled=True, openai_api_key="synthetic",
                            unifi_protect_snapshot_width=640, unifi_protect_snapshot_height=360,
                            missed_exit_recovery_enabled=False)
@@ -74,6 +74,7 @@ def trace():
 def resolver_with_inert_domain(monkeypatch):
     person = Person(id=uuid.uuid4(), display_name="Synthetic Person", is_active=True)
     vehicle = Vehicle(id=uuid.uuid4(), registration_number="SYN123", person_id=person.id, owner=person, is_active=True)
+    monkeypatch.setattr(owner, "get_fresh_runtime_config", AsyncMock(return_value=runtime()))
     resolver = AccessEvidenceResolver(runtime())
     monkeypatch.setattr(resolver, "_lookup_active_vehicle", AsyncMock(return_value=vehicle))
     monkeypatch.setattr(resolver, "_schedule_evaluation_for_detection", AsyncMock(return_value=ScheduleEvaluation(True, "synthetic", reason="Synthetic permission")))
@@ -101,7 +102,7 @@ async def test_probe_exits_session_before_snapshot_artifact_and_llm_and_restores
     async def analyze(*args, **kwargs):
         assert session.exited
         calls.append("analysis")
-        return SimpleNamespace(text='{"direction":"exit","confidence":0.91,"reason":"Synthetic"}')
+        return '{"direction":"exit","confidence":0.91,"reason":"Synthetic"}'
 
     monkeypatch.setattr(owner, "get_unifi_protect_service", lambda: SimpleNamespace(snapshot=snapshot))
     monkeypatch.setattr(owner.telemetry, "store_artifact", artifact)

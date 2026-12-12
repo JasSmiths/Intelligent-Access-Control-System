@@ -5,7 +5,7 @@ import type { Anomaly } from "../api/types";
 import { AlertsView } from "./AlertsView";
 
 const alert = (id: string, message: string): Anomaly => ({
-  id, alert_ids: [id], grouped: false, type: "outside_schedule", severity: "warning",
+  id, grouped: false, type: "outside_schedule", severity: "warning",
   status: "open", message, registration_number: "TEST123", count: 1, local_date: null,
   created_at: "2026-09-28T12:00:00Z", first_seen_at: "2026-09-28T12:00:00Z",
   last_seen_at: "2026-09-28T12:00:00Z", resolved_at: null, resolved_by_user_id: null,
@@ -19,13 +19,13 @@ it.each([1, 3])("removes a resolved dashboard-linked group from %i open alerts",
   const memberId = "d882ffcb-4a35-4c77-bda5-fb8c1b0bab31";
   const member = { ...alert(memberId, "Unauthorised Plate, Access Denied"), type: "unauthorized_plate" };
   const group = { ...member, id: "group:unauthorized_plate:2026-10-05:TEST123",
-    grouped: true, member_hash: "reviewed-members", count: 1, local_date: "2026-10-05" };
+    grouped: true, representative_id: memberId, member_hash: "reviewed-members", count: 1, local_date: "2026-10-05" };
   const others = Array.from({ length: count - 1 }, (_, index) => alert(`other-${index}`, `Other alert ${index}`));
   let resolved = false;
   const fetcher = vi.fn(async (path: string, options?: RequestInit) => {
     if (path.startsWith("/api/v1/alerts/history?")) {
       const status = new URL(path, "http://localhost").searchParams.get("status");
-      const updated = { ...group, status: resolved ? "resolved" : "open" };
+      const updated = resolved ? { ...member, status: "resolved" } : group;
       return new Response(JSON.stringify({
         items: status === "resolved" ? (resolved ? [updated] : [])
           : status === "all" ? [updated, ...others] : resolved ? others : [group, ...others],
@@ -125,4 +125,57 @@ it("supports keyboard navigation through status tabs and associates the result p
   fireEvent.keyDown(all, { key: "Home" });
   expect(open).toHaveFocus();
   await screen.findByText("No alerts recorded yet.");
+});
+
+it("limits delivery receipts and review controls to Admin and only resolves the incident", async () => {
+  const incident = { ...alert("incident", "A notification needs review."), type: "operational", notification_run_id: "run" };
+  const fetcher = vi.fn(async (path: string, init?: RequestInit) => {
+    if (path.includes("/alerts/history?")) return Response.json({ items: [incident], next_cursor: null, as_of: incident.created_at });
+    if (path === "/api/v1/alerts/action" && init?.method === "PATCH") return Response.json({ updated: 1 });
+    throw new Error("Unexpected request");
+  });
+  vi.stubGlobal("fetch", fetcher);
+  const props = { refreshAlerts: vi.fn(async () => undefined), targetId: null };
+  const { rerender } = render(<AlertsView {...props} />);
+  await screen.findByText(incident.message);
+  expect(screen.queryByRole("link")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Review" })).toBeNull();
+  rerender(<AlertsView {...props} admin />);
+  expect(screen.getByRole("link", { name: "View delivery receipt" })).toHaveAttribute("href", "/api/v1/notifications/runs/run");
+  fireEvent.click(screen.getByRole("button", { name: "Review" }));
+  expect(screen.getByText(/No message will be sent/)).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "Mark reviewed" }));
+  await waitFor(() => expect(props.refreshAlerts).toHaveBeenCalledOnce());
+  const writes = fetcher.mock.calls.filter(([, init]) => init?.method === "PATCH");
+  expect(writes).toHaveLength(1);
+  expect(JSON.parse(String(writes[0][1]?.body))).toEqual({ alert_ids: ["incident"], action: "resolve", note: null });
+  expect(fetcher.mock.calls.every(([path]) => path.startsWith("/api/v1/alerts/"))).toBe(true);
+});
+
+it("focuses an older group member once and cancels obsolete detail reads", async () => {
+  Object.defineProperty(HTMLElement.prototype, "scrollIntoView", { value: vi.fn(), configurable: true });
+  const group = { ...alert("group:unauthorized_plate:2026-10-05:TEST123", "Camera at gate"),
+    grouped: true, representative_id: "latest", type: "unauthorized_plate", count: 4 };
+  let pending: AbortSignal | null | undefined;
+  const fetcher = vi.fn((path: string, options?: RequestInit) => {
+    if (path.startsWith("/api/v1/alerts/history?")) return Promise.resolve(Response.json({
+      items: [group], next_cursor: null, as_of: "2026-10-05T12:00:00Z",
+    }));
+    if (path === "/api/v1/alerts/old") {
+      pending = options?.signal;
+      return new Promise<Response>((_resolve, reject) =>
+        pending?.addEventListener("abort", () => reject(new DOMException("Cancelled", "AbortError"))));
+    }
+    if (path === "/api/v1/alerts/earlier") return Promise.resolve(Response.json(group));
+    throw new Error("Unexpected request " + path);
+  });
+  vi.stubGlobal("fetch", fetcher);
+  const refreshAlerts = vi.fn();
+  const { rerender } = render(<AlertsView refreshAlerts={refreshAlerts} targetId="old" />);
+  await waitFor(() => expect(pending).toBeTruthy());
+  rerender(<AlertsView refreshAlerts={refreshAlerts} targetId="earlier" />);
+  await waitFor(() => expect(screen.getByRole("article")).toHaveFocus());
+  expect(pending?.aborted).toBe(true);
+  expect(screen.queryByText(/outside this page/)).toBeNull();
+  expect(screen.queryByRole("alert")).toBeNull();
 });

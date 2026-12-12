@@ -1,1 +1,1 @@
-"""Camera image-analysis providers."""
+"""Optional OpenAI direction checks."""

@@ -1629,12 +1629,6 @@ def _is_home_assistant_mobile_notify_service(value: str) -> bool:
     return bool(_MOBILE_NOTIFY_SERVICE.fullmatch(str(value or "")))
 
 
-def _actor_from_person(person: Person | None) -> str:
-    if not person:
-        return "Home Assistant Notification"
-    return f"{person.display_name} (Home Assistant notification)"
-
-
 async def _is_maintenance_mode_active() -> bool:
     from app.services.maintenance_state import is_maintenance_mode_active
 

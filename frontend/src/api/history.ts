@@ -4,6 +4,7 @@ export const HISTORY_PAGE_SIZE = 50;
 
 export type HistoryPage<T> = {
   items: T[];
+  cursor: string;
   next_cursor: string | null;
   as_of: string;
 };

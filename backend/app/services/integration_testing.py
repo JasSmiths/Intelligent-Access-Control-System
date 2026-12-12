@@ -2,7 +2,7 @@
 from dataclasses import asdict
 from typing import Any
 
-from app.ai.providers import test_provider_connection
+from app.ai.providers import test_openai_connection
 from app.modules.access_devices.esphome import ESPHomeAccessDeviceProvider
 from app.modules.access_devices.registry import get_access_device_provider
 from app.modules.home_assistant.client import test_connection as test_home_assistant
@@ -18,7 +18,7 @@ from app.services.settings import (
 from app.services.unifi_protect import get_unifi_protect_service
 from app.services.vehicle_information import get_vehicle_information_service
 
-SUPPORTED_CONNECTION_TESTS = frozenset({"home_assistant", "esphome", "apprise", "dvla", "dvsa", "unifi_protect", "openai", "gemini", "claude", "anthropic", "ollama"})
+SUPPORTED_CONNECTION_TESTS = frozenset({"home_assistant", "esphome", "apprise", "dvla", "dvsa", "unifi_protect", "openai"})
 
 
 async def test_integration_connection(integration: str, values: dict[str, Any]) -> None:
@@ -46,4 +46,4 @@ async def test_integration_connection(integration: str, values: dict[str, Any]) 
     elif integration == "unifi_protect":
         await get_unifi_protect_service().test_connection(updates)
     else:
-        await test_provider_connection(integration, config)
+        await test_openai_connection(config)

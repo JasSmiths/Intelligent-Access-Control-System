@@ -195,7 +195,7 @@ function accessEvent(overrides: Partial<AccessEvent> & Pick<AccessEvent, "id" | 
     confidence: 1,
     source: "lpr",
     timing_classification: "on_time",
-    anomaly_count: 0,
+    outcome: overrides.direction === "exit" ? "departure" : "confirmed", open_anomaly_count: 0, anomaly_count: 0,
     visitor_pass_id: null,
     visitor_name: null,
     visitor_pass_mode: null,
@@ -211,6 +211,18 @@ function accessEvent(overrides: Partial<AccessEvent> & Pick<AccessEvent, "id" | 
     ...overrides
   };
 }
+
+it("only labels confirmed arrivals IN, even when all five camera readings point inwards", () => {
+  const outcomes = ["confirmed", "pending", "failed", "unknown", "denied"] as const;
+  testReads.events = outcomes.map((outcome) => accessEvent({
+    id: outcome, direction: "entry", decision: outcome === "denied" ? "denied" : "granted", outcome,
+    occurred_at: "2026-09-23T12:00:00Z", registration_number: outcome.toUpperCase()
+  }));
+  const { container } = render(<Dashboard {...props} />);
+  const badges = Array.from(container.querySelectorAll(".event-feed-row > .badge"));
+  expect(badges.map(badge => badge.textContent)).toEqual(["IN", "Pending", "Failed", "Uncertain", "Denied"]);
+  expect(badges.filter(badge => badge.classList.contains("green"))).toEqual([badges[0]]);
+});
 
 it("keeps an activated snapshot through viewport changes and supports keyboard access at every width", () => {
   const event = accessEvent({ id: "snapshot-event", direction: "entry", occurred_at: "2026-09-23T12:00:00Z", registration_number: "TEST123", snapshot_url: "/test-snapshot.jpg" });

@@ -249,15 +249,29 @@ per evidence evaluation, and rechecks current authority at hardware dispatch.
 
 ## Reviewing a visit
 
-[Activity](../frontend/src/features/activity/ActivityView.tsx) combines events
-and movement history. `/events` and `/movements` open the corresponding views.
-Use `/activity?event=<id>` or `/activity?movement=<id>` to select a record.
-The [detail response](../backend/app/services/access/activity.py) extends
-`GET /api/v1/events/{event_id}` with a deterministic account of the visit.
-It follows stored event, saga, recovery, command and delivery identifiers.
-Missing evidence stays unknown. Current presence and nearby timestamps cannot
-prove what happened. Only Admin responses include phone evidence, delivery
-details and links to technical records. Photos load on request.
+[Activity](../frontend/src/features/activity/ActivityView.tsx) combines visits and
+movement history. Families can choose visits, arrivals, departures, access denied
+or Needs attention. Use `/activity?event=<id>` to open a visit. Technical filters,
+`/movements` and `/activity?movement=<id>` require an Admin account. The
+[movement API](../backend/app/api/v1/access.py) enforces that boundary.
+
+[Visit reads](../backend/app/services/access/event_reads.py) derive the same
+outcome for list rows, movement filters and detail. Finishing a workflow cannot
+prove admission. A denial stays a denial. Confirmation needs verified admission
+with retained evidence. Ambiguous links remain uncertain. The event page selects
+IDs before reading the linked journals and both total and open alert counts.
+A successful visit can still have an outstanding problem.
+
+The [detail response](../backend/app/services/access/activity.py) at
+`GET /api/v1/events/{event_id}` follows stored event, movement, recovery,
+command and delivery identifiers. The original recovery decision survives
+later verification and subsequent attempts. Current presence and nearby times
+cannot prove what happened. Families see the return, gate and garage results.
+Only Admins receive phone evidence, technical movement data, delivery details,
+operational resolution notes and receipt links. Photos load on request.
+The open panel coalesces realtime updates into fresh authorised reads, independent
+of list pagination. Redacted family messages can trigger a refresh.
+
 [Movement review](../backend/app/services/movement/review.py) handles both
 movement and historical event requests. The audit and review request commit
 together. Realtime delivery is advisory and review cannot issue a command.
@@ -348,13 +362,10 @@ isolate public-number collisions; a known accepted commit remains success even
 if later cleanup fails. An unresolved commit retains its artifact for reconciliation
 and returns an explicit unknown outcome instead of inviting a blind retry.
 
-Camera AI analyzes images through [provider implementations](../backend/app/ai/providers.py).
-Manual analysis uses the selected provider. Automatic checks require a separate
-Admin opt-in and recheck it before sending frames. Local excludes external
-analysis in both cases. Reports query
-recorded activity. Investigations uses structured filters and
-retained evidence. Missed Exit Recovery is an optional bounded admission-recovery
-flow; its policy and safety limits are in [integrations](integrations.md).
+Camera analysis defaults to Local. An Admin can opt in to
+[automatic OpenAI checks](../backend/app/ai/providers.py) separately from saving
+credentials. Both direction checks recheck permission before collecting frames
+and before sending images. See [camera privacy](integrations.md#camera-privacy).
 
 ### Settings persistence, activation and retired history
 
@@ -471,9 +482,10 @@ updated-time order; it projects only its four public fields. Internal equal-chan
 name ties use deterministic PostgreSQL C collation, followed by updated-time and
 person-ID ties, rather than browser locale ordering.
 
-[History reads](../frontend/src/lib/useHistoryPage.ts) preserve filters and the
-page-two as-of snapshot on realtime/connection signals, exposing new activity
-without jumping pages. Explicit latest refresh resets history. Reports search
+[History reads](../frontend/src/lib/useHistoryPage.ts) keep the current page
+and its navigation cursors. Backward navigation requests one page with the
+original cutoff and filters. New activity is signalled on older pages without
+moving the reader. An explicit latest refresh starts a new cutoff. Reports search
 visitor subjects on the server with `q` and `limit=8`, then hydrate the selected
 ID. Preview identity uses subject IDs, range/options/folds and an explicit revision,
 independent of hydrated object-array identity. Report export and dashboard command
@@ -482,10 +494,14 @@ separately from empty results; background failures retain usable data with an
 explicit stale/error state. Accepted mutations remain accepted when a later read
 fails.
 
-[Alerts](../frontend/src/views/AlertsView.tsx) hydrate linked records outside the
-current history page while respecting the selected Open, Resolved or All status
-tab. Resolving or reopening a linked alert removes it from a status tab it no
-longer matches; the URL selection cannot pin it back into that tab.
+[Alerts](../frontend/src/views/AlertsView.tsx) can open any linked member of a
+daily plate group without duplicating an existing row. [Alert reads](../backend/app/services/alert_reads.py)
+summarise matching groups in PostgreSQL. They return the latest representative,
+sighting times, count, membership digest and latest available snapshot. Opening
+a link can read a record outside the current page. The selected status still
+applies after resolution or reopening. Group confirmation checks the exact
+members at the reviewed cutoff. Later arrivals stay open. The audited action
+checks the frozen members again before making changes.
 
 [Integration composition](../frontend/src/features/integrations/IntegrationModal.tsx)
 resolves complete provider editors by the existing provider key. The

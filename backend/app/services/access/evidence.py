@@ -25,7 +25,7 @@ from app.models import AccessEvent, Person, Presence, ResidentRecoveryJourney, V
 from app.models.enums import AccessDecision, AccessDirection, PresenceState, TimingClassification
 from app.modules.gate.base import GateState
 from app.modules.lpr.base import PlateRead
-from app.services.access.authorization import recognition_schedule, recognition_vehicle
+from app.services.access.authorization import observation_schedule, recognition_vehicle
 from app.services.access.completion_database import access_session
 from app.services.access.decision import (
     AccessPlan,
@@ -67,7 +67,7 @@ from app.services.schedules import (
     ScheduleEvaluation,
     schedule_evaluation_payload,
 )
-from app.services.settings import RuntimeConfig, get_runtime_config
+from app.services.settings import RuntimeConfig, get_fresh_runtime_config, get_runtime_config
 from app.services.telemetry import TELEMETRY_CATEGORY_LPR, telemetry
 from app.services.unifi_protect import get_unifi_protect_service
 from app.services.visitor_passes import VisitorPassReservationConflict, get_visitor_pass_service
@@ -684,7 +684,7 @@ class AccessEvidenceResolver:
     async def _resolve_duplicate_arrival_with_camera(
         self, read: PlateRead, person: Person, *, trace: Any | None = None
     ) -> dict[str, Any]:
-        runtime = self._runtime or await get_runtime_config()
+        runtime = await get_fresh_runtime_config()
         if not automatic_camera_allowed(runtime):
             return {"direction": "unknown", "confidence": 0.0, "reason": "automatic_analysis_disabled"}
         prompt = (
@@ -759,7 +759,7 @@ class AccessEvidenceResolver:
                 "artifact": artifact,
             }
 
-        direction, confidence, reason = self._parse_camera_direction_analysis(result.text)
+        direction, confidence, reason = self._parse_camera_direction_analysis(result)
         if camera_span:
             camera_span.finish(
                 output_payload={
@@ -815,16 +815,9 @@ class AccessEvidenceResolver:
                 "visitor_pass_id": str(visitor_pass.id) if visitor_pass else None,
             },
         )
-        if vehicle and identity_active:
-            schedule_evaluation = await recognition_schedule(session, vehicle, captured_at, runtime)
-        elif visitor_pass:
-            schedule_evaluation = ScheduleEvaluation(
-                allowed=True,
-                source=f"visitor_pass_{visitor_pass_mode or 'match'}",
-                reason=f"Visitor pass matched for {visitor_pass.visitor_name}.",
-            )
-        else:
-            schedule_evaluation = None
+        schedule_evaluation = await observation_schedule(
+            session, vehicle if identity_active else None, visitor_pass, visitor_pass_mode, captured_at, runtime,
+        )
         schedule_span.finish(
             output_payload=schedule_evaluation_payload(
                 schedule_evaluation, missing_reason="No active vehicle identity matched."

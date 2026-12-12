@@ -3,7 +3,7 @@ import { AlertTriangle, CalendarDays, Camera, Car, Check, CheckCircle2, Clock3, 
 import React from "react";
 
 import { commandForGate, commandForGarageDoor, presenceRoster, personCountLabel, profilePhotoForPerson, presenceSegmentWidth, getDashboardEvents, getDashboardAnomalies, formatLongDate, greetingForDate } from "../features/dashboard/model";
-import { GateConfirmModal, StatusMetric, GateRow, DoorRow, GarageDoorRow, PresenceStat, PresenceRosterTooltip, ExpectedPresenceTooltip, LegendDot, DashboardEventSnapshotPreview, EventStatusBadge } from "../features/dashboard/OperationalWidgets";
+import { GateConfirmModal, StatusMetric, GateRow, DoorRow, GarageDoorRow, PresenceStat, PresenceRosterTooltip, ExpectedPresenceTooltip, LegendDot, DashboardEventSnapshotPreview } from "../features/dashboard/OperationalWidgets";
 import type { DashboardCommand } from "../features/dashboard/types";
 import { useDashboardDirectory } from "../features/dashboard/useDashboardDirectory";
 import { useDashboardCommands } from "../features/dashboard/useDashboardCommands";
@@ -13,7 +13,7 @@ import { confirmedPost } from "../api/confirmed";
 
 import { activeManagedCovers, displayUserName, isActionableAlert, titleCase } from "../lib/format";
 
-import { EmptyState, PanelHeader } from "../ui/primitives";
+import { Badge, EmptyState, PanelHeader } from "../ui/primitives";
 import type { Anomaly, IntegrationStatus, MaintenanceStatus, NavigateToView, UserAccount } from "../api/types";
 
 import { useModalFocus } from "../ui/useModalFocus";
@@ -317,7 +317,7 @@ function DashboardSession({
                     <strong>{event.label}</strong>
                     <span>{event.subtitle}</span>
                   </button>
-                  <EventStatusBadge event={event} />
+                  <Badge tone={event.tone}>{event.status}</Badge>
                   <DashboardEventSnapshotPreview event={event} visible={snapshotOpen} />
                 </div>
               );

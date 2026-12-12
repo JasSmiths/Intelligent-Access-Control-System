@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 from datetime import UTC, datetime, timedelta
-from functools import lru_cache
 from typing import Any
 
 from sqlalchemy import or_, select
@@ -129,14 +128,12 @@ from app.services.telemetry import (
     telemetry,
     write_audit_log,
 )
-from app.services.unifi_protect import get_unifi_protect_service
 from app.services.visitor_passes import get_visitor_pass_service
 
 logger = get_logger(__name__)
 
 __all__ = [
     "AccessEventService",
-    "get_access_event_service",
 ]
 
 
@@ -1197,8 +1194,3 @@ class AccessEventService:
 
 def _datetime_delta_ms(end: datetime, start: datetime) -> float:
     return round(max(0.0, (end - start).total_seconds()) * 1000.0, 3)
-
-
-@lru_cache
-def get_access_event_service() -> AccessEventService:
-    return AccessEventService(plate_tracks=get_unifi_protect_service())

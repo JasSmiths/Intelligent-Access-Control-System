@@ -5,7 +5,7 @@ from collections.abc import Iterable
 from difflib import SequenceMatcher
 from typing import Literal, TypedDict
 
-from sqlalchemy import func, literal_column, select
+from sqlalchemy import SQLColumnExpression, func, literal_column, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import ColumnElement
 
@@ -13,12 +13,25 @@ from app.models import Vehicle
 from app.modules.lpr.base import normalize_registration_number
 
 
-def normalized_vehicle_plate() -> ColumnElement[str]:
+def normalized_vehicle_plate(value: SQLColumnExpression[str | None] = Vehicle.registration_number) -> ColumnElement[str]:
     # These constants also match the functional index under generic query plans.
     return func.upper(func.regexp_replace(
-        Vehicle.registration_number, literal_column("'[^A-Za-z0-9]'"),
+        value, literal_column("'[^A-Za-z0-9]'"),
         literal_column("''"), literal_column("'g'"),
     ))
+
+
+def history_match(
+    text: str, plate: SQLColumnExpression[str | None], *fields: SQLColumnExpression[str],
+) -> ColumnElement[bool]:
+    """Only registrations ignore formatting. Treat wildcard characters as literal text."""
+    normalized = normalize_registration_number(text)
+    registration = (
+        normalized_vehicle_plate(plate).contains(normalized)
+        if normalized and "%" not in text and "_" not in text
+        else plate.icontains(text, autoescape=True)
+    )
+    return or_(registration, *(field.icontains(text, autoescape=True) for field in fields))
 
 
 class PlateMatch(TypedDict):

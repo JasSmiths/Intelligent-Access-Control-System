@@ -1,7 +1,6 @@
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from uuid import uuid4
-from zoneinfo import ZoneInfo
 
 import pytest
 from fastapi import HTTPException
@@ -10,8 +9,6 @@ from app.api.v1 import events as events_api
 from app.api.v1.events import (
     AlertActionRequest,
     _apply_alert_action,
-    _serialize_alert,
-    _serialize_alerts,
     action_alerts,
     alert_snapshot,
     event_snapshot,
@@ -27,6 +24,7 @@ from app.models.enums import (
 )
 from app.services.access.event_reads import public_event_payload
 from app.services.access.execution import AccessExecution
+from app.services.alert_reads import serialize_alert
 from app.services.snapshots import access_event_snapshot_relative_path, get_snapshot_manager
 
 
@@ -94,7 +92,7 @@ async def test_unknown_plate_anomaly_is_warning(tmp_path, monkeypatch: pytest.Mo
     snapshot_path.parent.mkdir(parents=True)
     snapshot_path.write_bytes(b"jpeg")
 
-    rows = await service._build_anomalies(SimpleNamespace(), event, None, None, allowed=False)
+    rows = await service._build_anomalies(SimpleNamespace(), event, None, None)
 
     assert len(rows) == 1
     assert rows[0].anomaly_type == AnomalyType.UNAUTHORIZED_PLATE
@@ -102,43 +100,6 @@ async def test_unknown_plate_anomaly_is_warning(tmp_path, monkeypatch: pytest.Mo
     assert rows[0].message == "Unauthorised Plate, Access Denied"
     assert rows[0].context["snapshot"]["url"] == f"/api/v1/events/{event_id}/snapshot"
     assert rows[0].context["snapshot"]["bytes"] == 4096
-
-
-def test_open_unknown_plate_alerts_group_by_plate_and_local_day(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("app.services.snapshots.settings.data_dir", tmp_path)
-    first = datetime(2026, 4, 27, 18, 24, tzinfo=UTC)
-    second = first + timedelta(hours=2)
-    rows = [
-        anomaly("BK26MKF", first),
-        anomaly("BK26MKF", second),
-        anomaly("ZZ99ZZZ", second),
-    ]
-    rows[1].context = {
-        **rows[1].context,
-        "snapshot": {
-            "url": f"/api/v1/alerts/{rows[1].id}/snapshot",
-            "captured_at": second.isoformat(),
-            "bytes": 4096,
-            },
-        }
-    snapshot_path = tmp_path / "alert-snapshots" / f"{rows[1].id}.jpg"
-    snapshot_path.parent.mkdir(parents=True)
-    snapshot_path.write_bytes(b"jpeg")
-
-    payload = _serialize_alerts(rows, ZoneInfo("Europe/London"))
-
-    grouped = [
-        item for item in payload
-        if item["grouped"] and item["registration_number"] == "BK26MKF"
-    ]
-    assert len(grouped) == 1
-    assert grouped[0]["count"] == 2
-    assert grouped[0]["severity"] == "warning"
-    assert grouped[0]["message"] == "Unauthorised Plate, Access Denied"
-    assert grouped[0]["local_date"] == "2026-04-27"
-    assert len(grouped[0]["alert_ids"]) == 2
-    assert grouped[0]["snapshot_url"] == f"/api/v1/alerts/{rows[1].id}/snapshot"
-    assert grouped[0]["snapshot_bytes"] == 4096
 
 
 def test_resolved_alert_serialization_retains_snapshot_metadata(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -157,7 +118,7 @@ def test_resolved_alert_serialization_retains_snapshot_metadata(tmp_path, monkey
     snapshot_path.parent.mkdir(parents=True)
     snapshot_path.write_bytes(b"jpeg")
 
-    payload = _serialize_alert(row)
+    payload = serialize_alert(row, admin=False)
 
     assert payload["status"] == "resolved"
     assert payload["snapshot_url"] == f"/api/v1/alerts/{row.id}/snapshot"
@@ -194,8 +155,8 @@ def test_access_event_serialization_retains_snapshot_metadata(tmp_path, monkeypa
         **event.__dict__, "resource_revision": 0, "anomaly_count": 0,
         "visitor_pass_id": None, "visitor_name": None, "visitor_pass_mode": None,
         "external_admission_mode": None, "external_admission_source": None,
-        "movement_summaries": [],
-    })
+        "links": None, "outcome": "denied", "open_anomaly_count": 0,
+    }, admin=False)
 
     assert payload["snapshot_url"] == f"/api/v1/events/{event_id}/snapshot"
     assert payload["snapshot_captured_at"] == captured_at.isoformat()

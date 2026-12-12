@@ -22,6 +22,7 @@ from app.models import (
     VisitorPassReservationRecord,
 )
 from app.models.enums import AccessDecision, AccessDirection, MovementSagaState
+from app.modules.access_devices.base import admission_target
 from app.modules.lpr.base import PlateRead, normalize_registration_number
 from app.services.access.authorization import (
     RecognitionAuthorizationDenied,
@@ -131,37 +132,29 @@ async def finalize_in_session(
             projection = await AccessDeviceCommandJournal().reconcile_parent_in_session(
                 session, parent
             )
+    no_attempt = unattempted_access_gate_evidence(parent, event_id=event.id, saga_id=saga.id) if parent else None
+    entry = None
+    if parent and projection:
+        plan = (parent.command_metadata or {}).get("target_plan") or {}
+        entry = admission_target(projection["target_receipts"], plan.get("admission_target_device_id"))
     status, evidence = _admission_classification(
         event,
         saga,
         mode=mode,
         parent=parent,
         projection=projection,
+        entry=entry,
+        no_attempt=no_attempt,
         historical_evidence=historical_evidence,
     )
     if mode == "live" and event.direction == AccessDirection.ENTRY:
         from app.services.visitor_passes import get_visitor_pass_service
 
         entry_delivery = None
-        if projection and parent:
-            designated = ((parent.command_metadata or {}).get("target_plan") or {}).get(
-                "admission_target_device_id"
-            )
-            receipt = next(
-                (
-                    item
-                    for item in projection["target_receipts"]
-                    if item["target_device_id"] == designated
-                ),
-                None,
-            )
-            entry_delivery = receipt["delivery"] if receipt else projection["delivery"]
+        if projection:
+            entry_delivery = entry["delivery"] if entry else projection["delivery"]
         elif parent:
-            entry_delivery = (
-                "not_sent"
-                if unattempted_access_gate_evidence(parent, event_id=event.id, saga_id=saga.id)
-                else "unknown"
-            )
+            entry_delivery = "not_sent" if no_attempt else "unknown"
         await get_visitor_pass_service().settle_admission_in_session(
             session,
             event=event,
@@ -255,7 +248,6 @@ async def finalize_in_session(
         else previous_summary.get("gate")
     )
     if parent and projection is None:
-        no_attempt = unattempted_access_gate_evidence(parent, event_id=event.id, saga_id=saga.id)
         gate_receipt.update(
             delivery="not_sent" if no_attempt else "accepted" if parent.accepted else "unknown",
             admission_verified=False,
@@ -329,6 +321,8 @@ def _admission_classification(
     mode: str,
     parent: GateCommandRecord | None,
     projection: dict[str, Any] | None,
+    entry: dict[str, Any] | None,
+    no_attempt: dict[str, Any] | None,
     historical_evidence: dict[str, Any] | None,
 ) -> tuple[str, dict[str, Any] | None]:
     if mode in {"historical", "external"}:
@@ -349,25 +343,19 @@ def _admission_classification(
     # Retained verified evidence survives command/observation history retention.
     if saga.admission_status == "verified" and saga.admission_evidence:
         return "verified", saga.admission_evidence
-    if parent and (
-        proof := unattempted_access_gate_evidence(parent, event_id=event.id, saga_id=saga.id)
-    ):
+    if parent and no_attempt:
         return "denied", {
             "reason": "expired_before_command_reservation",
             "gate_command_id": str(parent.id),
-            "no_attempt_evidence": proof,
+            "no_attempt_evidence": no_attempt,
         }
     if projection and projection["admission_verified"]:
-        plan = (parent.command_metadata or {})["target_plan"]
-        receipt = next(
-            item
-            for item in projection["target_receipts"]
-            if item["target_device_id"] == plan["admission_target_device_id"]
-        )
+        if not parent or not entry:
+            raise ValueError("Verified admission requires its designated entry receipt.")
         return "verified", {
             "gate_command_id": str(parent.id),
-            "target_command_id": receipt["command_id"],
-            **receipt["verification_evidence"],
+            "target_command_id": entry["command_id"],
+            **entry["verification_evidence"],
         }
     if (
         parent

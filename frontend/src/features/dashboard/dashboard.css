@@ -221,13 +221,13 @@
 .feed-line::before { content: ""; position: absolute; top: 23px; left: 50%; width: 5px; height: 5px; border-radius: 50%; transform: translateX(-50%); background: var(--green); }
 .feed-line.blue::before { background: var(--blue); }
 .feed-line.gray::before { background: var(--gray); }
-.feed-line.amber::before { background: var(--amber); }
-.event-chip, .event-status-icon, .anomaly-icon { display: grid; place-items: center; }
+.feed-line.red::before { background: var(--red); }
+.event-chip, .anomaly-icon { display: grid; place-items: center; }
 .event-chip { width: 30px; height: 30px; border-radius: 6px; }
 .event-chip.green { color: var(--green-strong); background: var(--green-soft); }
 .event-chip.blue { color: var(--blue); background: var(--blue-soft); }
 .event-chip.gray { color: var(--gray); background: var(--gray-soft); }
-.event-chip.amber { color: var(--amber); background: var(--amber-soft); }
+.event-chip.red { color: var(--red); background: var(--red-soft); }
 .event-feed-row strong, .anomaly-feed-row strong { display: block; overflow: hidden; color: var(--text); font-size: 13px; font-weight: 560; line-height: 1.4; text-overflow: ellipsis; white-space: nowrap; }
 .event-feed-open > span, .anomaly-feed-row > div > span { display: block; overflow: hidden; color: var(--muted); font-size: 11px; line-height: 1.5; text-overflow: ellipsis; white-space: nowrap; }
 .card-footnote, .unresolved-count { margin-top: 14px; color: var(--muted); font-size: 11px; }

@@ -25,7 +25,7 @@ from app.services.access_events import AccessEventService
 from app.services.auth import _encode_jwt, authenticate_token, serialize_user
 from app.services.directory.reads import list_people
 from app.services.settings import DEFAULT_DYNAMIC_SETTINGS, runtime_config_from_values
-from scripts.benchmarks.evidence import write_evidence
+from scripts.benchmarks.evidence import plan_nodes, write_evidence
 from app.main import auth_guard
 from starlette.requests import Request
 
@@ -114,17 +114,6 @@ async def plans(statements):
     return retained
 
 
-def nodes(value):
-    if isinstance(value, dict):
-        if "Node Type" in value:
-            yield value
-        for child in value.values():
-            yield from nodes(child)
-    elif isinstance(value, list):
-        for child in value:
-            yield from nodes(child)
-
-
 @pytest.mark.parametrize("size", [16, 2000])
 async def test_access_auth_and_matching_workload(isolated_resources, tmp_path, size):
     runtime = runtime_config_from_values({key: default for key, (_, default, _) in DEFAULT_DYNAMIC_SETTINGS.items()})
@@ -156,6 +145,12 @@ async def test_access_auth_and_matching_workload(isolated_resources, tmp_path, s
             row = await resolver._lookup_active_vehicle(session, read(plate), Trace())
             return {"identity": (str(row.id), str(row.person_id), row.owner.display_name) if row else None,
                 **materialization(session)}
+    async def historical_lookup():
+        from app.services.restart_backfill import MissedAccessEventBackfillService
+        async with AsyncSessionLocal() as session:
+            row = await MissedAccessEventBackfillService()._lookup_vehicle(session, known)
+            return {"identity": (str(row.id), str(row.person_id), row.owner.display_name) if row else None,
+                **materialization(session)}
     async def probe(gate):
         result = await resolver.prepare_camera_evidence(read(gate=gate), read(gate=gate), None, Trace())
         assert result is None
@@ -182,7 +177,7 @@ async def test_access_auth_and_matching_workload(isolated_resources, tmp_path, s
             return page.model_dump(mode="json")
     async def concurrent_ui():
         return await asyncio.gather(*(ui_read() for _ in range(4)))
-    operations = {"known_photo_identity": lambda: lookup(), "unknown_identity": lambda: lookup("ZZZZZZZ"),
+    operations = {"known_photo_identity": lambda: lookup(), "historical_identity": historical_lookup, "unknown_identity": lambda: lookup("ZZZZZZZ"),
         "no_camera_open_probe": lambda: probe("open"), "no_camera_closed_absent_probe": lambda: probe("closed"),
         "authentication": authentication, "middleware_authentication": middleware_authentication, "live_predecessor_person_or_vehicle": predecessor,
         "exact_matching": lambda: matching(known), "unknown_fuzzy_matching": lambda: matching("ZZZZZZZ"),
@@ -204,7 +199,9 @@ async def test_access_auth_and_matching_workload(isolated_resources, tmp_path, s
                 assert output["match"] is None and not returned
             elif name == "ocr_fuzzy_matching":
                 assert output["match"]["registration_number"] == known and len(returned) < size
-        if name in {"known_photo_identity", "live_predecessor_person_or_vehicle", "exact_matching", "unknown_fuzzy_matching", "ocr_fuzzy_matching"}:
+        if name == "historical_identity":
+            assert measurements[name]["output"] == measurements["known_photo_identity"]["output"]
+        if name in {"known_photo_identity", "historical_identity", "live_predecessor_person_or_vehicle", "exact_matching", "unknown_fuzzy_matching", "ocr_fuzzy_matching"}:
             query_plans[name] = await plans(queries)
     artifact = Path(tmp_path)/f"access-efficiency-{size}.json"
     write_evidence(artifact, {"dataset": {"people": size//2, "vehicles": size, "events": size, "photo_scalar_bytes_each": len(BLOB.encode())},
@@ -213,7 +210,7 @@ async def test_access_auth_and_matching_workload(isolated_resources, tmp_path, s
     if size == 2000:
         for query in query_plans["live_predecessor_person_or_vehicle"]:
             for kind in ("actual_plan", "generic_plan"):
-                seeks = [node for node in nodes(query[kind])
+                seeks = [node for node in plan_nodes(query[kind])
                     if str(node.get("Index Name", "")).startswith("ix_access_events_live_")]
                 assert len(seeks) == 2
                 assert all(node["Actual Rows"] <= 1 and node.get("Rows Removed by Filter", 0) == 0 for node in seeks)
@@ -256,7 +253,7 @@ async def test_pending_admission_seeks_partial_index_through_completed_history(i
     measured = await plans(captured)
     for case, (sql, parameters), selected in zip(measured, captured, (1, 0), strict=True):
         for kind in ("actual_plan", "generic_plan"):
-            seeks = [node for node in nodes(case[kind]) if node.get("Index Name") == "ix_movement_sagas_pending_admission"]
+            seeks = [node for node in plan_nodes(case[kind]) if node.get("Index Name") == "ix_movement_sagas_pending_admission"]
             assert len(seeks) == 1 and seeks[0]["Actual Rows"] == selected
             assert seeks[0].get("Rows Removed by Filter", 0) <= 1
         # Compare the same captured query and rows to a forced sequential scan.
@@ -265,7 +262,7 @@ async def test_pending_admission_seeks_partial_index_through_completed_history(i
                 await connection.exec_driver_sql(f"SET LOCAL {strategy} = off")
             baseline = await connection.exec_driver_sql("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + sql, parameters)
             case["sequential_reference_plan"] = baseline.scalar_one()
-            scans = [node for node in nodes(case["sequential_reference_plan"]) if node.get("Relation Name") == "movement_sagas"]
+            scans = [node for node in plan_nodes(case["sequential_reference_plan"]) if node.get("Relation Name") == "movement_sagas"]
             assert len(scans) == 1 and scans[0]["Actual Rows"] == selected
             if selected == 0:
                 assert scans[0].get("Rows Removed by Filter", 0) == 10001
@@ -378,7 +375,7 @@ async def test_selected_garage_workload(isolated_resources, tmp_path, size):
     query_plans = await plans(queries)
     if size == 10000:
         for kind in ("actual_plan", "generic_plan"):
-            seeks = [n for n in nodes(query_plans[0][kind]) if n.get("Index Name") == "ix_device_command_access_event"]
+            seeks = [n for n in plan_nodes(query_plans[0][kind]) if n.get("Index Name") == "ix_device_command_access_event"]
             assert len(seeks) == 1 and seeks[0]["Actual Rows"] == 2
     write_evidence(tmp_path / f"activity-garages-{size}.json", {
         "dataset": {"commands": size}, "measurements": measurements, "query_plans": query_plans,
@@ -417,7 +414,7 @@ async def test_dashboard_incident_workload(isolated_resources, tmp_path, size, m
 
     async def dashboard():
         async with AsyncSessionLocal() as session:
-            return await events.list_alerts(None, session, limit=100)
+            return await events.list_alerts(User(role=UserRole.STANDARD), session, limit=100)
 
     measurements, queries = await measure(dashboard)
     assert len(measurements["output"]) == min(size, 100)
@@ -426,9 +423,13 @@ async def test_dashboard_incident_workload(isolated_resources, tmp_path, size, m
     assert len(query_plans) == len(queries) == 2
     if size == 10000:
         for kind in ("actual_plan", "generic_plan"):
-            scans = [n for n in nodes(query_plans[0][kind]) if n.get("Relation Name") == "anomalies"]
+            scans = [n for n in plan_nodes(query_plans[0][kind]) if n.get("Relation Name") == "anomalies"]
             assert len(scans) == 2
             assert all(n["Actual Rows"] + n.get("Rows Removed by Filter", 0) <= 501 for n in scans)
+            for table in ("anomalies", "access_events"):
+                selected = [n for n in plan_nodes(query_plans[1][kind]) if n.get("Relation Name") == table]
+                assert sum((n["Actual Rows"] + n.get("Rows Removed by Filter", 0)) * n["Actual Loops"]
+                           for n in selected) == 100
     assert all("raw_payload" not in sql and "profile_photo_data_url" not in sql for sql, _ in queries)
     write_evidence(tmp_path / f"dashboard-incidents-{size}.json", {
         "dataset": {"alerts": size}, "measurements": measurements, "query_plans": query_plans,
@@ -507,7 +508,7 @@ async def test_search_history_workload(isolated_resources, tmp_path, size):
     })
     if size == 10000:
         for kind in ("actual_plan", "generic_plan"):
-            data = list(nodes(query_plans[0][kind]))
+            data = list(plan_nodes(query_plans[0][kind]))
             assert {"ix_anomalies_search", "ix_access_events_search", "ix_anomalies_event_id"} <= {
                 row.get("Index Name") for row in data}
             for row in data:
@@ -521,7 +522,7 @@ async def test_activity_detail_workload(isolated_resources, tmp_path, size):
     from fastapi.encoders import jsonable_encoder
 
     from app.services.access.activity import activity_detail
-    from app.services.access.event_reads import public_event_payload, public_event_query
+    from app.services.access.event_reads import EVENT_SUMMARY, public_event_payload
 
     await seed_incidents(size)
     async with engine.connect() as connection:
@@ -532,8 +533,8 @@ async def test_activity_detail_workload(isolated_resources, tmp_path, size):
     async def visit(role):
         async with AsyncSessionLocal() as session:
             if role == "event":
-                row = (await session.execute(public_event_query().where(AccessEvent.id == visit_id))).mappings().one()
-                return jsonable_encoder(public_event_payload(row))
+                row = (await session.execute(EVENT_SUMMARY.where(AccessEvent.id == visit_id))).mappings().one()
+                return jsonable_encoder(public_event_payload(row, admin=False))
             return jsonable_encoder(await activity_detail(session, visit_id, admin=role == "admin"))
 
     expected = None
@@ -553,6 +554,6 @@ async def test_activity_detail_workload(isolated_resources, tmp_path, size):
         evidence[role] = {"measurements": metrics, "query_plans": query_plans}
     write_evidence(tmp_path / f"activity-detail-{size}.json", {"events": size, "alerts": size, **evidence})
     if size == 10000:
-        for row in nodes(evidence):
+        for row in plan_nodes(evidence):
             if row.get("Relation Name") in {"access_events", "anomalies"} and row["Actual Loops"]:
                 assert row["Actual Rows"] + row.get("Rows Removed by Filter", 0) < 20

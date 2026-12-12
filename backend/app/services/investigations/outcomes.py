@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Any
 
+from app.services.access_device_outcomes import DeviceOutcome, device_outcome
 from app.services.investigations.contracts import DispatchState, Outcome
 
 COMMAND_AUDIT_PREFIXES = (
@@ -20,6 +21,7 @@ COMMAND_SIGNAL_KEYS = (
     "accepted",
     "command_id",
     "command_sent",
+    "delivery",
     "dispatch_state",
     "mechanically_confirmed",
     "requires_reconciliation",
@@ -70,16 +72,11 @@ def assess_episode(
     }
 
     condition = _failed_condition(automation)
-    schedule_denied = _truthy_key(values, "schedule_denied") or _contains_value(
-        values,
-        {
-            "outside_schedule",
-            "schedule_denied",
-            "schedule_not_allowed",
-            "schedule_outside_window",
-            "default_policy_denied",
-            "schedule_not_found",
-        },
+    schedule_denied = _truthy_key(values, "schedule_denied") or any(
+        key == "reason_code" and _normalized(value) in {
+            "outside_schedule", "schedule_denied", "schedule_not_allowed",
+            "schedule_outside_window", "default_policy_denied", "schedule_not_found",
+        } for key, value in values
     )
     action_results = _sequence(_mapping_value(automation, "action_results"))
     action_skipped = any(
@@ -95,6 +92,8 @@ def assess_episode(
         dispatch_state = "attempted_rejected"
     elif "accepted_unverified" in command_states:
         dispatch_state = "accepted_unverified"
+    elif "unknown" in command_states:
+        dispatch_state = "unknown"
     elif "verified" in command_states:
         dispatch_state = "verified"
     elif (
@@ -111,7 +110,7 @@ def assess_episode(
     else:
         dispatch_state = "not_applicable"
 
-    if schedule_denied:
+    if schedule_denied and dispatch_state == "withheld":
         return EpisodeAssessment(
             outcome="blocked",
             dispatch_state="withheld",
@@ -167,6 +166,11 @@ def assess_episode(
             reason=_detail_reason(command_values)
             or "IACS attempted the command, but the integration or device did not accept it.",
         )
+    if dispatch_state == "unknown" and "unknown" in command_states:
+        return EpisodeAssessment(
+            outcome="unknown", dispatch_state=dispatch_state, reason_code="delivery_unknown",
+            reason="Device command delivery could not be confirmed.",
+        )
     if _primary_failed(trace, automation, audits):
         return EpisodeAssessment(
             outcome="failed",
@@ -181,6 +185,13 @@ def assess_episode(
             dispatch_state=dispatch_state,
             reason_code="completed",
             reason="The activity completed successfully.",
+        )
+    if dispatch_state == "withheld" and any(
+        item.get("delivery") == "not_sent" and not item.get("reason_code") for item in command_records
+    ):
+        return EpisodeAssessment(
+            outcome="skipped", dispatch_state=dispatch_state, reason_code="not_sent",
+            reason="No command was sent. The reason wasn’t recorded.",
         )
     if (
         automation_status == "skipped"
@@ -322,6 +333,20 @@ def _mapping_has_command_signal(value: Mapping[str, Any]) -> bool:
 
 
 def _command_dispatch_state(record: Mapping[str, Any]) -> DispatchState | None:
+    delivery = _normalized(record.get("delivery"))
+    if delivery in {"accepted", "rejected", "not_sent", "unknown", "partial"}:
+        outcome = device_outcome(delivery, verified=record.get("verified") is True
+                                 or record.get("mechanically_confirmed") is True,
+                                 reason_code=_normalized(record.get("reason_code")))
+        if outcome in {DeviceOutcome.VERIFIED, DeviceOutcome.ALREADY_SATISFIED}:
+            return "verified"
+        if outcome in {DeviceOutcome.SCHEDULED_SKIP, DeviceOutcome.NOT_SENT}:
+            return "withheld"
+        if outcome == DeviceOutcome.REJECTED:
+            return "attempted_rejected"
+        if outcome == DeviceOutcome.ACCEPTED:
+            return "accepted_unverified"
+        return "unknown"
     explicit = _normalized(record.get("dispatch_state"))
     aliases: dict[str, DispatchState] = {
         "withheld": "withheld",
@@ -444,14 +469,6 @@ def _normalized(value: Any) -> str:
 
 def _truthy_key(values: Sequence[tuple[str, Any]], key: str) -> bool:
     return any(item_key == key and item is True for item_key, item in values)
-
-
-def _contains_value(values: Sequence[tuple[str, Any]], expected: set[str]) -> bool:
-    return any(
-        _normalized(item) in expected
-        for _, item in values
-        if not isinstance(item, (Mapping, list, tuple))
-    )
 
 
 def _trace_decision_denied(trace: Mapping[str, Any] | None) -> bool:

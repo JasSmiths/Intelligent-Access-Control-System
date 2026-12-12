@@ -34,8 +34,6 @@ export const secretSettingKeys = new Set([
   "unifi_protect_password",
   "unifi_protect_api_key",
   "openai_api_key",
-  "gemini_api_key",
-  "anthropic_api_key",
   "lpr_webhook_token"
 ]);
 const listSettingKeys = new Set([

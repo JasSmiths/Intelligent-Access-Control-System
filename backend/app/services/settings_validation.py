@@ -35,7 +35,6 @@ CHOICES: dict[str, frozenset[str]] = {
     "lpr_zone_filter_mode": frozenset({"shadow", "live"}),
     "gate_control_provider": frozenset({"home_assistant", "esphome"}),
     "gate_failover_provider": frozenset({"none", "home_assistant", "esphome"}),
-    "llm_provider": frozenset({"local", "openai", "gemini", "claude", "anthropic", "ollama"}),
 }
 OPTIONAL_NUMBERS = frozenset({"missed_exit_recovery_gate_latitude", "missed_exit_recovery_gate_longitude"})
 STRING_LISTS = frozenset({"lpr_allowed_smart_zones", "lpr_webhook_allowed_source_ips", "lpr_webhook_trusted_proxy_ips"})
@@ -155,7 +154,7 @@ def validate_settings_values(values: dict[str, Any], defaults: dict[str, Any]) -
             raise invalid(key, "must contain IP addresses or CIDR networks") from None
     if not re.fullmatch(r"[!#$%&'*+\-.^_`|~0-9A-Za-z]+", normalized["auth_cookie_name"]):
         raise invalid("auth_cookie_name", "must be a nonempty HTTP cookie name")
-    for key in ("home_assistant_url", "dvsa_token_url", "dvla_vehicle_enquiry_url", "openai_base_url", "gemini_base_url", "anthropic_base_url", "ollama_base_url"):
+    for key in ("home_assistant_url", "dvsa_token_url", "dvla_vehicle_enquiry_url", "openai_base_url"):
         if not normalized[key]:
             continue
         try:
@@ -165,7 +164,7 @@ def validate_settings_values(values: dict[str, Any], defaults: dict[str, Any]) -
             valid = False
         if not valid:
             raise invalid(key, "must be an HTTP or HTTPS URL")
-    for key in ("app_name", "openai_model", "gemini_model", "anthropic_model", "ollama_model"):
+    for key in ("app_name", "openai_model"):
         if not normalized[key].strip():
             raise invalid(key, "must be nonempty")
     return normalized

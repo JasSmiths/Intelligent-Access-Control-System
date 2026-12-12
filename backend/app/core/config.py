@@ -67,15 +67,6 @@ class Settings(BaseSettings):
     openai_api_key: str | None = None
     openai_model: str = "gpt-5"
     openai_base_url: str = "https://api.openai.com/v1"
-    gemini_api_key: str | None = None
-    gemini_model: str = "gemini-2.5-flash"
-    gemini_base_url: str = "https://generativelanguage.googleapis.com/v1beta"
-    anthropic_api_key: str | None = None
-    anthropic_model: str = "claude-sonnet-4-5"
-    anthropic_base_url: str = "https://api.anthropic.com/v1"
-    ollama_base_url: str = "http://host.docker.internal:11434"
-    ollama_model: str = "llama3.1"
-    llm_provider: str = "local"
     llm_timeout_seconds: float = 45.0
 
     gate_controller: str = "home_assistant"
@@ -101,8 +92,6 @@ class Settings(BaseSettings):
         "home_assistant_default_media_player",
         "apprise_urls",
         "openai_api_key",
-        "gemini_api_key",
-        "anthropic_api_key",
         mode="before",
     )
     @classmethod

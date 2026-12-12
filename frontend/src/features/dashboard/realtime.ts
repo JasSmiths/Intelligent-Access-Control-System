@@ -1,4 +1,4 @@
-import type { AccessEvent, MovementSagaSummary, RealtimeMessage } from "../../api/types";
+import { visitOutcomes, type AccessEvent, type MovementSagaSummary, type RealtimeMessage } from "../../api/types";
 import { isRecord, numberPayload, stringPayload } from "../../lib/format";
 export function accessEventFromRealtime(event: RealtimeMessage): AccessEvent | null {
   if (event.type !== "access_event.finalized" && event.type !== "access_event.updated") return null;
@@ -22,7 +22,9 @@ export function accessEventFromRealtime(event: RealtimeMessage): AccessEvent | n
     source,
     occurred_at: occurredAt,
     timing_classification: timingClassification || "unknown",
+    outcome: visitOutcomes.find((key) => key === event.payload.outcome) ?? "unknown",
     anomaly_count: numberPayload(event.payload.anomaly_count),
+    open_anomaly_count: numberPayload(event.payload.open_anomaly_count),
     visitor_pass_id: stringPayload(event.payload.visitor_pass_id) || null,
     visitor_name: stringPayload(event.payload.visitor_name) || null,
     visitor_pass_mode: stringPayload(event.payload.visitor_pass_mode) || null,

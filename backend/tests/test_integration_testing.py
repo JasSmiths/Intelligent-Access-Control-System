@@ -17,9 +17,6 @@ def runtime():
 @pytest.mark.parametrize("provider,values,path", [
     ("home_assistant", {"home_assistant_url": "https://synthetic.invalid", "home_assistant_token": "synthetic-only"}, "/api/"),
     ("openai", {"openai_base_url": "https://synthetic.invalid", "openai_api_key": "synthetic-only"}, "/models"),
-    ("gemini", {"gemini_base_url": "https://synthetic.invalid", "gemini_api_key": "synthetic-only"}, "/models"),
-    ("claude", {"anthropic_base_url": "https://synthetic.invalid", "anthropic_api_key": "synthetic-only"}, "/models"),
-    ("ollama", {"ollama_base_url": "https://synthetic.invalid"}, "/api/tags"),
 ])
 async def test_connection_io_is_owned_by_adapter_and_uses_draft_config(monkeypatch, provider, values, path):
     monkeypatch.setattr(integration_testing, "get_runtime_config", AsyncMock(return_value=runtime()))

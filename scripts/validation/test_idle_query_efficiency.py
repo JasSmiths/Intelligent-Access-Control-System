@@ -16,7 +16,7 @@ from sqlalchemy import text
 
 from app.db.session import AsyncSessionLocal, engine
 from app.services import access_events, automations
-from scripts.benchmarks.evidence import write_evidence
+from scripts.benchmarks.evidence import plan_nodes, write_evidence
 
 pytestmark = pytest.mark.asyncio
 OLD_DISCOVERY = """SELECT r.id FROM automation_runs r
@@ -25,12 +25,6 @@ OLD_DISCOVERY = """SELECT r.id FROM automation_runs r
  AND a.action IN ('automation_rule.success','automation_rule.skipped','automation_rule.failed','automation_rule.review_required')
  AND a.metadata->>'run_id'=r.id::varchar)
  ORDER BY r.finished_at,r.id LIMIT 20"""
-
-
-def nodes(plan):
-    yield plan
-    for child in plan.get("Plans", []):
-        yield from nodes(child)
 
 
 async def measured(call):
@@ -121,7 +115,7 @@ async def backfill_plan(size):
             # A resource bound, not a latency target; examined work is the CI gate.
             await client.execute("SET LOCAL statement_timeout='30s'")
             plan = (await client.fetchval("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + sql))[0]
-            audits = [row for row in nodes(plan["Plan"]) if row.get("Relation Name") == "audit_logs"]
+            audits = [row for row in plan_nodes(plan["Plan"]) if row.get("Relation Name") == "audit_logs"]
             assert len(audits) == 1
             assert audits[0]["Actual Loops"] <= 1
             assert audits[0]["Actual Rows"] <= size*4
@@ -172,7 +166,7 @@ async def test_audit_discovery_cost_is_independent_of_accounted_history(size, mo
         assert all("audit_logs" not in sql for sql, _ in queries)
         plans = await prepared_plans(*queries[0])
         for plan in plans.values():
-            tree = list(nodes(plan["Plan"]))
+            tree = list(plan_nodes(plan["Plan"]))
             assert any(row.get("Index Name") == "ix_automation_run_pending_audit" for row in tree)
             assert all(row.get("Relation Name") != "audit_logs" for row in tree)
             assert all(row.get("Actual Rows",0) <= 20 for row in tree)
@@ -220,7 +214,7 @@ async def test_empty_lpr_worker_cost_is_independent_of_handled_history(size, mon
     retain(tmp_path, f"lpr-{size}", {"handled_ingests":size,"completed_windows":size,
         "candidate":candidate,"plans":plans,"equivalent_results":results})
     for plan in plans.values():
-        tree = list(nodes(plan["Plan"]))
+        tree = list(plan_nodes(plan["Plan"]))
         ingests = [row for row in tree if row.get("Relation Name") == "lpr_ingest_events"]
         assert len(ingests) == 2  # Ready receipt seek and abandoned-capture deadline seek.
         assert all(row["Node Type"] in {"Index Scan", "Index Only Scan"} for row in ingests)

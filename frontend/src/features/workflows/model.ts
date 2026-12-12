@@ -67,11 +67,6 @@ export function groupRulesByTrigger<Rule>(
     .map(({ order: _order, ...category }) => category);
 }
 
-export function toggleStringList(value: unknown, item: string) {
-  const current = Array.isArray(value) ? value.map(String) : [];
-  return current.includes(item) ? current.filter((entry) => entry !== item) : [...current, item];
-}
-
 export function normalizeIdentityName(value: string) {
   return value.trim().replace(/\s+/g, " ").toLowerCase();
 }

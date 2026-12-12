@@ -4,7 +4,7 @@ Intelligent Access Control + Presence System turns license-plate reads into
 access decisions, recorded movements, presence, alerts, and audited gate and
 garage operations. Its React console manages people, vehicles, schedules,
 visitor passes, integrations, notifications, and automations, with history,
-reports, and camera image analysis.
+reports, and optional automatic OpenAI direction checks.
 
 The backend uses FastAPI, PostgreSQL, and Redis. Home Assistant, UniFi Protect,
 and ESPHome connect IACS to cameras and access devices.

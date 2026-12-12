@@ -4,6 +4,7 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import ValidationError
 
+from app.composition import get_access_event_service
 from app.core.logging import get_logger
 from app.modules.lpr.base import PlateRead
 from app.modules.lpr.ubiquiti import (
@@ -12,7 +13,7 @@ from app.modules.lpr.ubiquiti import (
     extract_plate_smart_zone_evidence,
 )
 from app.modules.unifi_protect.client import UnifiProtectError
-from app.services.access_events import AccessEventService, get_access_event_service
+from app.services.access_events import AccessEventService
 from app.services.event_bus import event_bus
 from app.services.lpr_timing import get_lpr_timing_recorder
 from app.services.lpr_webhook_security import verify_lpr_webhook_request

@@ -571,7 +571,7 @@ def test_gate_malfunction_plain_body_is_household_friendly() -> None:
 
 async def test_gate_malfunction_actions_filter_each_channel_by_stage(monkeypatch) -> None:
     async def fake_runtime_config():
-        return SimpleNamespace(llm_provider="local")
+        return SimpleNamespace(automatic_openai_analysis_enabled=False)
 
     monkeypatch.setattr("app.services.notifications.get_runtime_config", fake_runtime_config)
     monkeypatch.setattr(NotificationService, "_record_notification_span", lambda *_args, **_kwargs: None)

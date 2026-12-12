@@ -18,6 +18,11 @@ from app.services.access.authorization import (
 )
 from app.services.access.delivery import reserve_garage_outcome_outputs
 from app.services.access.event_reads import automatic_garages
+from app.services.access_device_outcomes import (
+    AccessDeviceOperationResult,
+    DeviceOutcome,
+    gate_outcome,
+)
 from app.services.access_devices import get_access_device_service
 from app.services.attention import Problem, commit_with_alerts, report_problem
 from app.services.event_bus import event_bus
@@ -84,17 +89,17 @@ async def open_gate_for_access_event(
             },
         )
     )
+    result = gate_outcome(str(outcome.delivery), mechanically_confirmed=outcome.mechanically_confirmed,
+                          admission_verified=outcome.admission_verified)
     if gate_span:
-        completed_without_failure = outcome.accepted or (
-            outcome.delivery == "not_sent" and outcome.admission_verified
-        )
+        completed_without_failure = not result.needs_attention
         gate_span.finish(
             status="ok" if completed_without_failure else "error",
             output_payload=outcome.as_payload(),
             error=None if completed_without_failure else outcome.detail,
         )
     await _publish(
-        "gate.open_requested" if outcome.accepted or outcome.admission_verified else "gate.open_failed",
+        "gate.open_failed" if result.needs_attention else "gate.open_requested",
         {"event_id": str(event.id), "registration_number": event.registration_number, **outcome.as_payload()},
     )
     return outcome
@@ -193,9 +198,7 @@ async def open_garage_doors_for_access_event(
                                 "target_label": device.name},
             )
             if span:
-                completed_without_failure = outcome.accepted or (
-                    outcome.delivery == "not_sent" and outcome.verified
-                )
+                completed_without_failure = not outcome.classification.needs_attention
                 span.finish(
                     status="ok" if completed_without_failure else "error",
                     output_payload=outcome.as_payload(),
@@ -282,16 +285,17 @@ async def _record_garage_outcome(
     event: Any,
     person: Any,
     device: Any,
-    outcome: Any,
+    outcome: AccessDeviceOperationResult,
 ) -> None:
     delivery = str(outcome.delivery)
-    verified = bool(getattr(outcome, "verified", False) or outcome.metadata.get("verified"))
+    result = outcome.classification
     command_id = uuid.UUID(str(outcome.metadata["command_id"]))
     async with AsyncSessionLocal() as session:
         await reserve_garage_outcome_outputs(session, command_id=command_id)
         await commit_with_alerts(session)
     await _publish(
-        "garage_door.open_requested" if outcome.accepted or verified else "garage_door.open_failed",
+        "garage_door.open_skipped" if result in {DeviceOutcome.SCHEDULED_SKIP, DeviceOutcome.ALREADY_SATISFIED}
+        else "garage_door.open_failed" if result.needs_attention else "garage_door.open_requested",
         {
             "event_id": str(event.id),
             "registration_number": event.registration_number,

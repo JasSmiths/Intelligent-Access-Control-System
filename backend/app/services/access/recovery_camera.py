@@ -73,21 +73,21 @@ async def recovery_camera(read: PlateRead, trace: Any) -> dict[str, Any]:
     stage = "recording_provider_unavailable"
     retried = False
     try:
-        if not automatic_camera_allowed(await get_fresh_runtime_config()):
-            if span:
-                span.finish(output_payload={"direction": "unknown", "reason": "automatic_analysis_disabled"})
-            return {"direction": "unknown", "reason": "automatic_analysis_disabled"}
-        protect = get_unifi_protect_service()
-        try:
-            first, last = await protect.direction_frames(GATE_CAMERA_IDENTIFIER, read.captured_at)
-        except DirectionFrameError as exc:
-            if exc.reason != "recording_frame_empty":
-                raise
-            # A recording at the capture boundary can become available shortly after ingestion.
-            # The caller owns the original five-second deadline for this entire task.
-            retried = True
-            await asyncio.sleep(0.4)
-            first, last = await protect.direction_frames(GATE_CAMERA_IDENTIFIER, read.captured_at)
+        while True:
+            if not automatic_camera_allowed(await get_fresh_runtime_config()):
+                if span:
+                    span.finish(output_payload={"direction": "unknown", "reason": "automatic_analysis_disabled"})
+                return {"direction": "unknown", "reason": "automatic_analysis_disabled"}
+            try:
+                first, last = await get_unifi_protect_service().direction_frames(GATE_CAMERA_IDENTIFIER, read.captured_at)
+                break
+            except DirectionFrameError as exc:
+                if retried or exc.reason != "recording_frame_empty":
+                    raise
+                # Retry an empty recording once within the caller's deadline.
+                # A switch to Local during the delay must also stop frame collection.
+                retried = True
+                await asyncio.sleep(0.4)
         if first.content == last.content:
             result: dict[str, Any] = {"direction": "unknown", "reason": "identical_recorded_frames"}
         else:
@@ -102,7 +102,7 @@ async def recovery_camera(read: PlateRead, trace: Any) -> dict[str, Any]:
             stage = "recording_analysis_failed"
             analysis = await analyze_automatic_frames(
                 PROMPT, ((first.content, first.content_type), (last.content, last.content_type)))
-            result = motion_result(analysis.text, read.registration_number)
+            result = motion_result(analysis, read.registration_number)
     except asyncio.CancelledError:
         if span:
             span.finish(status="cancelled")

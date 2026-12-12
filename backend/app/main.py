@@ -9,7 +9,7 @@ from fastapi.responses import JSONResponse
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from app.api.router import api_router
-from app.composition import wire_application
+from app.composition import get_access_event_service, wire_application
 from app.core.config import settings, validate_startup_security_config
 from app.core.logging import configure_logging, get_logger
 from app.core.recovery_hold import is_recovery_hold
@@ -25,7 +25,6 @@ from app.services.access.completion_worker import AccessCompletionOwner, Complet
 from app.services.access.publication import AccessPublicationStore
 from app.services.access.publication_worker import AccessPublicationLane
 from app.services.access_devices import get_access_device_service
-from app.services.access_events import get_access_event_service
 from app.services.auth import authenticate_request, count_users
 from app.services.automations import get_automation_service
 from app.services.durable_work import durable_work_listener
@@ -217,7 +216,6 @@ app = FastAPI(
             "name": "Authentication",
             "description": "First-run setup, login, logout, and current-user preferences.",
         },
-        {"name": "AI Providers", "description": "Configured providers for camera image analysis."},
         {
             "name": "Automations",
             "description": "System-wide trigger, condition, and action automation rules.",

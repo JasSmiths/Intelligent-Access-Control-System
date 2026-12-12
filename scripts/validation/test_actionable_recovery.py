@@ -54,7 +54,7 @@ def runtime_config(label: str) -> SimpleNamespace:
         apprise_urls="",
         site_timezone="Europe/London",
         schedule_default_policy="deny",
-        llm_provider="local",
+        automatic_openai_analysis_enabled=False,
     )
 
 

@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 from datetime import date, datetime
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from app.models import Person, Vehicle, VisitorPass
 from app.modules.lpr.base import PlateRead
+from app.services.access.read_codec import classification_context
 from app.services.access.reads import (
     EXTERNAL_ADMISSION_PAYLOAD_KEY,
     GATE_OBSERVATION_PAYLOAD_KEY,
@@ -16,10 +17,6 @@ from app.services.access.reads import (
     _visitor_pass_plate_match_from_read,
     _webhook_trace_from_read,
 )
-
-if TYPE_CHECKING:
-    from app.services.gate_commands import GateCommandOutcome
-from app.services.access.read_codec import classification_context
 from app.services.access.window_store import StoredWindow
 from app.services.lpr_zone_shadow import compact_zone_shadow_read
 from app.services.movement.sessions import (
@@ -32,7 +29,6 @@ from app.services.movement.sessions import explicit_direction_from_read, gate_ob
 from app.services.movement.sessions import (
     known_vehicle_plate_match_from_read as _known_vehicle_plate_match_from_read,
 )
-from app.services.movement_ledger import movement_saga_summary
 from app.services.schedules import ScheduleEvaluation, schedule_evaluation_payload
 from app.services.snapshots import access_event_snapshot_payload
 
@@ -360,29 +356,6 @@ def _movement_intent_payload(
         "external_admission": _external_admission_from_read(read),
         "gate_malfunction": _gate_malfunction_from_read(read),
     }
-
-
-def _raw_payload_with_movement_saga(
-    raw_payload: dict[str, Any] | None,
-    *,
-    state: str,
-    gate_command_required: bool,
-    presence_committed: bool,
-    gate_outcome: GateCommandOutcome | None = None,
-    movement_saga: Any | None = None,
-    detail: str | None = None,
-) -> dict[str, Any]:
-    payload = dict(raw_payload or {})
-    summary = movement_saga_summary(movement_saga)
-    payload["movement_saga"] = {
-        **(summary or {}),
-        "state": state,
-        "gate_command_required": gate_command_required,
-        "presence_committed": presence_committed,
-        "detail": detail,
-        "gate": gate_outcome.as_payload() if gate_outcome else None,
-    }
-    return payload
 
 
 def _visitor_pass_payload(

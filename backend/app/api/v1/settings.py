@@ -65,7 +65,6 @@ async def runtime_settings(_: Annotated[User, Depends(current_user)]) -> dict[st
         "app_name": config.app_name,
         "log_level": config.log_level,
         "site_timezone": config.site_timezone,
-        "llm_provider": config.llm_provider,
     }
 
 

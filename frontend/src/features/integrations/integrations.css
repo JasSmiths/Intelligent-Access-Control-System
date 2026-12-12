@@ -85,42 +85,6 @@
   gap: 6px;
 }
 
-.llm-provider-selector {
-  min-height: 34px;
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  padding: 4px 8px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--surface);
-  color: var(--muted-strong);
-}
-
-.llm-provider-select {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.llm-provider-select > span {
-  color: var(--muted-strong);
-  font-size: 12px;
-  font-weight: 560;
-}
-
-.llm-provider-select select {
-  width: 160px;
-  min-height: 26px;
-  padding: 0 26px 0 8px;
-  border: 1px solid color-mix(in srgb, var(--line) 86%, var(--muted));
-  border-radius: 6px;
-  color: var(--text);
-  background-color: var(--surface-soft);
-  font: inherit;
-  font-size: 12px;
-}
-
 .integration-tile {
   min-height: 118px;
   position: relative;
@@ -386,38 +350,6 @@
   font-size: 11px;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.protect-analysis-box {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 8px;
-}
-
-.protect-analysis-box input {
-  min-height: 38px;
-  min-width: 0;
-  padding: 0 11px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--surface-soft);
-  color: var(--text);
-  font-size: 13px;
-}
-
-.protect-analysis-result {
-  padding: 10px 11px;
-  border: 1px solid color-mix(in srgb, var(--blue) 24%, var(--line));
-  border-radius: 8px;
-  background: var(--blue-soft);
-  color: var(--text);
-  font-size: 13px;
-  line-height: 1.45;
-}
-
-.protect-analysis-result.error {
-  border-color: color-mix(in srgb, var(--red) 28%, var(--line));
-  background: var(--red-soft);
 }
 
 .integration-modal-tabs {
@@ -789,20 +721,10 @@
     margin-left: 0;
   }
 
-  .llm-provider-selector {
-    min-width: 0;
-  }
-
-  .llm-provider-select select {
-    width: min(52vw, 180px);
-  }
-
   .ha-section-heading,
   .protect-section-header,
   .protect-exposes-header,
-  .protect-exposes-grid,
-  .protect-analysis-box,
-  .protect-analysis-box {
+  .protect-exposes-grid {
     grid-template-columns: 1fr;
   }
 

@@ -20,7 +20,7 @@ import {
   integrationDefinitions,
   IntegrationDefinition,
 } from "../features/integrations/catalog";
-import { CameraAiProviderSettings } from "../features/integrations/providers/CameraAiProviderSettings";
+import { CameraAnalysisSetting } from "../features/integrations/providers/CameraAnalysisSetting";
 import { IntegrationModal } from "../features/integrations/IntegrationModal";
 import { UnifiProtectCameraSection } from "../features/integrations/unifiProtect";
 
@@ -113,7 +113,7 @@ export function IntegrationsView({ currentUser }: { currentUser: UserAccount }) 
               </div>
               <div className="integration-category-actions">
                 {category.key === "ai" ? (
-                  <CameraAiProviderSettings currentUser={currentUser} loading={loading} values={values} onChanged={reload} />
+                  <CameraAnalysisSetting currentUser={currentUser} loading={loading} values={values} onChanged={reload} />
                 ) : null}
                 <Badge tone="gray">{category.tiles.length}</Badge>
               </div>

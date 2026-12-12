@@ -17,10 +17,10 @@ from app.models import (
     AuditLog,
     GateCommandRecord,
     MissedExitRecoveryAttempt,
-    MovementSagaRecord,
     NotificationRun,
     Person,
 )
+from app.modules.access_devices.base import admission_target
 from app.services.access.delivery import (
     anomaly_notice_id,
     arrival_notice_id,
@@ -28,20 +28,23 @@ from app.services.access.delivery import (
     device_notice_id,
 )
 from app.services.access.event_reads import (
+    EVENT_DETAIL,
     PublicAccessEvent,
+    VisitOutcome,
     automatic_garages,
     public_event_payload,
-    public_event_query,
 )
 from app.services.access.reads import KNOWN_VEHICLE_PLATE_MATCH_PAYLOAD_KEY
 from app.services.access_device_commands import AccessDeviceCommandJournal
+from app.services.access_device_outcomes import DeviceOutcome, device_outcome, recorded_delivery
 from app.services.attention import Problem, attention_notice_id
+from app.services.notification_runs import notification_reviews, review_filter
 
 Tone = Literal["confirmed", "information", "pending", "failure"]
 
 
 class ActivityStep(BaseModel):
-    kind: Literal["recognition", "direction", "access", "recovery", "gate", "garage", "presence", "notification"]
+    kind: Literal["recognition", "direction", "access", "recovery", "gate", "garage", "presence", "notification", "alert"]
     text: str
     tone: Tone = "information"
 
@@ -120,22 +123,25 @@ def device_step(
     kind: Literal["gate", "garage"], label: str, *, verified: bool,
     delivery: str, reason: str | None = None, pending: bool = False, flagged: bool = False,
 ) -> ActivityStep:
+    outcome = device_outcome(delivery, verified=verified, reason_code=reason, pending=pending, overdue=flagged)
     tone: Tone = "information"
-    if verified:
+    if outcome == DeviceOutcome.VERIFIED:
         message, tone = "was confirmed open or opening.", "confirmed"
-        if delivery == "not_sent":
-            message = "was already open or opening. No command was needed."
-    elif delivery == "not_sent" and reason == "outside_schedule":
+    elif outcome == DeviceOutcome.ALREADY_SATISFIED:
+        message, tone = "was already open or opening. No command was needed.", "confirmed"
+    elif outcome == DeviceOutcome.SCHEDULED_SKIP:
         message = "opening was prevented by its schedule."
-    elif delivery == "not_sent":
+    elif outcome == DeviceOutcome.NOT_SENT:
+        if kind == "garage" and not reason:
+            return ActivityStep(kind=kind, text=f"{label} — No command was sent. The reason wasn’t recorded.")
         message, tone = "did not receive an opening command.", "failure"
-    elif delivery == "rejected":
+    elif outcome == DeviceOutcome.REJECTED:
         message, tone = "rejected the opening request.", "failure"
-    elif flagged and delivery == "accepted":
+    elif outcome == DeviceOutcome.UNVERIFIED:
         message, tone = "accepted the command but opening could not be verified.", "failure"
-    elif delivery == "accepted":
+    elif outcome == DeviceOutcome.ACCEPTED:
         message, tone = "accepted the command. Opening has not been confirmed.", "pending"
-    elif pending:
+    elif outcome == DeviceOutcome.PENDING:
         message, tone = "opening is awaiting confirmation.", "pending"
     else:
         message, tone = "opening could not be confirmed from the recorded evidence.", "failure"
@@ -143,21 +149,20 @@ def device_step(
 
 
 async def _gate(
-    session: AsyncSession, event_id: uuid.UUID, saga: MovementSagaRecord,
-    links: _Evidence,
+    session: AsyncSession, visit: Mapping[str, Any], links: _Evidence,
 ) -> ActivityStep:
-    evidence = _object(saga.admission_evidence)
+    movement_id = visit["journal_id"]
     query = select(GateCommandRecord).where(
-        GateCommandRecord.access_event_id == event_id, GateCommandRecord.movement_saga_id == saga.id,
+        GateCommandRecord.access_event_id == visit["id"], GateCommandRecord.movement_saga_id == movement_id,
         GateCommandRecord.action == "open",
     )
-    if evidence.get("gate_command_id"):
-        query = query.where(GateCommandRecord.id == _identity(evidence["gate_command_id"]))
+    if visit["gate_command_id"]:
+        query = query.where(GateCommandRecord.id == _identity(visit["gate_command_id"]))
     parents = (await session.scalars(query.limit(2))).all()
-    verified = saga.admission_status == "verified" and bool(evidence)
+    verified = visit["outcome"] == VisitOutcome.CONFIRMED
     if len(parents) != 1:
         return device_step("gate", "Main gate", verified=verified, delivery="unknown",
-                           pending=not parents and saga.admission_status == "pending" and Problem.GATE.identity(saga.id) not in links.incidents)
+                           pending=not parents and visit["outcome"] == VisitOutcome.PENDING and Problem.GATE.identity(movement_id) not in links.incidents)
     parent = parents[0]
     metadata = _object(parent.command_metadata)
     plan = _object(metadata.get("target_plan"))
@@ -165,8 +170,7 @@ async def _gate(
     projection = None
     if isinstance(targets, list) and all(isinstance(_object(item).get("target_device_id"), str) for item in targets):
         projection = await AccessDeviceCommandJournal().gate_command_projection(session, parent)
-    target: dict[str, Any] = next((item for item in (projection or {}).get("target_receipts", [])
-                   if item.get("target_device_id") == plan.get("admission_target_device_id")), {})
+    target = admission_target((projection or {}).get("target_receipts", []), plan.get("admission_target_device_id")) or {}
     delivery = target.get("delivery") or (projection or {}).get("delivery") or metadata.get("delivery") or (
         "accepted" if parent.accepted else "rejected" if parent.state.value == "rejected" else "unknown"
     )
@@ -190,7 +194,7 @@ async def _recovery(
     attempt = MissedExitRecoveryAttempt
     query = select(attempt).options(load_only(
         attempt.id, attempt.event_id, attempt.recovery_event_id, attempt.owner_name, attempt.method,
-        attempt.outcome, attempt.reason, attempt.notification,
+        attempt.outcome, attempt.reason, attempt.timeline,
     )).where(attempt.event_id == (original_id or event_id))
     if original_id:
         query = query.where(attempt.recovery_event_id == event_id)
@@ -206,9 +210,16 @@ def _describe_recovery(
     if later or not original:
         summary.related_event_id = attempt.recovery_event_id if original else attempt.event_id
         summary.related_label = "View later recovery" if original else "View original attempt"
+    if admin:
+        links.records.append(ActivityRecord(kind="recovery", id=attempt.id, label="Return checks",
+            value=f"{attempt.method} · {attempt.outcome} · {attempt.reason}".replace("_", " ")))
     if attempt.outcome == "departure":
         return
-    established = later or attempt.method in {"resident_confirmation", "phone_automatic", "camera_automatic"}
+    # Admission updates the overall outcome. Only the linked decision proves the return.
+    stage = "decision" if original else "phone_arrival" if attempt.method == "phone_automatic" else "resident_action"
+    authorized = any(isinstance(item, dict) and item.get("stage") == stage and item.get("status") == "authorized"
+                     for item in attempt.timeline or [])
+    established = later or authorized
     summary.steps.append(ActivityStep(kind="recovery", text="An earlier departure was missing from the records."
         if established else "An earlier departure may have been missed."))
     if later:
@@ -217,19 +228,15 @@ def _describe_recovery(
         summary.steps.append(ActivityStep(kind="recovery", text="Waiting for the resident to confirm entry.", tone="pending"))
     elif attempt.outcome in {"denied", "expired", "revoked"}:
         summary.steps.append(ActivityStep(kind="recovery", text="The return could not be confirmed.", tone="failure"))
+    elif not authorized:
+        return
     elif attempt.method == "resident_confirmation":
         summary.steps.append(ActivityStep(kind="recovery", text="The resident confirmed the return.", tone="confirmed"))
-    elif attempt.method == "phone_automatic" and attempt.outcome == "authorized":
+    elif attempt.method == "phone_automatic":
         text = "Phone location confirmed the return." if admin else "The return was confirmed."
         summary.steps.append(ActivityStep(kind="recovery", text=text, tone="confirmed"))
     elif attempt.method == "camera_automatic":
         summary.steps.append(ActivityStep(kind="recovery", text="Camera movement confirmed the return.", tone="confirmed"))
-    if admin:
-        links.records.append(ActivityRecord(kind="recovery", id=attempt.id, label="Return checks",
-            value=f"{attempt.method} · {attempt.outcome} · {attempt.reason}".replace("_", " ")))
-        for key in ("delivery_id", "expiry_delivery_id", "apology_delivery_id", "busy_delivery_id"):
-            if identity := _identity(_object(attempt.notification).get(key)):
-                links.notices.add(identity)
 
 
 async def _supporting_records(
@@ -238,8 +245,6 @@ async def _supporting_records(
 ) -> None:
     event_id = uuid.UUID(event["id"])
     links.notices.add(arrival_notice_id(event_id))
-    for anomaly in links.incidents:
-        links.notices.update((anomaly_notice_id(anomaly), attention_notice_id(anomaly)))
     if visitor_id := _identity(event["visitor_pass_id"]):
         visitor_audits = await session.scalars(select(AuditLog.id).where(
             AuditLog.target_entity == "VisitorPass", AuditLog.target_id == str(visitor_id),
@@ -250,16 +255,22 @@ async def _supporting_records(
             links.audits.add(link)
             for trigger in ("visitor_pass_used", "visitor_pass_vehicle_arrived", "visitor_pass_vehicle_exited"):
                 links.notices.add(uuid.uuid5(link, "visitor.notification:" + trigger))
-    runs = await session.execute(select(
+    runs = (await session.execute(select(
         NotificationRun.id, NotificationRun.trigger_event, NotificationRun.status,
-        NotificationRun.delivered_count, NotificationRun.failed_count,
-    ).where(NotificationRun.id.in_(links.notices)).order_by(NotificationRun.queued_at, NotificationRun.id))
+        NotificationRun.delivered_count, NotificationRun.failed_count, review_filter().label("uncertain"),
+    ).where(NotificationRun.id.in_(links.notices)).order_by(NotificationRun.queued_at, NotificationRun.id))).all()
+    reviews = await notification_reviews(session, {run.id for run in runs if run.uncertain})
     for run in runs:
+        label = "Delivery uncertain" if run.uncertain else run.status.replace("_", " ")
         links.records.append(ActivityRecord(kind="notification", id=run.id,
             label=run.trigger_event.replace("_", " ").capitalize(),
-            value=f"{run.status.replace('_', ' ')} · {run.delivered_count} accepted · {run.failed_count} failed"))
-        if run.status == "review_required":
-            summary.steps.append(ActivityStep(kind="notification", text="A notification outcome needs review.", tone="pending"))
+            value=f"{label} · {run.delivered_count} accepted · {run.failed_count} failed"))
+        if run.uncertain:
+            if reviews.get(run.id) == "open":
+                summary.steps.append(ActivityStep(kind="notification", text="A notification outcome needs review.", tone="pending"))
+            else:
+                prefix = "Notification reviewed." if run.id in reviews else "Historical notification."
+                summary.steps.append(ActivityStep(kind="notification", text=f"{prefix} Delivery remains uncertain."))
         elif run.failed_count or run.status == "failed":
             summary.steps.append(ActivityStep(kind="notification", text="A notification failed to send.", tone="failure"))
         elif run.status == "provider_accepted" and run.delivered_count:
@@ -274,7 +285,7 @@ async def activity_detail(
     session: AsyncSession, event_id: uuid.UUID, *, admin: bool,
 ) -> ActivityDetail | None:
     raw = AccessEvent.raw_payload
-    query = public_event_query().add_columns(
+    query = EVENT_DETAIL.add_columns(
         AccessEvent.vehicle_id, AccessEvent.person_id,
         select(Person.display_name).where(Person.id == AccessEvent.person_id).correlate(AccessEvent)
         .scalar_subquery().label("person_name"),
@@ -285,70 +296,65 @@ async def activity_detail(
         raw["direction_resolution"]["source"].astext.label("direction_source"),
         raw["direction_resolution"]["gate_observation"]["state"].astext.label("gate_state"),
         raw["resident_recovery"]["original_event_id"].astext.label("original_event"),
-        raw["backfilled"].astext.label("backfilled"),
     ).where(AccessEvent.id == event_id)
     row = (await session.execute(query)).mappings().one_or_none()
     if row is None:
         return None
-    event = public_event_payload(row)
-    movement_id = _identity((event["movement_saga"] or {}).get("id"))
-    saga = await session.scalar(select(MovementSagaRecord).options(load_only(
-        MovementSagaRecord.id, MovementSagaRecord.admission_status, MovementSagaRecord.admission_evidence,
-        MovementSagaRecord.presence_committed, MovementSagaRecord.state,
-    )).where(
-        MovementSagaRecord.id == movement_id, MovementSagaRecord.access_event_id == event_id,
-    )) if movement_id else None
-    status = saga.admission_status if saga else None
-    external = bool(event["external_admission_mode"])
-    history = not external and (
-        status == "historical" or row["backfilled"] == "true"
-    )
+    event = public_event_payload(row, admin=admin)
+    movement_id = row["journal_id"] if row["links"] == 1 else None
+    status = row["admission_status"] if movement_id else None
     attempt = await _recovery(session, event_id, _identity(row["original_event"]))
     subject = (attempt.owner_name if attempt else row["person_name"]) or event["visitor_name"] or event["registration_number"]
     denied, departure = event["decision"] == "denied", event["direction"] == "exit"
-    if denied:
-        title = f"{subject} · Access denied"
-    elif departure:
-        title = f"{subject} departed"
-    elif external:
-        title = f"{subject} · External admission"
-    elif (status == "verified" and saga and saga.admission_evidence) or history:
-        title = f"{subject} arrived"
-    else:
-        title = f"{subject} · Arrival detected"
-    summary = ActivitySummary(title=title, steps=[_recognition(event, row)])
-    detail: ActivityDetail = {**event, "activity": summary}
-    links = _Evidence(incidents=set(await session.scalars(
-        select(Anomaly.id).where(Anomaly.event_id == event_id).order_by(Anomaly.id).limit(64)
-    )))
+    title = {
+        VisitOutcome.DENIED: "· Access denied",
+        VisitOutcome.DEPARTURE: "departed",
+        VisitOutcome.EXTERNAL: "· External departure" if departure else "· External admission",
+        VisitOutcome.HISTORICAL: "· Historical departure" if departure else "· Historical arrival",
+        VisitOutcome.CONFIRMED: "arrived",
+        VisitOutcome.FAILED: "· Entry failed",
+        VisitOutcome.PENDING: "· Awaiting confirmation",
+        VisitOutcome.SUPPRESSED: "· Suppressed",
+        VisitOutcome.UNKNOWN: "· Outcome uncertain",
+    }[event["outcome"]]
+    summary = ActivitySummary(title=f"{subject} {title}", steps=[_recognition(event, row)])
     steps = summary.steps
+    detail: ActivityDetail = {**event, "activity": summary}
+    links = _Evidence()
+    incidents = await session.execute(select(Anomaly.id, Anomaly.resolved_at).where(
+        Anomaly.event_id == event_id).order_by(Anomaly.resolved_at.asc().nulls_first(), Anomaly.id).limit(64))
+    for identity, resolved_at in incidents:
+        if resolved_at is None:
+            links.incidents.add(identity)
+        if admin:
+            links.notices.update((anomaly_notice_id(identity), attention_notice_id(identity)))
     if attempt:
         _describe_recovery(summary, attempt, event_id, admin, links)
         if attempt.recovery_event_id in (None, event_id):
             links.notices.add(uuid.uuid5(attempt.id, "resident-apology"))
-    if history:
+    if event["outcome"] == VisitOutcome.HISTORICAL:
         steps.append(ActivityStep(kind="access", text="Recovered from camera history. No device command was issued."))
-    elif external:
+    elif event["outcome"] == VisitOutcome.EXTERNAL:
         steps.append(ActivityStep(kind="access", text="This departure was linked to an external admission."
             if departure else "The gate was opened outside IACS. No automatic command was issued."))
     elif denied:
         scheduled = row["schedule_allowed"] == "false" and row["schedule_source"] in {"vehicle", "person", "default", "override"}
         steps.append(ActivityStep(kind="access", tone="failure",
             text="The access schedule prevented entry." if scheduled else "Automatic entry was not authorised."))
-    elif departure:
+    elif event["outcome"] == VisitOutcome.DEPARTURE:
         steps.append(ActivityStep(kind="direction", text="The camera recorded a departure.", tone="confirmed"))
-    else:
+    elif event["outcome"] == VisitOutcome.UNKNOWN:
+        steps.append(ActivityStep(kind="access", text="The records do not establish a single outcome.", tone="pending"))
+    elif event["outcome"] != VisitOutcome.SUPPRESSED:
         if row["direction_source"] == "gate_state" and row["gate_state"] == "closed":
             steps.append(ActivityStep(kind="direction", text="The closed gate indicated an arrival."))
         steps.append(ActivityStep(kind="access", text="Entry was authorised.", tone="confirmed"))
-        if saga:
-            steps.append(await _gate(session, event_id, saga, links))
-        else:
-            steps.append(ActivityStep(kind="gate", text="There is no single movement record to confirm the gate outcome.", tone="pending"))
+        if movement_id:
+            steps.append(await _gate(session, row, links))
 
     garages = (await session.execute(automatic_garages(event_id))).all()
     for garage in garages[:32]:
-        delivery = "accepted" if garage.accepted else "not_sent" if garage.state == "verified" and garage.accepted is False else garage.state
+        delivery = recorded_delivery(garage.state, garage.accepted)
         label = garage.label or "Garage"
         steps.append(device_step("garage", label, verified=garage.state == "verified",
             reason=garage.reason_code, delivery=delivery, flagged=Problem.GARAGE.identity(garage.id) in links.incidents,
@@ -366,24 +372,32 @@ async def activity_detail(
     for interruption in interrupted:
         links.audits.add(interruption.id)
         steps.append(device_step("garage", interruption.target_label or "Garage",
-                                 verified=False, delivery=interruption.outcome))
+                                 verified=False, delivery=interruption.outcome, reason="interrupted"))
 
     result = None
-    if saga:
-        links.records.insert(0, ActivityRecord(kind="movement", id=saga.id,
-            label="Movement", value=(status or saga.state.value).replace("_", " ")))
+    if movement_id:
+        links.records.insert(0, ActivityRecord(kind="movement", id=movement_id,
+            label="Movement", value=(status or row["journal_state"].value).replace("_", " ")))
         admission = (await session.execute(select(
             AuditLog.id, AuditLog.metadata_["presence_result"].astext.label("result"),
-        ).where(AuditLog.target_entity == "MovementSaga", AuditLog.target_id == str(saga.id),
+        ).where(AuditLog.target_entity == "MovementSaga", AuditLog.target_id == str(movement_id),
                 AuditLog.action == "movement.admission.finalized",
                 AuditLog.metadata_["access_event_id"].astext == str(event_id))
             .order_by(AuditLog.timestamp.desc(), AuditLog.id.desc()).limit(1))).first()
         if admission:
             result = admission.result
             links.audits.add(admission.id)
-        elif saga.presence_committed:
+        elif row["presence_committed"]:
             result = "applied"
     steps.append(_presence(event["direction"], status, result, bool(row["person_id"]) and not denied))
+    outstanding = event["open_anomaly_count"]
+    if outstanding:
+        label = "alert needs" if outstanding == 1 else "alerts need"
+        steps.append(ActivityStep(kind="alert", text=f"{outstanding} open {label} attention.", tone="pending"))
+    resolved = event["anomaly_count"] - outstanding
+    if resolved:
+        label = "alert was" if resolved == 1 else "alerts were"
+        steps.append(ActivityStep(kind="alert", text=f"{resolved} {label} resolved."))
     if admin:
         await _supporting_records(session, event, summary, links)
         detail["evidence"] = links.records

@@ -1,47 +1,12 @@
-import { Bell, Bot, Camera, CircleDot, Database, Home, MessageCircle, Search, Zap } from "lucide-react";
+import { Bell, Bot, Camera, Home, Search, Zap } from "lucide-react";
 import React from "react";
-import { isLlmProviderConfigured, llmProviderDefinitions, normalizeLlmProvider } from "../../lib/format";
 import { secretSettingKeys, stringifySetting } from "../../lib/settings";
 import type { IntegrationStatus, NotificationChannelId, SettingsMap } from "../../api/types";
-import type { LlmProviderKey } from "../../lib/format";
 import type { SettingFieldDefinition } from "../../lib/settings";
 import type { BadgeTone } from "../../ui/primitives";
 import {
   UnifiProtectStatus,
 } from "../../api/integrations";
-export function CameraAiProviderSelector({
-  saving,
-  values,
-  onChange
-}: {
-  saving: boolean;
-  values: SettingsMap;
-  onChange: (provider: LlmProviderKey) => Promise<void>;
-}) {
-  const activeProvider = normalizeLlmProvider(values.llm_provider);
-  return (
-    <div className="llm-provider-selector">
-      <Bot size={15} />
-      <label className="llm-provider-select">
-        <span>Camera AI provider</span>
-        <select
-          disabled={saving}
-          value={activeProvider}
-          onChange={(event) => onChange(event.target.value as LlmProviderKey)}
-        >
-          {llmProviderDefinitions.map((provider) => {
-            const configured = isLlmProviderConfigured(provider.key, values);
-            return (
-              <option disabled={!configured && provider.key !== activeProvider} key={provider.key} value={provider.key}>
-                {provider.label}{configured ? "" : " (not configured)"}
-              </option>
-            );
-          })}
-        </select>
-      </label>
-    </div>
-  );
-}
 export type IntegrationDefinition = {
   key: string;
   title: string;
@@ -83,8 +48,8 @@ export const integrationCategories: Array<{
   },
   {
     key: "ai",
-    label: "AI Providers",
-    description: "Providers used to analyse camera images."
+    label: "Camera analysis",
+    description: "Choose whether IACS may send camera images to OpenAI when travel direction is unclear."
   }
 ];
 const integrationFieldSets: Record<string, SettingFieldDefinition[]> = {
@@ -128,63 +93,34 @@ const integrationFieldSets: Record<string, SettingFieldDefinition[]> = {
     { key: "openai_api_key", label: "API key", type: "password", href: "https://platform.openai.com/api-keys" },
     { key: "openai_model", label: "Model" },
     { key: "openai_base_url", label: "Base URL" }
-  ],
-  gemini: [
-    { key: "gemini_api_key", label: "API key", type: "password", href: "https://aistudio.google.com/app/apikey" },
-    { key: "gemini_model", label: "Model" },
-    { key: "gemini_base_url", label: "Base URL" }
-  ],
-  anthropic: [
-    { key: "anthropic_api_key", label: "API key", type: "password", href: "https://console.anthropic.com/settings/keys" },
-    { key: "anthropic_model", label: "Model" },
-    { key: "anthropic_base_url", label: "Base URL" }
-  ],
-  ollama: [{ key: "ollama_model", label: "Model" }, { key: "ollama_base_url", label: "Base URL" }]
+  ]
 };
 export function integrationDefinitions(
   status: IntegrationStatus | null,
   values: SettingsMap,
   protectStatus: UnifiProtectStatus | null,
 ): IntegrationDefinition[] {
-  const activeProvider = normalizeLlmProvider(values.llm_provider);
-  const providerStatus = (key: string, secretKey?: string): Pick<IntegrationDefinition, "statusLabel" | "statusTone"> => {
-    if (activeProvider === key) return { statusLabel: "Selected", statusTone: "blue" };
-    if (secretKey && values[secretKey]) return { statusLabel: "Configured", statusTone: "blue" };
-    if (key === "ollama" && values.ollama_base_url) return { statusLabel: "Configured", statusTone: "blue" };
-    return { statusLabel: "Not Configured", statusTone: "gray" };
-  };
   const homeAssistantConfigured = Boolean(status?.configured || values.home_assistant_url || values.home_assistant_token);
   const homeAssistantDegraded = Boolean(homeAssistantConfigured && (status?.degraded || status?.connected === false || status?.last_error));
   const protectRealtimeDegraded = Boolean(
     protectStatus?.connected && (protectStatus.realtime_connected === false || protectStatus.realtime_error)
   );
-  const base: IntegrationDefinition[] = [
+  return [
     { key: "home_assistant", editor: "managed", title: "Home Assistant", description: "Gate control, mobile app notifications, TTS announcements, and state sync.", category: "access", icon: Home, fields: integrationFieldSets.home_assistant, statusLabel: status?.connected ? "Connected" : homeAssistantDegraded ? "Degraded" : homeAssistantConfigured ? "Configured" : "Not Configured", statusTone: status?.connected ? "green" : homeAssistantDegraded ? "red" : homeAssistantConfigured ? "blue" : "gray", notificationChannels: ["mobile", "voice"] },
     { key: "esphome", editor: "managed", title: "ESPHome", description: "Direct native API access for gate and garage-door covers.", category: "access", icon: Zap, fields: [], statusLabel: values.esphome_devices ? "Configured" : "Not Configured", statusTone: values.esphome_devices ? "blue" : "gray" },
     { key: "apprise", editor: "managed", title: "Apprise", description: "Mobile and push notification fan-out.", category: "notifications", icon: Bell, fields: integrationFieldSets.apprise, statusLabel: values.apprise_urls ? "Configured" : "Not Configured", statusTone: values.apprise_urls ? "blue" : "gray", notificationChannels: ["mobile"] },
     { key: "dvsa", editor: "scalar", title: "DVSA MOT History", description: "MOT tests, advisories and vehicle models.", category: "data", icon: Search, fields: integrationFieldSets.dvsa, statusLabel: (values.dvsa_enabled === true || values.dvsa_enabled === "true") ? "Enabled" : "Disabled", statusTone: (values.dvsa_enabled === true || values.dvsa_enabled === "true") ? "blue" : "gray" },
     { key: "dvla", editor: "scalar", title: "DVLA Lookup", description: "Vehicle Enquiry Service API plate lookups.", category: "data", icon: Search, fields: integrationFieldSets.dvla, statusLabel: values.dvla_api_key ? "Configured" : "Not Configured", statusTone: values.dvla_api_key ? "blue" : "gray" },
-    { key: "unifi_protect", editor: "managed", title: "UniFi Protect", description: "Camera snapshots, detection events, and AI image analysis.", category: "data", icon: Camera, fields: integrationFieldSets.unifi_protect, statusLabel: protectRealtimeDegraded ? "Realtime Degraded" : protectStatus?.connected ? "Connected" : protectStatus?.configured || values.unifi_protect_host ? "Configured" : "Not Configured", statusTone: protectRealtimeDegraded ? "red" : protectStatus?.connected ? "green" : protectStatus?.configured || values.unifi_protect_host ? "blue" : "gray" }
+    { key: "unifi_protect", editor: "managed", title: "UniFi Protect", description: "Camera snapshots, detection events and recordings.", category: "data", icon: Camera, fields: integrationFieldSets.unifi_protect, statusLabel: protectRealtimeDegraded ? "Realtime Degraded" : protectStatus?.connected ? "Connected" : protectStatus?.configured || values.unifi_protect_host ? "Configured" : "Not Configured", statusTone: protectRealtimeDegraded ? "red" : protectStatus?.connected ? "green" : protectStatus?.configured || values.unifi_protect_host ? "blue" : "gray" },
+    { key: "openai", editor: "scalar", title: "OpenAI", description: "Saving credentials leaves your analysis setting unchanged.",
+      icon: Bot, category: "ai", fields: integrationFieldSets.openai, statusLabel: values.openai_api_key ? "Configured" : "Not Configured",
+      statusTone: values.openai_api_key ? "blue" : "gray" }
   ];
-  return base.concat([
-    { key: "openai", title: "OpenAI", description: "OpenAI image analysis provider.", icon: Bot, secret: "openai_api_key" },
-    { key: "gemini", title: "Gemini", description: "Google Gemini provider.", icon: CircleDot, secret: "gemini_api_key" },
-    { key: "anthropic", title: "Anthropic", description: "Claude provider.", icon: MessageCircle, secret: "anthropic_api_key" },
-    { key: "ollama", title: "Ollama", description: "Local model endpoint.", icon: Database }
-  ].map(({ key, title, description, icon, secret }) => ({
-    key, title, description, icon, editor: "scalar", category: "ai", fields: integrationFieldSets[key], ...providerStatus(key, secret)
-  } as IntegrationDefinition)));
 }
 export function integrationInitialValues(definition: IntegrationDefinition, values: SettingsMap) {
   const defaults: Record<string, string> = {
     openai_model: "gpt-4o",
-    gemini_model: "gemini-1.5-pro",
-    anthropic_model: "claude-3-5-sonnet-latest",
-    ollama_model: "llama3",
     openai_base_url: "https://api.openai.com/v1",
-    gemini_base_url: "https://generativelanguage.googleapis.com/v1beta",
-    anthropic_base_url: "https://api.anthropic.com/v1",
-    ollama_base_url: "http://host.docker.internal:11434",
     dvla_vehicle_enquiry_url: "https://driver-vehicle-licensing.api.gov.uk/vehicle-enquiry/v1/vehicles",
     dvla_test_registration_number: "AA19AAA",
     dvla_timeout_seconds: "10",

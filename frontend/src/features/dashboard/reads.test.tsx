@@ -8,7 +8,7 @@ import { useDashboardReads } from "./reads";
 function event(revision: number, id = "event"): AccessEvent {
   return { id, resource_revision: revision, registration_number: "AB12CDE", direction: "entry",
     decision: "granted", confidence: .9, source: "synthetic", occurred_at: "2026-10-07T12:00:00Z",
-    timing_classification: "normal", anomaly_count: revision, visitor_pass_id: null,
+    timing_classification: "normal", outcome: "confirmed", open_anomaly_count: 0, anomaly_count: revision, visitor_pass_id: null,
     visitor_name: null, visitor_pass_mode: null, external_admission_mode: null,
     external_admission_source: null, snapshot_url: null, snapshot_captured_at: null,
     snapshot_bytes: null, snapshot_width: null, snapshot_height: null, snapshot_camera: null,

@@ -365,6 +365,28 @@ The [chart retirement](../backend/alembic/versions/20261212_0025_retire_top_char
 removes obsolete chart state and retires unsent chart notices. Historical
 rule definitions, audit evidence and completed deliveries remain.
 
+When upgrading straight through revision 0027, PostgreSQL needs to commit the
+new operational alert type before it can be used. The upgrade commits through
+0028 and checks that type before changing camera settings. Run
+`alembic upgrade head` in one invocation so 0029 and 0030 commit together. If
+adding the alerts fails, the database stays at 0028 with the original settings intact.
+
+[Camera retirement](../backend/alembic/versions/20261212_0029_retire_manual_analysis.py)
+removes the old provider selector, unused settings and two retired credential
+types. Deleting local credentials cannot revoke keys held by external providers.
+Only a previously active OpenAI selection with explicit consent and a configured
+key can stay active. Local remains Local. Removed values cannot be reconstructed
+by downgrading the schema.
+
+[Notification review](../backend/alembic/versions/20261212_0030_notification_reviews.py)
+adds missing operational alerts for current-format uncertain deliveries.
+Before the separately authorised production upgrade, check the candidate
+identities read-only against existing open and resolved incidents. This site's
+audit identified two missing November cases and 54 older July receipts without
+a recovery version. Reconcile any difference before applying the migration.
+Existing reviews, legacy history and original deliveries are preserved. This
+step queues no work, sends no messages and makes no device calls.
+
 For an existing PostgreSQL 16 installation, review its indexes before rollout.
 The release recommends rebuilding B-tree indexes on `bpchar`, GiST indexes
 using `gist_trgm_ops`, and GIN indexes when corruption is suspected. IACS

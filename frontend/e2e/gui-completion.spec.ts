@@ -9,11 +9,11 @@ const vehicle = { id: "vehicle-1", registration_number: "AB12 CDE", make: "Ford"
 const person = { id: "person-1", first_name: "Ada", last_name: "Resident", display_name: "Ada Resident", group_id: "group-1", group: "Residents", category: "family", schedule_id: "schedule-1", schedule: "Weekday access", vehicles: [vehicle], is_active: true, profile_photo_data_url: null, profile_photo_url: null, garage_door_entity_ids: [], home_assistant_presence_input_boolean_entity_ids: [] };
 const blocks = Object.fromEntries(Array.from({ length: 7 }, (_, day) => [String(day), day < 5 ? [{ start: "08:00", end: "18:00" }] : []]));
 const schedule = { id: "schedule-1", name: "Weekday access", description: "Work hours", time_blocks: blocks };
-const event = { id: "event-1", registration_number: "AB12 CDE", direction: "entry", decision: "granted", confidence: .98, source: "lpr", occurred_at: now, timing_classification: "on_time", anomaly_count: 0, visitor_pass_id: null, visitor_name: null, snapshot_url: null, movement_saga: null };
-const movement = { id: "movement-1", source: "lpr", state: "pending", access_event_id: "event-1", registration_number: "AB12 CDE", direction: "entry", decision: "granted", occurred_at: now, gate_command_required: true, presence_committed: true, reconciliation_required: false, failure_detail: null, updated_at: now, gate_commands: [], intent_payload: { source: "synthetic fixture" }, decision_payload: { decision: "granted" }, state_history: [{ state: "observed", detail: "Synthetic recorded observation" }] };
+const event = { id: "event-1", outcome: "confirmed", open_anomaly_count: 0, registration_number: "AB12 CDE", direction: "entry", decision: "granted", confidence: .98, source: "lpr", occurred_at: now, timing_classification: "on_time", anomaly_count: 0, visitor_pass_id: null, visitor_name: null, snapshot_url: null, movement_saga: null };
+const movement = { id: "movement-1", outcome: "confirmed", source: "lpr", state: "pending", access_event_id: "event-1", registration_number: "AB12 CDE", direction: "entry", decision: "granted", occurred_at: now, gate_command_required: true, presence_committed: true, reconciliation_required: false, failure_detail: null, updated_at: now, gate_commands: [], intent_payload: { source: "synthetic fixture" }, decision_payload: { decision: "granted" }, state_history: [{ state: "observed", detail: "Synthetic recorded observation" }] };
 const pass = { id: "pass-1", visitor_name: "Sam Visitor", pass_type: "one-time", visitor_phone: null, expected_time: now, window_minutes: 30, valid_from: null, valid_until: null, window_start: now, window_end: "2026-09-23T11:00:00Z", status: "scheduled", creation_source: "manual", source_reference: null, created_by_user_id: null, created_by: null, arrival_time: null, departure_time: null, number_plate: null, vehicle_make: null, vehicle_colour: null, duration_on_site_seconds: null, duration_human: null, arrival_event_id: null, departure_event_id: null, telemetry_trace_id: null, created_at: now, updated_at: now };
 
-function history(items: unknown[]) { return { items, next_cursor: null, as_of: now }; }
+function history(items: unknown[]) { return { items, cursor: "first", next_cursor: null, as_of: now }; }
 
 async function installFixtures(page: Page, role: "admin" | "standard" = "admin", onSocket: (socket: WebSocketRoute) => void = socket => socket.close()) {
   const unexpected: string[] = [];
@@ -140,16 +140,16 @@ test(`removes a dashboard-linked group from ${alertCount} open alerts after reso
   if (alertCount > 1) await page.setViewportSize({ width: 390, height: 844 });
   const memberId = "d882ffcb-4a35-4c77-bda5-fb8c1b0bab31";
   const member = {
-    id: memberId, alert_ids: [memberId], grouped: false, type: "unauthorized_plate",
+    id: memberId, grouped: false, type: "unauthorized_plate",
     severity: "warning", status: "open", message: "Unauthorised Plate, Access Denied",
     registration_number: "TEST123", count: 1, local_date: null,
     created_at: now, first_seen_at: now, last_seen_at: now, resolved_at: null,
     resolved_by_user_id: null, resolved_by: null, resolution_note: null, snapshot_url: null
   };
   const groupAlert = { ...member, id: "group:unauthorized_plate:2026-09-23:TEST123",
-    grouped: true, local_date: "2026-09-23", member_hash: "reviewed-members" };
+    grouped: true, representative_id: memberId, local_date: "2026-09-23", member_hash: "reviewed-members" };
   const others = Array.from({ length: alertCount - 1 }, (_, index) => ({
-    ...member, id: `other-${index}`, alert_ids: [`other-${index}`], type: "outside_schedule",
+    ...member, id: `other-${index}`, type: "outside_schedule",
     message: `Other alert ${index}`, registration_number: `OTHER${index}`,
   }));
   let resolved = false;
@@ -159,7 +159,7 @@ test(`removes a dashboard-linked group from ${alertCount} open alerts after reso
     const path = new URL(request.url()).pathname;
     let body: unknown;
     const open = resolved ? others : [groupAlert, ...others];
-    const closed = resolved ? [{ ...groupAlert, status: "resolved", resolved_at: now }] : [];
+    const closed = resolved ? [{ ...member, status: "resolved", resolved_at: now }] : [];
     if (request.method() === "GET" && path === "/api/v1/alerts") body = open;
     else if (request.method() === "GET" && path === "/api/v1/alerts/history") {
       const status = new URL(request.url()).searchParams.get("status");
@@ -172,8 +172,11 @@ test(`removes a dashboard-linked group from ${alertCount} open alerts after reso
       expect(request.postDataJSON()).toMatchObject({ group_id: groupAlert.id, count: 1, member_hash: groupAlert.member_hash });
       body = { confirmation_token: "reviewed-group", count: 1 };
     } else if (request.method() === "PATCH" && path === "/api/v1/alerts/action") {
-      expect(request.postDataJSON()).toMatchObject({ group_id: groupAlert.id, confirmation_token: "reviewed-group" });
-      resolved = request.postDataJSON().action === "resolve";
+      const action = request.postDataJSON();
+      expect(action).toMatchObject(resolved
+        ? { action: "reopen", alert_ids: [memberId] }
+        : { action: "resolve", group_id: groupAlert.id, confirmation_token: "reviewed-group" });
+      resolved = action.action === "resolve";
       body = { updated: 1, alert_ids: [memberId] };
     } else { await route.fallback(); return; }
     await route.fulfill({ json: body });
@@ -691,7 +694,7 @@ test("Activity opens a family visit from Dashboard and keeps camera reads on dem
   await expect(detail.getByText(/prevented by its schedule/)).toBeVisible();
   await expect(detail.getByText("The return was confirmed.")).toBeVisible();
   await expect(detail).not.toContainText(/Phone|Technical evidence|review|receipt/);
-  await expect(page.getByText("Recovery attempts")).toHaveCount(0);
+  await expect(page.getByText(/Recovery attempts|All movements|Suppressed|Unresolved/)).toHaveCount(0);
   expect(images).toBe(0);
   for (const [width, height] of [[1440, 950], [768, 1024], [390, 600]]) {
     await page.setViewportSize({ width, height });
@@ -987,18 +990,18 @@ test("retains unsupported notification content through trigger change and allows
 test("shows partial voice delivery truth and retired integration absence using inert receipts", async ({ page }, testInfo) => {
   const unexpected = await installFixtures(page);
   let reads = 0;
-  await page.route("**/api/v1/notifications/runs?limit=20", async (route) => {
+  await page.route("**/api/v1/notifications/runs?*", async (route) => {
     reads += 1;
     expect(route.request().method()).toBe("GET");
-    await route.fulfill({ json: [{ id: "synthetic-voice-run", status: "review_required", trigger_event: "vehicle.known_plate", review_reason: "provider_outcome_unknown", actions: [{ index: 0, accepted_any: true, partial_failure: true, review_required: true, destination_outcomes: [
+    await route.fulfill({ json: [{ id: "synthetic-voice-run", queued_at: now, review_state: "open", status: "review_required", trigger_event: "vehicle.known_plate", review_reason: "provider_outcome_unknown", actions: [{ index: 0, accepted_any: true, partial_failure: true, review_required: true, destination_outcomes: [
       { target: "media_player.first", delivery: "accepted" }, { target: "media_player.second", delivery: "unknown" }, { target: "media_player.third", delivery: "not_sent" },
     ] }] }] });
   });
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/settings/notifications");
   expect(reads).toBe(0);
-  await page.getByText("Recent notification delivery history", { exact: true }).click();
-  const history = page.getByRole("region", { name: "Recent notification deliveries" });
+  await page.getByText("Notification delivery history", { exact: true }).click();
+  const history = page.getByRole("region", { name: "Notification deliveries" });
   await expect(history.getByText("media_player.first: Accepted", { exact: true })).toBeVisible();
   await expect(history.getByText("media_player.second: Unknown", { exact: true })).toBeVisible();
   await expect(history.getByText("media_player.third: Not Sent", { exact: true })).toBeVisible();
@@ -1097,7 +1100,7 @@ for (const role of ["admin", "standard"] as const) {
     const unexpected = await installFixtures(page, role);
     if (role === "standard") await page.setViewportSize({ width: 390, height: 844 });
     const issue = {
-      id: "incident-1", alert_ids: ["incident-1"], grouped: false, type: "operational",
+      id: "incident-1", grouped: false, type: "operational",
       severity: "critical", status: "open", message: "The gate controller rejected the opening request.",
       event_id: event.id, registration_number: "SYN123", count: 1, local_date: null,
       created_at: now, first_seen_at: now, last_seen_at: now, resolved_at: null, snapshot_url: null,

@@ -1,18 +1,22 @@
 import { Activity, ArrowDownLeft, ArrowUpRight, Ban, Camera, ChevronRight, RefreshCw, ScanLine } from "lucide-react";
 import React from "react";
 import type { Movement } from "../../api/activity";
-import type { AccessEvent, NavigateToView, UserAccount } from "../../api/types";
-import { movementSagaDisplay, visitorEventDisplayName } from "../../lib/format";
+import { visitOutcomes, type AccessEvent, type NavigateToView, type UserAccount } from "../../api/types";
+import { visitorEventDisplayName } from "../../lib/format";
 import { useHistoryPage } from "../../lib/useHistoryPage";
 import { HistoryPagination } from "../../ui/HistoryPagination";
 import { Badge, EmptyState, ErrorState, LoadingState, Toolbar } from "../../ui/primitives";
 import { RecoveryAttempts } from "../missedExitRecovery/RecoveryAttempts";
 import { ActivityDetail } from "./ActivityDetail";
+import { outcomes } from "./outcome";
 import "./activity.css";
 
-const views = [
+const visits = [
   ["all", "All visits"], ["arrivals", "Arrivals"], ["departures", "Departures"], ["denied", "Denied"],
-  ["attention", "Needs attention"], ["suppressed", "Suppressed"], ["needs_reconciliation", "Unresolved"],
+  ["attention", "Needs attention"]
+] as const;
+const adminViews = [
+  ...visits, ["suppressed", "Suppressed"], ["needs_reconciliation", "Unresolved"],
   ["movements", "All movements"], ["recovery", "Recovery attempts"]
 ] as const;
 const movements = ["movements", "suppressed", "needs_reconciliation"];
@@ -22,11 +26,11 @@ const time = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-di
 export function ActivityView({ user, search, navigate }: { user: UserAccount; search: string; navigate: NavigateToView }) {
   const query = new URLSearchParams(search);
   const admin = user.role === "admin";
-  const available = views.filter(([key]) => admin || key !== "recovery");
+  const available = admin ? adminViews : visits;
   const requested = query.has("attempt") ? "recovery" : query.get("filter") ??
     (/^\/movements\/?$/.test(window.location.pathname) || query.has("movement") ? "movements" : "all");
   const filter = available.find(([key]) => key === requested)?.[0] ?? "all";
-  const event = query.get("event"), movement = query.get("movement");
+  const event = query.get("event"), movement = admin ? query.get("movement") : null;
   function show(next: string, id?: string, kind = "event", replace = false) {
     const params = new URLSearchParams();
     if (next !== "all") params.set("filter", next);
@@ -45,7 +49,7 @@ export function ActivityView({ user, search, navigate }: { user: UserAccount; se
     </div>
     {filter === "recovery"
       ? <RecoveryAttempts currentUser={user} targetId={query.get("attempt")} />
-      : <VisitHistory filter={filter} admin={admin} event={event} movement={movement}
+      : <VisitHistory key={user.id + user.role} filter={filter} admin={admin} event={event} movement={movement}
           open={(kind, id) => show(filter, id, kind)} close={() => show(filter, undefined, undefined, true)} />}
   </section>;
 }
@@ -81,8 +85,8 @@ function VisitHistory({ filter, admin, event, movement, open, close }: {
       <label>From<input type="date" value={from} onChange={(e) => setFrom(e.target.value)} /></label>
       <label>Before<input type="date" value={to} onChange={(e) => setTo(e.target.value)} /></label>
       {filter === "movements" && <label>Status<select value={state} onChange={(e) => setState(e.target.value)}>
-        <option value="">All states</option><option value="pending">Pending</option><option value="confirmed">Confirmed</option>
-        <option value="failed">Failed</option><option value="unknown">Unknown</option>
+        <option value="">All outcomes</option>
+        {visitOutcomes.map((key) => <option key={key} value={key}>{outcomes[key].label}</option>)}
       </select></label>}
       {filtered && <button className="secondary-button" type="button" onClick={() => { setQuery(""); setFrom(""); setTo(""); setState(""); }}>Clear filters</button>}
       <button className="secondary-button" type="button" onClick={history.refresh} disabled={history.loading}><RefreshCw size={15} /> Refresh</button>
@@ -111,20 +115,22 @@ function VisitHistory({ filter, admin, event, movement, open, close }: {
 
 function VisitRow({ item, onClick }: { item: AccessEvent | Movement; onClick: () => void }) {
   const movement = "access_event_id" in item;
-  const status = movementSagaDisplay(movement ? item : item.movement_saga);
-  const action = item.decision === "denied" ? "Access denied" :
-    item.direction === "exit" ? "Departure" : item.direction === "entry" ? "Arrival" : "Camera reading";
-  const Icon = action === "Arrival" ? ArrowDownLeft : action === "Departure" ? ArrowUpRight : action === "Access denied" ? Ban : ScanLine;
+  const status = outcomes[item.outcome] ?? outcomes.unknown;
+  const Icon = item.outcome === "denied" ? Ban : item.direction === "entry" ? ArrowDownLeft :
+    item.direction === "exit" ? ArrowUpRight : ScanLine;
+  const direction = item.direction === "exit" ? "Departure" : item.direction === "entry" ? "Arrival" : "Camera reading";
+  const context = item.outcome === "external" || item.outcome === "historical" ? direction : null;
   const visitor = !movement && visitorEventDisplayName(item);
   return <button className="activity-row" type="button" onClick={onClick} aria-haspopup="dialog">
     <time dateTime={item.occurred_at}>{time.format(new Date(item.occurred_at))}</time>
-    <span className={`activity-icon ${item.decision ?? ""}`}><Icon size={18} aria-hidden /></span>
+    <span className={`activity-icon ${status.tone}`}><Icon size={18} aria-hidden /></span>
     <span className="activity-subject"><strong>{visitor || item.registration_number || "Unknown vehicle"}</strong>
-      <small>{visitor && item.registration_number ? `${item.registration_number} · ` : ""}{action}</small></span>
+      {(visitor || context) && <small>{[visitor && item.registration_number, context].filter(Boolean).join(" · ")}</small>}</span>
     <span className="activity-indicators">
       {!movement && item.snapshot_url && <Camera size={15} aria-label="Snapshot available" />}
-      {!movement && item.anomaly_count > 0 && <Badge tone="amber">{item.anomaly_count} {item.anomaly_count === 1 ? "alert" : "alerts"}</Badge>}
-      {status && <Badge tone={status.tone}>{status.label}</Badge>}
+      {!movement && item.open_anomaly_count > 0 && <Badge tone="amber">{item.open_anomaly_count} {item.open_anomaly_count === 1 ? "alert" : "alerts"}</Badge>}
+      {movement && item.reconciliation_required && <Badge tone="amber">Needs review</Badge>}
+      <Badge tone={status.tone}>{status.label}</Badge>
     </span>
     <ChevronRight size={17} aria-hidden />
   </button>;

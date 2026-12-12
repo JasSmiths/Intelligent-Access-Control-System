@@ -348,6 +348,8 @@ async def test_late_phone_fix_consumes_original_encounter_only_if_gate_stayed_cl
         assert original["activity"].related_event_id == attempt.recovery_event_id
         assert "Access denied" in original["activity"].title
         assert later["activity"].related_event_id == attempt.event_id
+        assert any("Phone location" in step.text for step in later["activity"].steps)
+        assert not any("Phone location" in step.text for step in original["activity"].steps)
     await invoke_action(recovery.PREFIX + recovery.token_for(context_id))
     await complete(context_id)
     assert send.await_count == (0 if gate_cycle == "synthetic_entry" else 1)
@@ -545,10 +547,10 @@ async def test_held_refresh_falls_back_to_same_plate_motion_or_approval(h, monke
     first = {"plate": plate, "box": [.1, .1, .8, .8]}
     last = first if movement == "stationary" else {"plate": plate, "box": [.3, .3, .65, .65]}
     monkeypatch.setattr(motion_camera, "get_fresh_runtime_config", AsyncMock(return_value=SimpleNamespace(
-        llm_provider="openai", automatic_openai_analysis_enabled=True, openai_api_key="synthetic")))
+        automatic_openai_analysis_enabled=True, openai_api_key="synthetic")))
     monkeypatch.setattr(motion_camera, "analyze_automatic_frames", AsyncMock(
-        return_value=SimpleNamespace(text=json.dumps({"motion": "exit", "confidence": .99,
-                                                      "first": first, "last": last}))))
+        return_value=json.dumps({"motion": "exit", "confidence": .99,
+                                 "first": first, "last": last})))
     event_id = await h.execute(await plate_read(h, item))
     async with AsyncSessionLocal() as session:
         event = await session.get(AccessEvent, event_id)
@@ -1121,3 +1123,23 @@ async def test_preexisting_sibling_window_can_still_accept_its_buffered_exact_re
         release.set()
         await service._recovery_evidence.stop()
         await service._pipeline.release_coordinator(coordinator)
+
+async def test_identity_confirmation_survives_gate_outcomes_but_requires_a_decision(h):
+    item = await seed(h, arrival_age=0)
+    event_id = await h.execute(await plate_read(h, item))
+    async with AsyncSessionLocal() as session:
+        attempt = await session.scalar(select(MissedExitRecoveryAttempt).where(MissedExitRecoveryAttempt.event_id == event_id))
+        for outcome in ("pending_verification", "verified", "rejected", "expired", "denied", "revoked"):
+            attempt.outcome = outcome
+            await session.flush()
+            admin = await activity_detail(session, event_id, admin=True)
+            family = await activity_detail(session, event_id, admin=False)
+            established = outcome in {"pending_verification", "verified", "rejected"}
+            assert any("Phone location" in step.text for step in admin["activity"].steps) == established
+            assert any(step.text == "The return was confirmed." for step in family["activity"].steps) == established
+            assert "phone" not in str(family).lower()
+        attempt.outcome, attempt.timeline = "verified", []
+        await session.flush()
+        admin = await activity_detail(session, event_id, admin=True)
+        assert not any("Phone location" in step.text for step in admin["activity"].steps)
+        await session.rollback()

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
-from collections.abc import Awaitable, Callable
+from functools import partial
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -33,9 +33,6 @@ from app.services.workflows.execution_contracts import (
 logger = get_logger(__name__)
 POLL_SECONDS = 2
 ACTION_TIMEOUT_SECONDS = 120
-type AuthorizationCallback = Callable[
-    [AsyncSession, dict[str, Any], uuid.UUID], Awaitable[NotificationPolicy]
-]
 
 
 class NotificationDispatcher:
@@ -103,6 +100,7 @@ class NotificationDispatcher:
                     row.id, token, [dict(item) for item in plan], facts=row.context.get("facts")
                 )
             plan = checked_notification_plan(plan)
+            confirmed = row.context.get("confirmed_delivery") is not None
             for index, item in enumerate(plan):
                 if item["state"] != "pending":
                     continue
@@ -111,85 +109,31 @@ class NotificationDispatcher:
                 attempt: dict[str, RuntimeConfig | None] = {
                     "config": await self.service.delivery_config()
                 }
-                action = item["action"]
-                refresh: AuthorizationCallback | None = None
-                authorize: AuthorizationCallback
-                if row.context.get("confirmed_delivery") is not None:
 
-                    async def authorize_confirmed(
-                        session: AsyncSession,
-                        payload: dict[str, Any],
-                        identity: uuid.UUID,
-                        *,
-                        _attempt: dict[str, RuntimeConfig | None] = attempt,
-                        _action: dict[str, Any] = action,
-                        _item: NotificationPlanItem = item,
-                    ) -> NotificationPolicy:
-                        _attempt["config"], denial = await self.service.authorize_confirmed_attempt(
-                            session,
-                            payload,
-                            identity,
-                            plan=plan,
-                            action=_action,
-                            item=_item,
+                async def authorize(
+                    session: AsyncSession, payload: dict[str, Any], identity: uuid.UUID,
+                    *, final: bool = False, _item: NotificationPlanItem = item,
+                    _attempt: dict[str, RuntimeConfig | None] = attempt,
+                ) -> NotificationPolicy:
+                    if confirmed:
+                        config, policy = await self.service.authorize_confirmed_attempt(
+                            session, payload, identity, plan=plan, action=_item["action"], item=_item,
                         )
-                        return denial
-
-                    authorize = authorize_confirmed
-                else:
-
-                    async def authorize_configured(
-                        session: AsyncSession,
-                        payload: dict[str, Any],
-                        identity: uuid.UUID,
-                        *,
-                        _attempt: dict[str, RuntimeConfig | None] = attempt,
-                        _action: dict[str, Any] = action,
-                        _item: NotificationPlanItem = item,
-                    ) -> NotificationPolicy:
-                        (
-                            _attempt["config"],
-                            policy,
-                        ) = await self.service.authorize_attempt_with_config(
-                            session,
-                            payload,
-                            identity,
-                            action=_action,
-                            item=_item,
+                    else:
+                        config, policy = await self.service.authorize_attempt_with_config(
+                            session, payload, identity, action=_item["action"], item=_item, final=final,
                         )
-                        return policy
+                    _attempt["config"] = config
+                    return policy
 
-                    authorize = authorize_configured
-
-                    async def refresh_configured(
-                        session: AsyncSession,
-                        payload: dict[str, Any],
-                        identity: uuid.UUID,
-                        *,
-                        _attempt: dict[str, RuntimeConfig | None] = attempt,
-                        _action: dict[str, Any] = action,
-                        _item: NotificationPlanItem = item,
-                    ) -> NotificationPolicy:
-                        (
-                            _attempt["config"],
-                            policy,
-                        ) = await self.service.authorize_attempt_with_config(
-                            session,
-                            payload,
-                            identity,
-                            action=_action,
-                            item=_item,
-                            final=True,
-                        )
-                        return policy
-
-                    refresh = refresh_configured
+                # The store rechecks confirmed origins itself after locking the run.
+                # Configured actions refresh the transport only at that point.
                 started = await self.store.begin_action(
                     row.id,
                     token,
                     index,
                     authorize_origin=authorize,
-                    refresh_authorization=refresh,
+                    refresh_authorization=None if confirmed else partial(authorize, final=True),
                 )
                 if started is not None and not started.attempted:
                     # A saved workflow can change after plan preparation. Its

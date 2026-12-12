@@ -7,7 +7,6 @@ own delivery and its current-authority checks; no provider or worker is invoked.
 from __future__ import annotations
 
 import uuid
-from datetime import timedelta
 from typing import Literal
 
 from sqlalchemy import func, or_, select
@@ -34,10 +33,11 @@ from app.services.access.payloads import (
     notification_facts,
 )
 from app.services.access_device_commands import (
-    DEVICE_COMMAND_EVIDENCE_WINDOW_SECONDS,
     AccessDeviceCommandJournal,
     device_command_receipt,
+    evidence_overdue,
 )
+from app.services.access_device_outcomes import device_outcome, gate_outcome
 from app.services.attention import Problem, commit_with_alerts, report_problem, resolve_problem
 from app.services.automation_intake import reserve_trigger
 from app.services.notification_runs import NotificationRunStore
@@ -178,19 +178,16 @@ async def reserve_gate_outcome_outputs(
     delivery = str(
         receipt.get("delivery") or (parent.command_metadata or {}).get("delivery") or "unknown"
     )
-    verified_without_send = delivery == "not_sent" and bool(receipt.get("admission_verified"))
-    warning = (
-        bool(receipt.get("requires_reconciliation"))
-        or delivery != "accepted"
-        and not verified_without_send
-    )
+    result = gate_outcome(delivery, mechanically_confirmed=bool(receipt.get("mechanically_confirmed")),
+                          admission_verified=bool(receipt.get("admission_verified")))
+    warning = bool(receipt.get("requires_reconciliation")) or result.needs_attention
     if previously_recorded:
         if receipt.get("mechanically_confirmed"):
             await resolve_problem(session, Problem.GATE, parent.id, "Physical gate movement was confirmed.")
         elif delivery == "accepted" and parent.completed_at:
             # Reconciliation can repeatedly revisit the same unresolved parent.
             now = await session.scalar(select(func.clock_timestamp()))
-            if now > parent.completed_at + timedelta(seconds=DEVICE_COMMAND_EVIDENCE_WINDOW_SECONDS):
+            if evidence_overdue(parent.completed_at, now):
                 await report_problem(session, Problem.GATE, parent.id,
                     "The gate accepted its command but opening was not confirmed.",
                     event_id=event.id, queue=NotificationRunStore())
@@ -216,7 +213,7 @@ async def reserve_gate_outcome_outputs(
         },
     )
     audit.id = identity
-    if delivery != "accepted" and not verified_without_send and not receipt.get("mechanically_confirmed"):
+    if result.needs_attention:
         description = {
             "rejected": "The gate controller rejected the opening request.",
             "not_sent": "The automatic gate request was withheld before sending.",
@@ -270,15 +267,9 @@ async def reserve_garage_outcome_outputs(
     event = await session.get(AccessEvent, uuid.UUID(origin["access_event_id"]))
     person, vehicle = await _notification_identity(session, event)
     delivery = receipt["delivery"]
-    verified_without_send = delivery == "not_sent" and receipt["verified"]
-    scheduled = delivery == "not_sent" and command.reason_code == "outside_schedule"
+    result = device_outcome(delivery, verified=receipt["verified"], reason_code=command.reason_code)
     review_reason = "origin_event_missing" if event is None else None
-    warning = bool(
-        review_reason
-        or receipt["requires_reconciliation"]
-        or delivery != "accepted"
-        and not scheduled and not verified_without_send
-    )
+    warning = bool(review_reason or receipt["requires_reconciliation"] or result.needs_attention)
     audit_id = device_audit_id(command.id, "garage")
     audit = await session.get(AuditLog, audit_id)
     if audit is None:
@@ -305,7 +296,7 @@ async def reserve_garage_outcome_outputs(
             },
         )
         audit.id = audit_id
-    if delivery != "accepted" and not scheduled and not verified_without_send:
+    if result.needs_attention:
         label = origin["target_label"] or "Garage"
         description = {
             "rejected": f"{label} rejected the opening request.",

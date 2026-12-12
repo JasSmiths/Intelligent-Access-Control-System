@@ -11,5 +11,5 @@ export function notificationCameraEventMatches(event: RealtimeMessage) {
 }
 
 export function notificationRunEventMatches(event: RealtimeMessage) {
-  return event.type.startsWith("notification.");
+  return event.type === "alerts.updated" || event.type.startsWith("notification.");
 }

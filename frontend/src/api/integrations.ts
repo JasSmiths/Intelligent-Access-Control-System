@@ -97,7 +97,6 @@ export type UnifiProtectEvent = {
   id: string; type: string; camera_id: string; camera_name: string; start: string | null; end: string | null;
   score: number; smart_detect_types: string[]; thumbnail_url: string; video_url: string | null;
 };
-export type UnifiProtectAnalysis = { camera_id: string; provider: string; text: string; snapshot_retained: boolean };
 export const integrationsApi = {
   getAccessDevices: (kind: AccessDevice["kind"], options: ApiRequestOptions = {}) =>
     api.get<AccessDeviceEligibility[]>(`/api/v1/access-devices?kind=${kind}`, options),
@@ -143,7 +142,6 @@ export const integrationsApi = {
     const result = await api.get<{ events: UnifiProtectEvent[] }>(`/api/v1/integrations/unifi-protect/events?camera_id=${encodeURIComponent(cameraId)}&limit=5`);
     return result.events;
   },
-  analyzeProtectSnapshot: (cameraId: string, prompt: string) => api.post<UnifiProtectAnalysis>(`/api/v1/integrations/unifi-protect/cameras/${encodeURIComponent(cameraId)}/analyze`, { prompt }),
   getAppriseUrls: async (options: ApiRequestOptions = {}) => {
     const result = await api.get<{ urls: AppriseUrlSummary[] }>("/api/v1/integrations/apprise/urls", options);
     return result.urls;

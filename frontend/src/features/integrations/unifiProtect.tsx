@@ -1,10 +1,10 @@
 import { LoadingState } from "../../ui/primitives";
-import { Bot, Camera, ChevronDown, ChevronRight, Play, RefreshCcw } from "lucide-react";
+import { Camera, ChevronDown, ChevronRight, Play, RefreshCcw } from "lucide-react";
 import React from "react";
 import { formatDate, titleCase } from "../../lib/format";
 import { Badge } from "../../ui/primitives";
 import type { UnifiProtectCamera } from "../../api/types";
-import { integrationsApi, UnifiProtectAnalysis, UnifiProtectEvent, UnifiProtectStatus } from "../../api/integrations";
+import { integrationsApi, UnifiProtectEvent, UnifiProtectStatus } from "../../api/integrations";
 export function UnifiProtectCameraSection({
   cameras,
   error,
@@ -27,40 +27,23 @@ export function UnifiProtectCameraSection({
   const [snapshotNonce, setSnapshotNonce] = React.useState<Record<string, number>>({});
   const [eventsByCamera, setEventsByCamera] = React.useState<Record<string, UnifiProtectEvent[]>>({});
   const [eventsLoading, setEventsLoading] = React.useState<Record<string, boolean>>({});
-  const [analysisDrafts, setAnalysisDrafts] = React.useState<Record<string, string>>({});
-  const [analysisByCamera, setAnalysisByCamera] = React.useState<Record<string, UnifiProtectAnalysis | string>>({});
-  const [analysisLoading, setAnalysisLoading] = React.useState<Record<string, boolean>>({});
+  const [eventErrors, setEventErrors] = React.useState<Record<string, string>>({});
   const refreshSnapshot = (cameraId: string) => {
     setSnapshotNonce((current) => ({ ...current, [cameraId]: Date.now() }));
   };
   const loadEvents = async (cameraId: string) => {
+    setEventErrors((current) => ({ ...current, [cameraId]: "" }));
     setEventsLoading((current) => ({ ...current, [cameraId]: true }));
     try {
       const events = await integrationsApi.getProtectEvents(cameraId);
       setEventsByCamera((current) => ({ ...current, [cameraId]: events }));
     } catch (loadError) {
-      setAnalysisByCamera((current) => ({
+      setEventErrors((current) => ({
         ...current,
         [cameraId]: loadError instanceof Error ? loadError.message : "Unable to load recent camera events."
       }));
     } finally {
       setEventsLoading((current) => ({ ...current, [cameraId]: false }));
-    }
-  };
-  const analyzeSnapshot = async (camera: UnifiProtectCamera) => {
-    const prompt = analysisDrafts[camera.id]?.trim() || "Describe what is visible in this access-control camera snapshot. Call out people, vehicles, animals, packages, and anything unusual.";
-    setAnalysisLoading((current) => ({ ...current, [camera.id]: true }));
-    setAnalysisByCamera((current) => ({ ...current, [camera.id]: "" }));
-    try {
-      const result = await integrationsApi.analyzeProtectSnapshot(camera.id, prompt);
-      setAnalysisByCamera((current) => ({ ...current, [camera.id]: result }));
-    } catch (analysisError) {
-      setAnalysisByCamera((current) => ({
-        ...current,
-        [camera.id]: analysisError instanceof Error ? analysisError.message : "Camera analysis failed."
-      }));
-    } finally {
-      setAnalysisLoading((current) => ({ ...current, [camera.id]: false }));
     }
   };
   const configured = status?.configured ?? false;
@@ -97,7 +80,7 @@ export function UnifiProtectCameraSection({
         <div className="protect-camera-grid">
           {cameras.map((camera) => {
             const events = eventsByCamera[camera.id] ?? [];
-            const analysis = analysisByCamera[camera.id];
+            const eventError = eventErrors[camera.id];
             const detection = currentDetectionState(camera);
             const snapshotUrl = `${camera.snapshot_url}?width=320&height=180&_=${snapshotNonce[camera.id] ?? refreshToken}`;
             return (
@@ -152,21 +135,7 @@ export function UnifiProtectCameraSection({
                       ))}
                     </div>
                   ) : null}
-                  <div className="protect-analysis-box">
-                    <input
-                      value={analysisDrafts[camera.id] ?? ""}
-                      onChange={(event) => setAnalysisDrafts((current) => ({ ...current, [camera.id]: event.target.value }))}
-                      placeholder="Ask what to inspect"
-                    />
-                    <button className="primary-button" onClick={() => analyzeSnapshot(camera)} disabled={analysisLoading[camera.id]} type="button">
-                      <Bot size={15} /> {analysisLoading[camera.id] ? "Analyzing..." : "Analyze"}
-                    </button>
-                  </div>
-                  {analysis ? (
-                    <div className={typeof analysis === "string" ? "protect-analysis-result error" : "protect-analysis-result"}>
-                      {typeof analysis === "string" ? analysis : analysis.text}
-                    </div>
-                  ) : null}
+                  {eventError && <p role="alert" className="inline-error">{eventError}</p>}
                 </div>
               </article>
             );

@@ -10,7 +10,7 @@ from app.api.router import api_router
 from app.db.session import get_db_session
 from app.models import User
 from app.models.enums import UserRole
-from app.services.access_events import get_access_event_service
+from app.composition import get_access_event_service
 
 
 def user_with_role(role: UserRole) -> User:

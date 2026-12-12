@@ -489,7 +489,6 @@ async def test_lpr_visitor_pass_suppresses_unknown_plate_anomaly() -> None:
         event,
         person=None,
         vehicle=None,
-        allowed=True,
         visitor_pass=row,
     )
 

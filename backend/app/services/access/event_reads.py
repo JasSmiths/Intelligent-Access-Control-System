@@ -9,15 +9,55 @@ from __future__ import annotations
 import uuid
 from collections.abc import Mapping
 from datetime import datetime
-from enum import Enum
+from enum import Enum, StrEnum
 from typing import Any
 
-from sqlalchemy import String, case, cast, func, literal_column, select
+from sqlalchemy import ColumnElement, case, func, literal_column, or_, select, true
+from sqlalchemy.orm import aliased, defer, selectinload
 from sqlalchemy.sql import Select
 from typing_extensions import TypedDict
 
 from app.models import AccessDeviceCommandRecord, AccessEvent, Anomaly, MovementSagaRecord
+from app.models.enums import AccessDecision, AccessDirection, MovementSagaState
 from app.services.snapshots import access_event_snapshot_url
+
+
+class VisitOutcome(StrEnum):
+    DENIED = "denied"
+    PENDING = "pending"
+    CONFIRMED = "confirmed"
+    FAILED = "failed"
+    DEPARTURE = "departure"
+    SUPPRESSED = "suppressed"
+    HISTORICAL = "historical"
+    EXTERNAL = "external"
+    UNKNOWN = "unknown"
+
+
+def visit_outcome(journal: type[MovementSagaRecord], conflict: ColumnElement[bool]) -> ColumnElement[str]:
+    """A finished journal is not proof of admission. Review flags are independent."""
+    raw = AccessEvent.raw_payload
+    decision = func.coalesce(AccessEvent.decision, journal.decision)
+    direction = func.coalesce(AccessEvent.direction, journal.direction)
+    return case(
+        (decision == AccessDecision.DENIED, VisitOutcome.DENIED.value),
+        (or_(conflict, AccessEvent.decision != journal.decision, AccessEvent.direction != journal.direction),
+         VisitOutcome.UNKNOWN.value),
+        (journal.state == MovementSagaState.SUPPRESSED, VisitOutcome.SUPPRESSED.value),
+        (raw["external_admission"]["mode"].astext.in_(("arrival", "departure")), VisitOutcome.EXTERNAL.value),
+        (or_(journal.admission_status == "historical", raw["backfill"]["hardware_actions_suppressed"].astext == "true"),
+         VisitOutcome.HISTORICAL.value),
+        ((direction == AccessDirection.EXIT) & (decision == AccessDecision.GRANTED), VisitOutcome.DEPARTURE.value),
+        ((AccessEvent.direction == AccessDirection.ENTRY) & (AccessEvent.decision == AccessDecision.GRANTED)
+         & (journal.admission_status == "verified") & (func.jsonb_typeof(journal.admission_evidence) == "object")
+         & (journal.admission_evidence != {}), VisitOutcome.CONFIRMED.value),
+        (or_(journal.admission_status == "denied", journal.state == MovementSagaState.FAILED), VisitOutcome.FAILED.value),
+        (or_(journal.admission_status == "pending", journal.state.in_((
+            MovementSagaState.OBSERVED, MovementSagaState.DIRECTION_RESOLVED,
+            MovementSagaState.PHYSICAL_COMMAND_PENDING, MovementSagaState.PHYSICAL_COMMAND_ACCEPTED,
+        ))), VisitOutcome.PENDING.value),
+        else_=VisitOutcome.UNKNOWN.value,
+    )
 
 
 class PublicAccessEvent(TypedDict):
@@ -30,7 +70,9 @@ class PublicAccessEvent(TypedDict):
     source: str
     occurred_at: str | None
     timing_classification: str
+    outcome: VisitOutcome
     anomaly_count: int
+    open_anomaly_count: int
     visitor_pass_id: str | None
     visitor_name: str | None
     visitor_pass_mode: str | None
@@ -49,38 +91,36 @@ def _text_json(path: Any) -> Any:
     return case((func.jsonb_typeof(path) == "string", path.astext), else_=None)
 
 
-def public_event_query() -> Select[Any]:
-    """Select the event, bounded linked journals and count in one SQL snapshot."""
-    journals = (
-        select(
-            MovementSagaRecord.id,
-            MovementSagaRecord.state,
-            MovementSagaRecord.reconciliation_required,
-            MovementSagaRecord.gate_command_required,
-            MovementSagaRecord.presence_committed,
-            MovementSagaRecord.updated_at,
-        )
-        .where(MovementSagaRecord.access_event_id == AccessEvent.id)
-        .order_by(MovementSagaRecord.id)
-        .limit(2)
-        .correlate(AccessEvent)
-        .subquery()
+def movement_query(*, detail: bool = False) -> Select[Any]:
+    m = MovementSagaRecord
+    other = aliased(m)
+    conflict = select(other.id).where(
+        other.access_event_id == m.access_event_id, other.id != m.id,
+    ).correlate(m).exists()
+    query = select(m, visit_outcome(m, conflict).label("outcome")).outerjoin(
+        AccessEvent, AccessEvent.id == m.access_event_id,
     )
-    summaries = (
-        select(func.jsonb_agg(func.jsonb_build_object(
-            "id", cast(journals.c.id, String),
-            "state", func.lower(cast(journals.c.state, String)),
-            "reconciliation_required", journals.c.reconciliation_required,
-            "gate_command_required", journals.c.gate_command_required,
-            "presence_committed", journals.c.presence_committed,
-            "failure_detail", None,
-            "updated_at", journals.c.updated_at,
-        )))
-        .select_from(journals)
-        .scalar_subquery()
-    )
+    if detail:
+        return query.options(selectinload(m.gate_commands))
+    return query.options(defer(m.intent_payload), defer(m.decision_payload),
+                         defer(m.state_history), defer(m.admission_evidence))
+
+
+def _event_queries() -> tuple[Select[Any], Select[Any]]:
+    """Build the two immutable SQL projections once. Each read supplies its own filters and session."""
+    m = MovementSagaRecord
+    pair = (select(m.id, m.decision, m.direction, m.state, m.admission_status, m.admission_evidence,
+                   m.reconciliation_required, m.gate_command_required, m.presence_committed, m.updated_at)
+            .where(m.access_event_id == AccessEvent.id).order_by(m.id).limit(2)
+            .correlate(AccessEvent).subquery())
+    first = select(pair, func.count().over().label("links")).limit(1).lateral()
+    journal = aliased(m, first)
+    alerts = (select(
+        func.count().label("anomaly_count"),
+        func.count().filter(Anomaly.resolved_at.is_(None)).label("open_anomaly_count"),
+    ).where(Anomaly.event_id == AccessEvent.id).correlate(AccessEvent).lateral())
     raw = AccessEvent.raw_payload
-    return select(
+    query = select(
         AccessEvent.id,
         AccessEvent.resource_revision,
         AccessEvent.registration_number,
@@ -96,16 +136,30 @@ def public_event_query() -> Select[Any]:
         AccessEvent.snapshot_height,
         AccessEvent.snapshot_captured_at,
         AccessEvent.snapshot_camera,
-        select(func.count()).select_from(Anomaly)
-        .where(Anomaly.event_id == AccessEvent.id).correlate(AccessEvent)
-        .scalar_subquery().label("anomaly_count"),
+        alerts.c.anomaly_count, alerts.c.open_anomaly_count,
+        visit_outcome(journal, first.c.links > 1).label("outcome"),
+        first.c.links, journal.id.label("journal_id"), journal.state.label("journal_state"),
+        journal.gate_command_required, journal.presence_committed, journal.reconciliation_required,
+        journal.updated_at.label("journal_updated_at"),
         _text_json(raw["visitor_pass"]["id"]).label("visitor_pass_id"),
         _text_json(raw["visitor_pass"]["visitor_name"]).label("visitor_name"),
         _text_json(raw["visitor_pass"]["mode"]).label("visitor_pass_mode"),
         _text_json(raw["external_admission"]["mode"]).label("external_admission_mode"),
         _text_json(raw["external_admission"]["source"]).label("external_admission_source"),
-        summaries.label("movement_summaries"),
+    ).select_from(AccessEvent).outerjoin(first, true()).join(alerts, true())
+    return query, query.add_columns(
+        journal.admission_status, journal.admission_evidence["gate_command_id"].astext.label("gate_command_id"),
     )
+
+
+EVENT_SUMMARY, EVENT_DETAIL = _event_queries()
+
+
+def public_event_page(ids: Select[tuple[uuid.UUID]], limit: int) -> Select[Any]:
+    """Page the IDs before looking up movement and alert evidence, including for broad searches."""
+    order = (AccessEvent.occurred_at.desc(), AccessEvent.id.desc())
+    page = ids.order_by(*order).limit(limit).subquery()
+    return EVENT_SUMMARY.join(page, page.c.id == AccessEvent.id).order_by(*order)
 
 
 def _enum_text(value: object) -> str:
@@ -124,13 +178,19 @@ def _optional_text(value: object) -> str | None:
     return value.strip() or None if isinstance(value, str) else None
 
 
-def public_event_payload(row: Mapping[str, Any]) -> PublicAccessEvent:
-    summaries = row["movement_summaries"] or []
+def public_event_payload(row: Mapping[str, Any], *, admin: bool) -> PublicAccessEvent:
     movement = None
-    if len(summaries) == 1:
-        movement = dict(summaries[0])
-        movement["updated_at"] = _time_text(movement["updated_at"])
-    elif len(summaries) > 1:
+    if admin and row["links"] == 1:
+        movement = {
+            "id": str(row["journal_id"]),
+            "state": _enum_text(row["journal_state"]),
+            "reconciliation_required": row["reconciliation_required"],
+            "gate_command_required": row["gate_command_required"],
+            "presence_committed": row["presence_committed"],
+            "failure_detail": None,
+            "updated_at": _time_text(row["journal_updated_at"]),
+        }
+    elif admin and row["links"]:
         movement = {
             "id": None,
             "state": "held",
@@ -151,7 +211,9 @@ def public_event_payload(row: Mapping[str, Any]) -> PublicAccessEvent:
         "source": row["source"],
         "occurred_at": _time_text(row["occurred_at"]),
         "timing_classification": _enum_text(row["timing_classification"]),
+        "outcome": VisitOutcome(row["outcome"]),
         "anomaly_count": row["anomaly_count"],
+        "open_anomaly_count": row["open_anomaly_count"],
         "visitor_pass_id": _optional_text(row["visitor_pass_id"]),
         "visitor_name": _optional_text(row["visitor_name"]),
         "visitor_pass_mode": _optional_text(row["visitor_pass_mode"]),

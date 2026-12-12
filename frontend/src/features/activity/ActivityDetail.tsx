@@ -2,8 +2,10 @@ import { AlertCircle, Camera, Check, Clock3, ExternalLink, Info, RefreshCw, Shie
 import React from "react";
 import { createPortal } from "react-dom";
 import { activityApi, type Movement, type Visit } from "../../api/activity";
+import { notificationRunReceiptUrl } from "../../api/workflows";
+import { outcomes } from "./outcome";
 import { isAbortError } from "../../api/client";
-import { isRecord, movementSagaDisplay, titleCase } from "../../lib/format";
+import { isRecord, titleCase } from "../../lib/format";
 import { useCoordinatedRead } from "../../lib/useCoordinatedRead";
 import { ErrorState, LoadingState } from "../../ui/primitives";
 import { useModalFocus } from "../../ui/useModalFocus";
@@ -51,15 +53,27 @@ export function ActivityDetail({ id, kind, admin, open, close, onFlag }: Props) 
     }
   }, [id, kind]);
   const refresh = useCoordinatedRead(read, ({ type, payload }) => {
-    if (!type.startsWith("access_event.") && type !== "movement_saga.reconciliation_requested") return false;
+    // Family messages deliberately omit identifiers. An empty update still invalidates this read.
+    if (type === "audit.log.created") {
+      const { action } = isRecord(payload.log) ? payload.log : payload;
+      return typeof action === "string" && (action.startsWith("access_device.command.") ||
+        action.startsWith("resident.missed_exit.") ||
+        (admin && action.startsWith("notification.")));
+    }
+    if (type.startsWith("movement_saga.")) {
+      const linked = kind === "movement" ? id : visit?.movement_saga?.id;
+      return !linked || !isRecord(payload.movement_saga) || !payload.movement_saga.id || payload.movement_saga.id === linked;
+    }
+    if (type !== "alerts.updated" && !type.startsWith("access_event.") && !type.startsWith("garage_door.open_")
+      && !(admin && ["notification.sent", "notification.failed", "notification.skipped"].includes(type))) return false;
+    const target = payload.access_event_id ?? payload.event_id ?? (type.startsWith("access_event.") ? payload.id : null);
     const eventId = kind === "event" ? id : movement?.access_event_id;
-    return Boolean(eventId && (payload.id === eventId || payload.access_event_id === eventId))
-      || (isRecord(payload.movement_saga) && payload.movement_saga.id === id);
+    return !target || !eventId || target === eventId || target === visit?.activity.related_event_id;
   }, true, 20);
   const retry = () => void refresh().catch(() => undefined);
   const item = visit || movement;
   const story = visit?.activity;
-  const title = story?.title || (movement && movementSagaDisplay(movement)?.label) || "Activity details";
+  const title = story?.title || (movement && outcomes[movement.outcome]?.label) || "Activity details";
 
   return createPortal(<div className="modal-backdrop activity-backdrop" onClick={(e) => { if (e.target === e.currentTarget) close(); }}>
     <aside className="activity-panel" role="dialog" aria-modal="true" ref={panel} aria-labelledby="visit-title">
@@ -122,13 +136,14 @@ function Evidence({ visit, movement, open, afterFlag }: {
       const receipt = record.kind === "gate" || record.kind === "garage" || record.kind === "target";
       const href = receipt
         ? `/settings/command-history?kind=${record.kind === "gate" ? "gate" : "cover"}&command=${encodeURIComponent(record.id)}`
+        : record.kind === "notification" ? notificationRunReceiptUrl(record.id)
         : record.kind === "audit" ? `/logs?episode=audit:${encodeURIComponent(record.id)}` : undefined;
       return <section className="activity-record" key={record.id}>
         <strong>{record.label}</strong><span>{record.value}</span>
         <code>{record.id}</code>
         {record.kind === "movement" && movement?.id !== record.id &&
           <button type="button" className="secondary-button" onClick={() => open("movement", record.id)}>Review movement</button>}
-        {href && <a href={href} target="_blank" rel="noreferrer">{receipt ? "Open receipt" : "Open audit record"} <ExternalLink size={13} /></a>}
+        {href && <a href={href} target="_blank" rel="noreferrer">{record.kind === "audit" ? "Open audit record" : "Open receipt"} <ExternalLink size={13} /></a>}
         {record.kind === "recovery" && <RecoveryEvidence selectedId={record.id} />}
       </section>;
     })}

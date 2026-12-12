@@ -52,6 +52,17 @@ def evidence_identity():
     }
 
 
+def plan_nodes(value):
+    if isinstance(value, dict):
+        if "Node Type" in value:
+            yield value
+        for child in value.values():
+            yield from plan_nodes(child)
+    elif isinstance(value, list):
+        for child in value:
+            yield from plan_nodes(child)
+
+
 def write_evidence(path, measurements):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)

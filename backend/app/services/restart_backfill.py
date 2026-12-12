@@ -11,7 +11,6 @@ from typing import Any
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import defer, selectinload
 
 from app.core.config import settings
 from app.core.logging import get_logger
@@ -19,7 +18,6 @@ from app.core.task_lifecycle import drain_owned
 from app.db.session import AsyncSessionLocal
 from app.models import (
     AccessEvent,
-    Anomaly,
     GateStateObservation,
     Person,
     Presence,
@@ -29,8 +27,6 @@ from app.models import (
 from app.models.enums import (
     AccessDecision,
     AccessDirection,
-    AnomalySeverity,
-    AnomalyType,
     TimingClassification,
 )
 from app.modules.gate.base import GateState
@@ -41,13 +37,15 @@ from app.modules.unifi_protect.client import (
     protect_connection_key,
 )
 from app.services import ha_presence_reservations
+from app.services.access.authorization import observation_schedule, recognition_vehicle
+from app.services.access.decision import access_is_allowed, identity_is_active, plan_access
 from app.services.access.historical import (
     HistoricalSessionInput,
     persist_historical_event_in_session,
 )
 from app.services.access.plate_matching import normalized_vehicle_plate
 from app.services.access.publication import reserve_initial_publication_in_session
-from app.services.attention import PLATE_DENIED
+from app.services.attention import observation_alerts
 from app.services.ha_presence_contracts import HaCoordinationBusy
 from app.services.historical_candidates import (
     HISTORICAL_MEDIA_SECONDS,
@@ -72,8 +70,7 @@ from app.services.historical_discovery import (
 from app.services.movement.admission import AdmissionResult
 from app.services.movement.sessions import payload_values
 from app.services.movement_fsm import MovementDirectionFSM, MovementIntent
-from app.services.movement_ledger import movement_saga_summary
-from app.services.schedules import ScheduleEvaluation, evaluate_vehicle_schedule
+from app.services.schedules import schedule_evaluation_payload
 from app.services.settings import get_runtime_config
 from app.services.snapshots import (
     SNAPSHOT_HEIGHT,
@@ -546,29 +543,16 @@ class MissedAccessEventBackfillService:
             visitor_pass_mode: str | None = None
             if not vehicle:
                 visitor_pass, visitor_pass_mode = await self._match_visitor_pass(session, candidate)
-            identity_active = bool(vehicle and (not person or person.is_active))
-            schedule_evaluation = (
-                await evaluate_vehicle_schedule(
-                    session,
-                    vehicle,
-                    candidate.captured_at,
-                    timezone_name=config.site_timezone,
-                    default_policy=config.schedule_default_policy,
-                )
-                if vehicle and identity_active
-                else None
+            identity_active = identity_is_active(vehicle_known=vehicle is not None,
+                owner_known=person is not None, owner_active=bool(person and person.is_active))
+            schedule_evaluation = await observation_schedule(
+                session, vehicle if identity_active else None, visitor_pass, visitor_pass_mode, candidate.captured_at, config,
             )
-            if visitor_pass:
-                schedule_evaluation = ScheduleEvaluation(
-                    allowed=True,
-                    source=f"visitor_pass_{visitor_pass_mode or 'match'}",
-                    reason=f"Visitor pass matched for {visitor_pass.visitor_name}.",
-                )
-            allowed = bool(
-                (schedule_evaluation and schedule_evaluation.allowed and identity_active)
-                or visitor_pass
+            allowed = access_is_allowed(
+                schedule_allowed=bool(schedule_evaluation and schedule_evaluation.allowed),
+                identity_active=identity_active, visitor_pass_matched=visitor_pass is not None,
+                external_admission_matched=False,
             )
-            decision = AccessDecision.GRANTED if allowed else AccessDecision.DENIED
             direction, direction_resolution = await self._direction_for_backfill(
                 session,
                 person,
@@ -576,6 +560,7 @@ class MissedAccessEventBackfillService:
                 allowed=allowed,
                 visitor_pass_mode=visitor_pass_mode,
             )
+            decision = plan_access(allowed=allowed, direction=direction).decision
             trace = telemetry.start_trace(
                 "Missed Access Event Backfill",
                 category=TELEMETRY_CATEGORY_ACCESS,
@@ -632,7 +617,9 @@ class MissedAccessEventBackfillService:
                         "event": candidate.protect_event,
                         "track_candidate": candidate.track_candidate,
                     },
-                    "schedule": _schedule_evaluation_payload(schedule_evaluation),
+                    "schedule": schedule_evaluation_payload(
+                        schedule_evaluation, missing_reason="No active vehicle identity matched."
+                    ),
                     "direction_resolution": direction_resolution,
                     "visitor_pass": _visitor_pass_payload(visitor_pass, visitor_pass_mode),
                     "telemetry": {"trace_id": trace.trace_id},
@@ -642,19 +629,16 @@ class MissedAccessEventBackfillService:
             await session.flush()
 
             self._apply_prepared_thumbnail(event, candidate, media)
-            anomalies = _build_backfill_anomalies(
-                event, person, vehicle, allowed, visitor_pass=visitor_pass
+            anomalies = observation_alerts(
+                event, person, vehicle, visitor_pass=visitor_pass, backfilled=True,
+                snapshot=alert_snapshot_metadata_from_event(event) if not vehicle and not visitor_pass else None,
             )
             session.add_all(anomalies)
 
             finalized = await self._persist_backfill_movement(
                 session, event, candidate, direction_resolution=direction_resolution
             )
-            movement_saga, presence_updated = finalized.saga, finalized.presence_changed
-            event.raw_payload = {
-                **(event.raw_payload or {}),
-                "movement_saga": movement_saga_summary(movement_saga),
-            }
+            presence_updated = finalized.presence_changed
 
             await write_audit_log(
                 session,
@@ -787,14 +771,7 @@ class MissedAccessEventBackfillService:
         self, session: AsyncSession, registration_number: str
     ) -> Vehicle | None:
         rows = (await session.scalars(
-            select(Vehicle)
-            .options(
-                defer(Vehicle.vehicle_photo_data_url, raiseload=True),
-                selectinload(Vehicle.schedule),
-                selectinload(Vehicle.owner).defer(Person.profile_photo_data_url, raiseload=True),
-                selectinload(Vehicle.owner).selectinload(Person.group),
-                selectinload(Vehicle.owner).selectinload(Person.schedule),
-            )
+            recognition_vehicle()
             .where(normalized_vehicle_plate() == normalize_registration_number(registration_number))
             .limit(2)
         )).all()
@@ -1019,52 +996,6 @@ def _best_track_candidate(observations: list[dict[str, Any]]) -> dict[str, Any] 
     return best[2] if best else None
 
 
-def _build_backfill_anomalies(
-    event: AccessEvent,
-    person: Person | None,
-    vehicle: Vehicle | None,
-    allowed: bool,
-    *,
-    visitor_pass: VisitorPass | None = None,
-) -> list[Anomaly]:
-    if not vehicle:
-        if visitor_pass:
-            return []
-        return [
-            Anomaly(
-                event=event,
-                anomaly_type=AnomalyType.UNAUTHORIZED_PLATE,
-                severity=AnomalySeverity.WARNING,
-                message=PLATE_DENIED,
-                context={
-                    key: value
-                    for key, value in {
-                        "registration_number": event.registration_number,
-                        "snapshot": alert_snapshot_metadata_from_event(event),
-                        "backfilled": True,
-                    }.items()
-                    if value is not None
-                },
-            )
-        ]
-    if not allowed:
-        subject = person.display_name if person else event.registration_number
-        return [
-            Anomaly(
-                event=event,
-                anomaly_type=AnomalyType.OUTSIDE_SCHEDULE,
-                severity=AnomalySeverity.WARNING,
-                message=f"{subject} was denied by schedule or access policy.",
-                context={
-                    "person_id": str(person.id) if person else None,
-                    "vehicle_id": str(vehicle.id),
-                    "backfilled": True,
-                },
-            )
-        ]
-    return []
-
-
 async def _gate_observation_for_backfill(
     session: AsyncSession,
     captured_at: datetime,
@@ -1156,26 +1087,6 @@ def _visitor_pass_payload(
         "visitor_name": visitor_pass.visitor_name,
         "pass_type": visitor_pass.pass_type.value,
         "status": visitor_pass.status.value,
-    }
-
-
-def _schedule_evaluation_payload(schedule_evaluation: ScheduleEvaluation | None) -> dict[str, Any]:
-    return {
-        "allowed": schedule_evaluation.allowed if schedule_evaluation else False,
-        "source": schedule_evaluation.source if schedule_evaluation else "none",
-        "schedule_id": str(schedule_evaluation.schedule_id)
-        if schedule_evaluation and schedule_evaluation.schedule_id
-        else None,
-        "schedule_name": schedule_evaluation.schedule_name if schedule_evaluation else None,
-        "override_id": str(schedule_evaluation.override_id)
-        if schedule_evaluation and schedule_evaluation.override_id
-        else None,
-        "override_ends_at": schedule_evaluation.override_ends_at.isoformat()
-        if schedule_evaluation and schedule_evaluation.override_ends_at
-        else None,
-        "reason": schedule_evaluation.reason
-        if schedule_evaluation
-        else "No active vehicle identity matched.",
     }
 
 

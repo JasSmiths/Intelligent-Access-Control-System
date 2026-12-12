@@ -735,3 +735,18 @@ def test_visit_link_comes_from_the_recorded_event_only() -> None:
         access_event=event, movement_saga=None, gate_commands=[], current_schedule=None,
         site_timezone="Europe/London")
     assert [item["event_id"] for item in detail["timeline"] if item.get("event_id")] == [str(event.id)]
+
+def test_garage_schedule_never_overrides_a_verified_gate_or_a_genuine_failure() -> None:
+    skip = {"action": "garage_door.open.automatic", "outcome": "not_sent",
+            "metadata": {"reason_code": "outside_schedule", "delivery": "not_sent", "accepted": False}}
+    blocked = assess_episode(audits=[skip])
+    assert (blocked.dispatch_state, blocked.reason_code) == ("withheld", "schedule_not_allowed")
+    verified = {"mechanically_confirmed": True, "delivery": "accepted"}
+    passed = assess_episode(gate_commands=[verified], audits=[skip])
+    assert (passed.dispatch_state, passed.outcome) == ("verified", "succeeded")
+    failed = assess_episode(audits=[skip], gate_commands=[verified, {"delivery": "rejected"}])
+    assert (failed.dispatch_state, failed.outcome) == ("attempted_rejected", "failed")
+    unconfirmed = assess_episode(audits=[skip], gate_commands=[{"delivery": "unknown"}])
+    assert unconfirmed.reason_code == "delivery_unknown"
+    legacy = assess_episode(audits=[{**skip, "metadata": {"delivery": "not_sent", "detail": "outside_schedule"}}])
+    assert legacy.reason == "No command was sent. The reason wasn’t recorded."

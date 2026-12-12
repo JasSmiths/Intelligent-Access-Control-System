@@ -17,7 +17,7 @@ it.each([true, false])("links grouped=%s alerts to a durable record UUID", (grou
   const memberId = "d882ffcb-4a35-4c77-bda5-fb8c1b0bab31";
   render(<Dashboard {...props} anomalies={[{
     id: grouped ? "group:unauthorized_plate:2026-10-05:TEST123" : memberId,
-    alert_ids: [memberId], grouped, type: "unauthorized_plate", severity: "warning",
+    representative_id: grouped ? memberId : undefined, grouped, type: "unauthorized_plate", severity: "warning",
     status: "open", message: "Unauthorised Plate, Access Denied",
     created_at: "2026-10-05T12:00:00Z", count: 1, registration_number: "TEST123"
   } as Anomaly]} />);

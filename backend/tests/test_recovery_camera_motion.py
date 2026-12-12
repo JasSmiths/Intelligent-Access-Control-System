@@ -12,7 +12,7 @@ from app.services.access import recovery_camera as camera
 
 @pytest.fixture(autouse=True)
 def enabled(monkeypatch):
-    config = SimpleNamespace(llm_provider="openai", automatic_openai_analysis_enabled=True, openai_api_key="synthetic")
+    config = SimpleNamespace(automatic_openai_analysis_enabled=True, openai_api_key="synthetic")
     monkeypatch.setattr(camera, "get_fresh_runtime_config", AsyncMock(return_value=config))
 
 
@@ -68,3 +68,17 @@ async def test_failed_recording_identifies_frame_and_retries_only_empty(monkeypa
     result = await camera.recovery_camera(SimpleNamespace(captured_at=datetime.now(UTC)), None)
     assert (result["reason"], result["frame"], result["retried"]) == (reason, 2, calls == 2)
     assert frames.await_count == calls
+
+@pytest.mark.asyncio
+async def test_changing_to_local_during_recording_delay_prevents_second_read(monkeypatch):
+    active = SimpleNamespace(automatic_openai_analysis_enabled=True, openai_api_key="synthetic")
+    local = SimpleNamespace(automatic_openai_analysis_enabled=False, openai_api_key="synthetic")
+    frames = AsyncMock(side_effect=client.DirectionFrameError("recording_frame_empty", 2))
+    model = AsyncMock()
+    monkeypatch.setattr(camera, "get_fresh_runtime_config", AsyncMock(side_effect=[active, local]))
+    monkeypatch.setattr(camera, "get_unifi_protect_service", lambda: SimpleNamespace(direction_frames=frames))
+    monkeypatch.setattr(camera, "analyze_automatic_frames", model)
+    result = await camera.recovery_camera(SimpleNamespace(captured_at=datetime.now(UTC)), None)
+    assert result["reason"] == "automatic_analysis_disabled"
+    frames.assert_awaited_once()
+    model.assert_not_awaited()

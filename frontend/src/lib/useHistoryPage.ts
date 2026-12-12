@@ -16,22 +16,22 @@ function historyEventMatches(path: string, event: RealtimeMessage) {
 export function useHistoryPage<T>(path: string, filters: URLSearchParams) {
   const filterKey = filters.toString();
   const signals = React.useContext(ReadSignalsContext);
-  const [pages, setPages] = React.useState<Array<HistoryPage<T>>>([]);
+  const [page, setPage] = React.useState<HistoryPage<T> | null>(null);
   const [index, setIndex] = React.useState(0);
   const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState("");
   const [newActivity, setNewActivity] = React.useState(false);
-  const state = React.useRef({ pages, index }); state.current = { pages, index };
   const owner = React.useMemo(() => {
     const noRead = Promise.resolve();
     let active: AbortController | null = null;
     let generation = 0;
+    const cursors: string[] = [];
     let navigationPending = false;
     let destination = { cursor: null as string | null, index: 0 };
     let queue: ReturnType<typeof createRefreshCoordinator<"read">> | null = null;
     return {
       activate() {
-        setPages([]); setIndex(0); setNewActivity(false);
+        cursors.length = 0; setPage(null); setIndex(0); setNewActivity(false);
         queue = createRefreshCoordinator<"read">(async () => {
           const controller = new AbortController(); active = controller;
           const request = destination; const currentGeneration = generation;
@@ -39,7 +39,11 @@ export function useHistoryPage<T>(path: string, filters: URLSearchParams) {
           try {
             const result = await getHistory<T>(path, new URLSearchParams(filterKey), request.cursor, controller.signal);
             if (controller.signal.aborted || currentGeneration !== generation) return;
-            setPages((current) => request.index === 0 ? [result] : [...current.slice(0, request.index), result]);
+            // The first cursor pins the original cutoff, even when returning from the last page.
+            cursors.length = request.index;
+            cursors.push(result.cursor);
+            setPage(result);
+            if (!request.cursor) setNewActivity(false);
             setIndex(request.index);
           } catch (failure) {
             if (controller.signal.aborted || currentGeneration !== generation || isAbortError(failure)) return;
@@ -48,12 +52,12 @@ export function useHistoryPage<T>(path: string, filters: URLSearchParams) {
         });
       },
       latest(reset: boolean, realtime = false) {
-        if (!reset && (state.current.index > 0 || navigationPending && destination.index > 0)) { setNewActivity(true); return noRead; }
-        if (reset) { navigationPending = false; active?.abort(); generation += 1; setPages([]); setIndex(0); setNewActivity(false); }
+        if (!reset && (cursors.length > 1 || navigationPending)) { setNewActivity(true); return noRead; }
+        if (reset) { navigationPending = false; active?.abort(); generation += 1; cursors.length = 0; setPage(null); setIndex(0); setNewActivity(false); }
         destination = { cursor: null, index: 0 };
         return queue?.request(new Set(["read"]), realtime ? REALTIME_REFRESH_MIN_INTERVAL_MS : 0) ?? Promise.resolve();
       },
-      next(cursor: string, target: number) {
+      move(target: number, cursor = cursors[target]) {
         active?.abort(); generation += 1; navigationPending = true; destination = { cursor, index: target };
         return queue?.request(new Set(["read"])) ?? Promise.resolve();
       },
@@ -66,15 +70,10 @@ export function useHistoryPage<T>(path: string, filters: URLSearchParams) {
     if (signal.type === "realtime") return historyEventMatches(path, signal.message) ? owner.latest(false, true) : undefined;
     return owner.latest(signal.resetHistory, signal.reason === "connection");
   }), [owner, signals, path]);
-  const page = pages[index] ?? null;
   return { items: page?.items ?? EMPTY_ITEMS, asOf: page?.as_of ?? null, nextCursor: page?.next_cursor ?? null,
     index, loading, error, newActivity,
-    next: () => {
-      if (!page?.next_cursor || loading) return;
-      if (pages[index + 1]) setIndex(index + 1);
-      else void owner.next(page.next_cursor, index + 1).catch(() => undefined);
-    },
-    previous: () => { if (index > 0 && !loading) setIndex(index - 1); },
+    next: () => { if (page?.next_cursor && !loading) void owner.move(index + 1, page.next_cursor).catch(() => undefined); },
+    previous: () => { if (index > 0 && !loading) void owner.move(index - 1).catch(() => undefined); },
     reload: () => owner.latest(true),
     refresh: () => { void owner.latest(true).catch(() => undefined); }
   };

@@ -1,10 +1,11 @@
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
+import { integrationsApi } from "../../api/integrations";
 import type { UnifiProtectStatus } from "../../api/integrations";
 import type { UnifiProtectCamera } from "../../api/types";
 import { UnifiProtectCameraSection, UnifiProtectExposesPanel } from "./unifiProtect";
 
-afterEach(cleanup);
+afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
 const status: UnifiProtectStatus = {
   configured: true, connected: true, realtime_connected: true, realtime_error: null,
@@ -39,4 +40,17 @@ it("distinguishes unavailable camera state from a clear or disabled device", () 
   }
   fireEvent.click(screen.getByRole("button", { name: /Channels/ }));
   expect(screen.getByRole("row", { name: /Gate · High .*RTSP unknown/ })).toBeInTheDocument();
+});
+
+it("retains snapshots and recent event errors without offering manual analysis", async () => {
+  vi.spyOn(integrationsApi, "getProtectEvents").mockRejectedValueOnce(new Error("Event list unavailable")).mockResolvedValueOnce([]);
+  render(<UnifiProtectCameraSection status={status} cameras={[camera]} error="" loading={false}
+    loaded onLoad={async () => {}} onRefresh={async () => {}} refreshToken={0} />);
+  expect(screen.queryByRole("button", { name: /analy[sz]e/i })).not.toBeInTheDocument();
+  expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Recent Events" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("Event list unavailable");
+  fireEvent.click(screen.getByRole("button", { name: "Recent Events" }));
+  await screen.findByRole("button", { name: "Recent Events" });
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 });

@@ -20,7 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db.session import AsyncSessionLocal
 from app.models import AccessCompletionWork, AccessEvent, VisitorPass
 from app.services.access.completion_database import access_session
-from app.services.access.event_reads import public_event_payload, public_event_query
+from app.services.access.event_reads import EVENT_SUMMARY, public_event_payload
 from app.services.access.pipeline_contracts import PipelineLeaseLost
 from app.services.access.pipeline_store import database_now
 from app.services.durable_readiness import readiness
@@ -193,7 +193,7 @@ async def _visitor_transition(
 async def _current_projection(session: AsyncSession, event_id: uuid.UUID) -> dict[str, Any]:
     raw = AccessEvent.raw_payload
     movement, gate = raw["movement_saga"], raw["movement_saga"]["gate"]
-    query = public_event_query().add_columns(
+    query = EVENT_SUMMARY.add_columns(
         AccessEvent.person_id,
         AccessEvent.vehicle_id,
         or_(
@@ -216,7 +216,7 @@ async def _current_projection(session: AsyncSession, event_id: uuid.UUID) -> dic
     result = (await session.execute(query)).mappings().one_or_none()
     if result is None:
         raise PipelineLeaseLost("publication_event_unavailable")
-    payload: dict[str, Any] = dict(public_event_payload(result))
+    payload: dict[str, Any] = dict(public_event_payload(result, admin=True))
     payload.update(
         event_id=payload.pop("id"),
         access_event_id=str(event_id),

@@ -1,8 +1,9 @@
-import { AlertTriangle, Car, Lock, LogOut } from "lucide-react";
+import { AlertTriangle, Car, LogOut } from "lucide-react";
 import type React from "react";
 import type { AccessEvent, AlertSeverity, Anomaly, ExpectedPresencePerson, HomeAssistantManagedCover, Person, Presence, Vehicle } from "../../api/types";
 import type { BadgeTone } from "../../ui/primitives";
 import { alertTypeLabel, visitorEventDisplayName } from "../../lib/format";
+import { outcomes } from "../activity/outcome";
 import { mediaSource } from "../../lib/media";
 import type { DashboardCommand, DoorCommandAction } from "./types";
 
@@ -120,11 +121,8 @@ export type DashboardEvent = {
   subtitle: string;
   snapshot_url: string | null;
   snapshotLabel: string;
-  status: "IN" | "OUT";
-  statusTone: BadgeTone;
-  statusIcon?: React.ElementType;
-  statusLabel: string;
-  tone: "green" | "blue" | "gray" | "amber";
+  status: string;
+  tone: BadgeTone;
   icon: React.ElementType;
 };
 
@@ -137,7 +135,7 @@ export function getDashboardEvents(events: AccessEvent[], vehicles: Vehicle[], p
     const owner = vehicle?.person_id ? peopleById.get(vehicle.person_id) : undefined;
     const ownerFirstName = owner?.first_name || vehicle?.owner?.split(" ")[0] || "";
     const visitorName = visitorEventDisplayName(event);
-    const isDenied = event.decision === "denied" || event.direction === "denied";
+    const status = outcomes[event.outcome] ?? outcomes.unknown;
 
     return {
       id: event.id,
@@ -146,12 +144,9 @@ export function getDashboardEvents(events: AccessEvent[], vehicles: Vehicle[], p
       subtitle: `${event.registration_number}  •  ${event.visitor_pass_id ? "Visitor Pass" : "LPR"}`,
       snapshot_url: event.snapshot_url,
       snapshotLabel: `Snapshot for ${visitorName || ownerFirstName || event.registration_number}`,
-      status: event.direction === "exit" ? "OUT" : "IN",
-      statusTone: isDenied ? "amber" : event.direction === "entry" ? "green" : "gray",
-      statusIcon: isDenied ? Lock : undefined,
-      statusLabel: isDenied ? "Denied" : event.direction === "exit" ? "Out" : "In",
-      tone: isDenied ? "amber" : event.direction === "entry" ? "green" : "blue",
-      icon: event.direction === "exit" ? LogOut : isDenied ? AlertTriangle : Car
+      status: status.compact,
+      tone: status.tone,
+      icon: status.tone === "red" ? AlertTriangle : event.direction === "exit" ? LogOut : Car
     };
   });
 }
@@ -168,7 +163,7 @@ export type DashboardAnomaly = {
 export function getDashboardAnomalies(anomalies: Anomaly[]): DashboardAnomaly[] {
   return anomalies.slice(0, 4).map((item) => ({
     id: item.id,
-    alertId: item.grouped ? item.alert_ids[0] : item.id,
+    alertId: item.representative_id ?? item.id,
     title: alertTypeLabel(item.type),
     detail: item.message,
     time: formatTime(item.last_seen_at || item.created_at),

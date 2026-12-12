@@ -4,7 +4,6 @@ from app.api.v1 import (
     access,
     access_devices,
     action_confirmations,
-    ai,
     auth,
     automations,
     diagnostics,
@@ -37,7 +36,6 @@ api_router.include_router(auth.router, prefix="/auth", tags=["Authentication"])
 api_router.include_router(
     action_confirmations.router, prefix="/action-confirmations", tags=["Integrations"]
 )
-api_router.include_router(ai.router, prefix="/ai", tags=["AI Providers"])
 api_router.include_router(automations.router, prefix="/automations", tags=["Automations"])
 api_router.include_router(diagnostics.router, prefix="/diagnostics", tags=["Diagnostics"])
 api_router.include_router(directory.router, tags=["Directory"])

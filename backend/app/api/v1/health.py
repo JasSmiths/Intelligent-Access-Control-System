@@ -6,8 +6,8 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
 from app.api.dependencies import admin_user
+from app.composition import get_access_event_service
 from app.db.session import AsyncSessionLocal
-from app.services.access_events import get_access_event_service
 from app.services.durable_work import durable_work_listener
 from app.services.event_bus import event_bus
 from app.services.home_assistant import get_home_assistant_service

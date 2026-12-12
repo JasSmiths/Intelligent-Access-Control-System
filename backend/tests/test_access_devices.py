@@ -17,7 +17,7 @@ from app.modules.access_devices import esphome as esphome_module
 from app.modules.access_devices.esphome import ESPHomeAccessDeviceProvider
 from app.modules.access_devices.home_assistant import HomeAssistantAccessDeviceProvider
 from app.modules.access_devices.registry import get_access_device_provider
-from app.modules.gate.base import GateState
+from app.modules.gate.base import CommandDelivery, GateState
 from app.services import access_devices as access_devices_module
 from app.services.access_device_outcomes import (
     AccessDeviceOperationResult,
@@ -107,13 +107,8 @@ def test_command_evidence_distinguishes_withheld_attempted_accepted_and_verified
         action="open",
         accepted=False,
         state=GateState.FAULT,
-        metadata={
-            "schedule_denied": True,
-            "schedule_evaluation": {
-                "allowed": False,
-                "reason_code": "schedule_outside_window",
-            },
-        },
+        delivery=CommandDelivery.NOT_SENT,
+        metadata={"reason_code": "outside_schedule"},
     )
     provider_rejected = AccessDeviceOperationResult(
         device=device,
@@ -145,7 +140,7 @@ def test_command_evidence_distinguishes_withheld_attempted_accepted_and_verified
 
     assert service._command_evidence_outcome(schedule_blocked) == (
         "withheld",
-        "schedule_outside_window",
+        "outside_schedule",
     )
     assert service._command_evidence_outcome(provider_rejected) == (
         "attempted",
@@ -172,13 +167,8 @@ def test_command_evidence_records_whether_a_command_was_sent(monkeypatch) -> Non
         action="open",
         accepted=False,
         state=GateState.FAULT,
-        metadata={
-            "schedule_denied": True,
-            "schedule_evaluation": {
-                "allowed": False,
-                "reason_code": "schedule_outside_window",
-            },
-        },
+        delivery=CommandDelivery.NOT_SENT,
+        metadata={"reason_code": "outside_schedule"},
     )
     spans = []
     monkeypatch.setattr(
@@ -193,6 +183,7 @@ def test_command_evidence_records_whether_a_command_was_sent(monkeypatch) -> Non
         trace_id="a" * 32,
     )
 
+    assert spans[0][1]["output_payload"]["reason_code"] == "outside_schedule"
     assert spans[0][1]["output_payload"]["command_sent"] is False
     assert spans[0][1]["output_payload"]["dispatch_state"] == "withheld"
 
@@ -1280,3 +1271,21 @@ async def test_stop_drains_poller_before_provider_close_despite_repeated_cancell
         await stopped
     assert observed == ['subscription.closed', 'poller.closed', 'provider.closed']
     assert service._subscription_tasks == {} and service._poll_task is None
+
+@pytest.mark.parametrize("delivery, verified, reason, overdue, classification, review", [
+    ("accepted", True, None, False, "verified", False),
+    ("not_sent", True, None, False, "already_satisfied", False),
+    ("not_sent", False, "outside_schedule", False, "scheduled_skip", False),
+    ("accepted", False, None, False, "accepted", False),
+    ("accepted", False, None, True, "unverified", True),
+    ("unknown", False, None, False, "uncertain", True),
+    ("partial", False, None, False, "uncertain", True),
+    ("rejected", True, "outside_schedule", False, "rejected", True),
+])
+def test_device_classification_separates_physical_evidence_and_problems(
+    delivery, verified, reason, overdue, classification, review,
+):
+    from app.services.access_device_outcomes import device_outcome
+
+    result = device_outcome(delivery, verified=verified, reason_code=reason, overdue=overdue)
+    assert result.value == classification and result.needs_attention is review

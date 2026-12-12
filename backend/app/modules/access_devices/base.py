@@ -163,6 +163,15 @@ class AccessDeviceProvider(Protocol):
     async def subscribe_state_changes(self) -> AsyncIterator[dict[str, Any]]: ...
 
 
+def admission_target(
+    targets: list[dict[str, Any]], device_id: str | None,
+) -> dict[str, Any] | None:
+    """Only the designated entry target can establish admission."""
+    if not device_id:
+        return None
+    return next((item for item in targets if item.get("target_device_id") == device_id), None)
+
+
 def gate_receipt_projection(
     receipts: list[dict[str, Any]],
     *,
@@ -171,9 +180,7 @@ def gate_receipt_projection(
 ) -> dict[str, Any]:
     """One public projection: transport acceptance, physical evidence and admission."""
     complete = bool(receipts) and len(receipts) == expected_target_count
-    admission = next(
-        (item for item in receipts if item["target_device_id"] == admission_target_device_id), None
-    )
+    admission = admission_target(receipts, admission_target_device_id)
     accepted = complete and all(item["accepted"] for item in receipts)
     any_accepted = any(item["accepted"] for item in receipts)
     any_not_accepted = any(item["delivery"] in {"not_sent", "rejected"} for item in receipts)

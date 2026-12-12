@@ -10,8 +10,8 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.logging import get_logger
-from app.models import Anomaly, NotificationRule
-from app.models.enums import AnomalySeverity, AnomalyType
+from app.models import AccessEvent, Anomaly, NotificationRule, Person, Vehicle, VisitorPass
+from app.models.enums import AccessDecision, AnomalySeverity, AnomalyType
 from app.modules.notifications.base import NotificationContext
 from app.services.event_bus import event_bus
 from app.services.workflows.catalog import ATTENTION_TRIGGER
@@ -31,6 +31,36 @@ def alert_message(row: Anomaly) -> str:
     if row.anomaly_type == AnomalyType.UNAUTHORIZED_PLATE:
         return PLATE_ADMITTED if row.message == PLATE_ADMITTED else PLATE_DENIED
     return row.message
+
+
+def observation_alerts(
+    event: AccessEvent, person: Person | None, vehicle: Vehicle | None, *,
+    visitor_pass: VisitorPass | None, snapshot: dict[str, Any] | None,
+    external_admission: dict[str, Any] | None = None, backfilled: bool = False,
+) -> list[Anomaly]:
+    """Shared plate and schedule evidence. Only the live owner checks current presence."""
+    context: dict[str, Any] = {"backfilled": True} if backfilled else {}
+    if vehicle is None:
+        mode = str((external_admission or {}).get("mode") or "").strip().lower()
+        if visitor_pass or mode == "departure":
+            return []
+        context["registration_number"] = event.registration_number
+        if snapshot:
+            context["snapshot"] = snapshot
+        if mode == "arrival":
+            context["external_admission"] = external_admission
+        return [Anomaly(event=event, anomaly_type=AnomalyType.UNAUTHORIZED_PLATE,
+                        severity=AnomalySeverity.WARNING, context=context,
+                        message=PLATE_ADMITTED if mode == "arrival" else PLATE_DENIED)]
+    # A failed return verification is not a failed schedule evaluation.
+    if event.decision != AccessDecision.DENIED or ((event.raw_payload or {}).get("schedule") or {}).get("allowed") is not False:
+        return []
+    subject = person.display_name if person else event.registration_number
+    context.update(person_id=str(person.id) if person else None, vehicle_id=str(vehicle.id))
+    reason = "schedule or access policy" if backfilled else "schedule"
+    return [Anomaly(event=event, anomaly_type=AnomalyType.OUTSIDE_SCHEDULE,
+                    severity=AnomalySeverity.WARNING, context=context,
+                    message=f"{subject} was denied by {reason}.")]
 
 
 class Problem(StrEnum):

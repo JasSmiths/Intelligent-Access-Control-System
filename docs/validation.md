@@ -115,6 +115,24 @@ extension evidence and final integrated E1 conformance remain separate gates.
 
 ## Retirement and remediation checks
 
+[Visit history](../scripts/validation/test_history_persistence.py) verifies
+outcomes, open counts, literal and formatted search, direct links, snapshot
+retention, group membership and audited review against isolated PostgreSQL.
+The busy-day cases retain SQL plans, query counts, response sizes and traced
+Python peaks for 16 and 2,000 observations. Compare the projected fields and
+group digest as well as cost. [Dashboard and visit measurements](../scripts/validation/test_access_efficiency.py)
+also exercise 10,000 incidents. Check both custom and generic plans for the
+initial candidate page and the selected records. Reading 100 individual alerts
+should look up just their 100 incidents and linked events in that fixture.
+Synthetic timings describe the fixture only.
+
+The [visit upgrade suite](../scripts/validation/test_activity_upgrade.py) starts
+at `20261212_0028`. It checks retained OpenAI consent, credential removal,
+preservation of the original notification records and review decisions, and
+exclusion of legacy and retired work. The [Activity browser scenarios](../frontend/e2e/gui-completion.spec.ts)
+and [realtime scenarios](../frontend/e2e/realtime-invalidation.spec.ts) exercise
+account permissions, late evidence and history navigation with fixture traffic.
+
 The [calendar retirement suite](../scripts/validation/test_calendar_retirement.py)
 proves fresh creation, populated upgrade, atomic blockers, mixed-plan holds,
 completed/uncertain receipt preservation, manual pass survival, open USED departure

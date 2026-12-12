@@ -15,6 +15,7 @@ from sqlalchemy import and_, or_
 
 class HistoryPage[T](BaseModel):
     items: list[T]
+    cursor: str
     next_cursor: str | None
     as_of: datetime
 
@@ -56,9 +57,13 @@ def read_cursor(
         if parsed["v"] != 1 or parsed["f"] != filter_digest(filters):
             raise ValueError("mismatch")
         cutoff = datetime.fromisoformat(parsed["a"])
+        if cutoff.tzinfo is None or len(raw) > 1024:
+            raise ValueError("invalid cutoff")
+        if parsed["t"] is None and parsed["i"] is None:
+            return cutoff.astimezone(UTC), None, None
         stamp = datetime.fromisoformat(parsed["t"])
         row_id = uuid.UUID(parsed["i"])
-        if cutoff.tzinfo is None or stamp.tzinfo is None or len(raw) > 1024:
+        if stamp.tzinfo is None:
             raise ValueError("invalid")
         return cutoff.astimezone(UTC), stamp.astimezone(UTC), row_id
     except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
@@ -66,14 +71,14 @@ def read_cursor(
 
 
 def write_cursor(
-    cutoff: datetime, stamp: datetime, row_id: uuid.UUID, filters: dict[str, Any]
+    cutoff: datetime, stamp: datetime | None, row_id: uuid.UUID | None, filters: dict[str, Any]
 ) -> str:
     body = {
         "v": 1,
         "f": filter_digest(filters),
         "a": cutoff.isoformat(),
-        "t": stamp.isoformat(),
-        "i": str(row_id),
+        "t": stamp.isoformat() if stamp else None,
+        "i": str(row_id) if row_id else None,
     }
     return (
         base64.urlsafe_b64encode(json.dumps(body, separators=(",", ":")).encode())

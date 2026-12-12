@@ -275,17 +275,3 @@ export function DashboardEventSnapshotPreview({ event, visible }: { event: Dashb
     </span>
   );
 }
-
-export function EventStatusBadge({ event }: { event: DashboardEvent }) {
-  if (event.statusIcon) {
-    const Icon = event.statusIcon;
-    return (
-      <Badge tone={event.statusTone}>
-        <span className="event-status-icon" aria-label={event.statusLabel} title={event.statusLabel}>
-          <Icon size={13} aria-hidden="true" />
-        </span>
-      </Badge>
-    );
-  }
-  return <Badge tone={event.statusTone}>{event.status}</Badge>;
-}

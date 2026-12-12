@@ -7,13 +7,14 @@ import re
 import uuid
 from dataclasses import dataclass
 from datetime import timedelta
-from typing import Any
+from typing import Any, Literal
 
 from sqlalchemy import and_, func, or_, select, text
 from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.session import AsyncSessionLocal
-from app.models import NotificationRun
+from app.models import Anomaly, NotificationRun
 from app.services.attention import Problem, commit_with_alerts, report_problem
 from app.services.durable_readiness import readiness
 from app.services.durable_work import WorkReadiness, WorkTopic, notify_work
@@ -595,7 +596,21 @@ def review_filter():
     )
 
 
-def run_summary(row: NotificationRun) -> dict[str, Any]:
+ReviewState = Literal["open", "reviewed"]
+
+
+async def notification_reviews(
+    session: AsyncSession, run_ids: set[uuid.UUID],
+) -> dict[uuid.UUID, ReviewState]:
+    """Join the bounded receipt set to its independent review records by exact identity."""
+    if not run_ids:
+        return {}
+    keys = {Problem.NOTIFICATION.identity(run_id): run_id for run_id in run_ids}
+    rows = await session.execute(select(Anomaly.id, Anomaly.resolved_at).where(Anomaly.id.in_(keys.keys())))
+    return {keys[identity]: "reviewed" if resolved else "open" for identity, resolved in rows}
+
+
+def run_summary(row: NotificationRun, review: ReviewState | None = None) -> dict[str, Any]:
     historical = row.recovery_version is None and row.status in ACTIVE_STATUSES
     return {
         "id": str(row.id),
@@ -605,6 +620,7 @@ def run_summary(row: NotificationRun) -> dict[str, Any]:
         "recovery_version": row.recovery_version,
         "lease_expires_at": row.lease_expires_at,
         "stored_status": row.status,
+        "review_state": review,
         "review_reason": "historical_unfinished" if historical else row.review_reason,
         "queued_at": row.queued_at,
         "started_at": row.started_at,

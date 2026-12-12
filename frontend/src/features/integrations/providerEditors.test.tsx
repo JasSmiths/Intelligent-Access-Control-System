@@ -6,12 +6,12 @@ import { createReadSignals, ReadSignalsContext } from "../../lib/readSignals";
 import { IntegrationModal, assertManagedEditorCoverage, managedEditorKeys } from "./IntegrationModal";
 import { integrationDefinitions } from "./catalog";
 import { IntegrationsView } from "../../views/IntegrationsView";
-import { CameraAiProviderSettings } from "./providers/CameraAiProviderSettings";
+import { CameraAnalysisSetting } from "./providers/CameraAnalysisSetting";
 import type { EditorCloseGuard } from "../../ui/EditorDialog";
 import { answerConfirm, expectNoConfirm } from "../../test/confirm";
 
 const admin = { id: "synthetic-admin", role: "admin" } as UserAccount;
-const values = { home_assistant_url: "http://inert.local", unifi_protect_host: "inert-protect", openai_api_key: true, llm_provider: "openai", ollama_base_url: "http://inert-model" };
+const values = { home_assistant_url: "http://inert.local", unifi_protect_host: "inert-protect", openai_api_key: true };
 const definition = (key: string) => integrationDefinitions(null, values, null).find((item) => item.key === key)!;
 function deferred<T>() { let resolve!: (value: T) => void; const promise = new Promise<T>((yes) => { resolve = yes; }); return { promise, resolve }; }
 const esphomeDevice = { id: "controller", name: "Inert controller", host: "inert.local", port: 6053, timeout_seconds: 30, enabled: true, encryption_key_configured: false };
@@ -135,11 +135,14 @@ it("fences the delayed ESPHome stream read result after account disposal, even w
 it("stops a camera AI preference before write when its account is replaced during confirmation", async () => {
   const { post, patch } = fixture(); const confirmation = deferred<{ confirmation_token: string }>(); post.mockReturnValueOnce(confirmation.promise);
   const changed = vi.fn().mockResolvedValue(undefined);
-  const mounted = render(<ReadSignalsContext.Provider value={createReadSignals("first")}><CameraAiProviderSettings currentUser={admin} values={values} loading={false} onChanged={changed} /></ReadSignalsContext.Provider>);
-  fireEvent.change(screen.getByLabelText("Camera AI provider"), { target: { value: "ollama" } }); expect(screen.getByLabelText("Camera AI provider")).toBeDisabled();
-  mounted.rerender(<ReadSignalsContext.Provider value={createReadSignals("second")}><CameraAiProviderSettings currentUser={admin} values={values} loading={false} onChanged={changed} /></ReadSignalsContext.Provider>);
+  const mounted = render(<ReadSignalsContext.Provider value={createReadSignals("first")}><CameraAnalysisSetting currentUser={admin} values={values} loading={false} onChanged={changed} /></ReadSignalsContext.Provider>);
+  fireEvent.click(screen.getByLabelText("Automatic OpenAI direction checks"));
+  await answerConfirm("confirm");
+  await waitFor(() => expect(post).toHaveBeenCalled());
+  expect(screen.getByLabelText("Automatic OpenAI direction checks")).toBeDisabled();
+  mounted.rerender(<ReadSignalsContext.Provider value={createReadSignals("second")}><CameraAnalysisSetting currentUser={admin} values={values} loading={false} onChanged={changed} /></ReadSignalsContext.Provider>);
   await act(async () => confirmation.resolve({ confirmation_token: "old-account" }));
-  expect(patch).not.toHaveBeenCalled(); expect(changed).not.toHaveBeenCalled(); expect(screen.getByLabelText("Camera AI provider")).toBeEnabled();
+  expect(patch).not.toHaveBeenCalled(); expect(changed).not.toHaveBeenCalled(); expect(screen.getByLabelText("Automatic OpenAI direction checks")).toBeEnabled();
 });
 
 it("requires exact catalog-derived managed editor coverage, rejecting missing and extra registrations", () => {
@@ -182,10 +185,10 @@ it("shows a read-only copy field instead of a native prompt when the clipboard r
   } finally { Reflect.deleteProperty(navigator, "clipboard"); }
 });
 
-it("keeps automatic camera permission separate, confirmed and blocked by Local", async () => {
+it("defaults to Local and only enables automatic analysis by explicit consent", async () => {
   const { patch } = fixture();
   const props = { currentUser: admin, values, loading: false, onChanged: vi.fn().mockResolvedValue(undefined) };
-  const mounted = render(<CameraAiProviderSettings {...props} />);
+  const mounted = render(<CameraAnalysisSetting {...props} />);
   const permission = screen.getByLabelText("Automatic OpenAI direction checks");
   expect(permission).not.toBeChecked();
   fireEvent.click(permission);
@@ -196,6 +199,6 @@ it("keeps automatic camera permission separate, confirmed and blocked by Local",
   await waitFor(() => expect(patch).toHaveBeenCalledWith("/api/v1/settings", expect.objectContaining({
     values: { automatic_openai_analysis_enabled: true }
   })));
-  mounted.rerender(<CameraAiProviderSettings {...props} values={{ ...values, llm_provider: "local" }} />);
+  mounted.rerender(<CameraAnalysisSetting {...props} values={{ ...values, openai_api_key: false }} />);
   expect(permission).toBeDisabled();
 });

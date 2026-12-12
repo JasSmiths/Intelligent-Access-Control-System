@@ -1,7 +1,7 @@
 """Mandatory actual-loop idle budgets and indexed small/target readiness plans."""
 from test_recovery_boundaries import isolated_resources as isolated_resources
 from test_idle_background_work import statements
-from test_idle_query_efficiency import measured, nodes, retain
+from test_idle_query_efficiency import measured, retain
 
 import asyncio
 from datetime import timedelta
@@ -24,6 +24,7 @@ from app.services.movement_work import movement_readiness
 from app.services.notification_runs import NotificationRunStore
 from app.services.vehicle_information_jobs import VehicleInformationWorker
 from app.services.visitor_lifecycle import lifecycle_readiness
+from scripts.benchmarks.evidence import plan_nodes
 
 pytestmark = pytest.mark.asyncio
 TABLES = ("access_events", "access_completion_work", "vehicle_information_jobs", "notification_runs", "automation_runs", "lpr_ingest_events", "visitor_passes", "automation_rules", "ha_presence_targets", "ha_presence_effects", "gate_command_records")
@@ -147,7 +148,7 @@ async def test_readiness_is_one_read_only_indexed_statement_for_empty_future_and
             if scenario == "multibatch" and name in {"completion", "publication", "information", "notification", "automation", "visitor", "lpr", "ha", "movement", "automation_clock"}:
                 assert all(result.ready for result in results)
             for plan in captured.values():
-                for node in nodes(plan["Plan"]):
+                for node in plan_nodes(plan["Plan"]):
                     if node.get("Relation Name") in TABLES:
                         examined = (node.get("Actual Rows", 0) + node.get("Rows Removed by Filter", 0)) * node.get("Actual Loops", 1)
                         assert examined <= 128, (name, scenario, size, node)

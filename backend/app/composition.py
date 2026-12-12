@@ -5,6 +5,7 @@ Delegates resolve owners at invocation so tests can replace them without startin
 """
 
 import uuid
+from functools import lru_cache
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -17,7 +18,14 @@ from app.services import (
     maintenance,
     notifications,
 )
+from app.services.access_events import AccessEventService
 from app.services.integration_effects import HomeAssistantEffects
+from app.services.unifi_protect import get_unifi_protect_service
+
+
+@lru_cache
+def get_access_event_service() -> AccessEventService:
+    return AccessEventService(plate_tracks=get_unifi_protect_service())
 
 
 class MaintenanceNotificationIntake:

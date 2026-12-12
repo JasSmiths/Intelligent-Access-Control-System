@@ -37,6 +37,7 @@ from app.modules.access_devices.base import (
     AccessDeviceCommandResult,
     AccessDeviceEntity,
     AccessDeviceProviderUnavailable,
+    admission_target,
 )
 from app.modules.access_devices.binding_policies import require_binding_policy
 from app.modules.access_devices.registry import (
@@ -56,6 +57,7 @@ from app.services.access_device_configuration import AccessDeviceConfiguration
 from app.services.access_device_outcomes import (
     AccessDeviceOperationResult,
     AccessDeviceProviderAttempt,
+    DeviceOutcome,
 )
 from app.services.event_bus import event_bus
 from app.services.integration_effects import HomeAssistantStatus
@@ -1056,6 +1058,7 @@ class AccessDeviceService:
             metadata={
                 "verified": receipt["verified"],
                 "target_receipt": receipt,
+                **({"reason_code": row.reason_code} if row.reason_code else {}),
                 "command_id": receipt["command_id"],
                 "requires_reconciliation": receipt["requires_reconciliation"],
             },
@@ -1149,11 +1152,9 @@ class AccessDeviceService:
     ) -> bool:
         if not sample or sample.get("state") not in {"closed", "open", "opening"}:
             return False
-        target = next(
-            item
-            for item in plan["targets"]
-            if item["target_device_id"] == plan["admission_target_device_id"]
-        )
+        target = admission_target(plan["targets"], plan.get("admission_target_device_id"))
+        if target is None:
+            return False
         return (
             sample.get("target_device_id") == target["target_device_id"]
             and sample.get("binding_fingerprint") == target["binding_fingerprint"]
@@ -1589,28 +1590,19 @@ class AccessDeviceService:
         self,
         result: AccessDeviceOperationResult,
     ) -> tuple[str, str]:
-        schedule = result.metadata.get("schedule_evaluation")
-        schedule_payload = schedule if isinstance(schedule, dict) else {}
-        if result.metadata.get("schedule_denied") or schedule_payload.get("allowed") is False:
-            return "withheld", str(
-                result.metadata.get("reason_code")
-                or schedule_payload.get("reason_code")
-                or "schedule_denied"
-            )
-        reason_code = str(result.metadata.get("reason_code") or "")
-        if reason_code == "device_disabled":
-            return "withheld", reason_code
-        if result.verified:
+        outcome = result.classification
+        reason = str(result.metadata.get("reason_code") or "")
+        if outcome in {DeviceOutcome.VERIFIED, DeviceOutcome.ALREADY_SATISFIED}:
             return "verified", "device_state_verified"
-        if result.delivery == CommandDelivery.UNKNOWN:
+        if outcome == DeviceOutcome.UNCERTAIN:
             return "uncertain", "provider_delivery_unknown"
-        if result.delivery == CommandDelivery.NOT_SENT:
-            return "withheld", reason_code or "integration_not_sent"
-        if result.accepted:
+        if outcome in {DeviceOutcome.SCHEDULED_SKIP, DeviceOutcome.NOT_SENT}:
+            return "withheld", reason or "integration_not_sent"
+        if outcome == DeviceOutcome.ACCEPTED:
             return "accepted", "device_state_unverified"
         if result.attempts:
             return "attempted", "integration_rejected"
-        return "withheld", reason_code or "integration_not_configured"
+        return "withheld", reason or "integration_not_configured"
 
     def _operation_rejected(
         self,

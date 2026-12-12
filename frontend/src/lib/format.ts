@@ -1,11 +1,6 @@
-import type { AccessEvent, AlertSeverity, Anomaly, HomeAssistantManagedCover, MovementSagaSummary, NotificationTriggerOption, SettingsMap, UserAccount } from "../api/types";
+import type { AccessEvent, AlertSeverity, Anomaly, HomeAssistantManagedCover, NotificationTriggerOption, UserAccount } from "../api/types";
 import type { BadgeTone } from "../ui/primitives";
 import { useSettings } from "./settings";
-export function formatFileSize(size: number) {
-  if (size >= 1024 * 1024) return `${(size / (1024 * 1024)).toFixed(1)} MB`;
-  if (size >= 1024) return `${Math.max(1, Math.round(size / 1024))} KB`;
-  return `${size} B`;
-}
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value && typeof value === "object" && !Array.isArray(value));
 }
@@ -50,27 +45,6 @@ export function useScheduleDefaultPolicyOptionLabel() {
   const accessSettings = useSettings("access");
   return `Default Policy - ${scheduleDefaultPolicyDisplay(accessSettings.values.schedule_default_policy)}`;
 }
-export const llmProviderDefinitions = [
-  { key: "local", label: "Local diagnostics", agentCapable: false },
-  { key: "openai", label: "OpenAI", agentCapable: true },
-  { key: "gemini", label: "Gemini", agentCapable: true },
-  { key: "anthropic", label: "Claude", agentCapable: true },
-  { key: "ollama", label: "Ollama", agentCapable: true }
-] as const;
-export type LlmProviderKey = typeof llmProviderDefinitions[number]["key"];
-export function normalizeLlmProvider(value: unknown): LlmProviderKey {
-  const provider = String(value || "local").toLowerCase();
-  if (provider === "claude") return "anthropic";
-  return llmProviderDefinitions.some((option) => option.key === provider) ? provider as LlmProviderKey : "local";
-}
-export function isLlmProviderConfigured(key: LlmProviderKey, values: SettingsMap): boolean {
-  if (key === "local") return true;
-  if (key === "openai") return Boolean(values.openai_api_key);
-  if (key === "gemini") return Boolean(values.gemini_api_key);
-  if (key === "anthropic") return Boolean(values.anthropic_api_key);
-  if (key === "ollama") return Boolean(values.ollama_base_url);
-  return false;
-}
 export function levelTone(level: string | null | undefined): BadgeTone {
   const normalized = String(level || "").toLowerCase();
   if (normalized === "error" || normalized === "critical") return "red";
@@ -91,22 +65,6 @@ export function fromDateTimeLocal(value: string) {
 }
 export function notificationEventLabel(value: string, triggerByValue?: Map<string, NotificationTriggerOption>) {
   return triggerByValue?.get(value)?.label ?? titleCase(value);
-}
-export function movementSagaDisplay(summary: MovementSagaSummary | null | undefined): { label: string; tone: BadgeTone } | null {
-  if (!summary) return null;
-  const state = summary.state || "";
-  if (summary.reconciliation_required || state === "reconciliation_required") {
-    return { label: "Needs Reconciliation", tone: "amber" };
-  }
-  if (state === "failed") return { label: "Failed", tone: "red" };
-  if (state === "suppressed") return { label: "Suppressed", tone: "gray" };
-  if (["observed", "direction_resolved", "physical_command_pending", "physical_command_accepted"].includes(state)) {
-    return { label: "Pending", tone: "blue" };
-  }
-  if (state === "completed" || state === "presence_committed") {
-    return { label: "Confirmed", tone: "green" };
-  }
-  return { label: titleCase(state), tone: "gray" };
 }
 export function matches(value: string, query: string) {
   return !query.trim() || value.toLowerCase().includes(query.trim().toLowerCase());

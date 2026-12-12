@@ -14,16 +14,13 @@ Search
 import React from "react";
 
 import { api } from "../api/client";
+import { notificationRunReceiptUrl } from "../api/workflows";
 import { alertSeverityLabel, alertSeverityTone, formatDate, isActionableAlert, alertTypeLabel, titleCase } from "../lib/format";
 import { Badge, EmptyState, ErrorState, LoadingState, Toolbar } from "../ui/primitives";
 import type { AlertSeverity, Anomaly } from "../api/types";
 import { useHistoryPage } from "../lib/useHistoryPage";
 
 
-
-function alertMatchesFocus(alert: Anomaly, focusedAlertId: string) {
-  return Boolean(focusedAlertId && (alert.id === focusedAlertId || alert.alert_ids.includes(focusedAlertId)));
-}
 
 function alertDomId(alertId: string) {
   return `alert-row-${alertId.replace(/[^A-Za-z0-9_-]/g, "-")}`;
@@ -37,14 +34,13 @@ export type AlertActionTarget = {
 export function AlertsView({ refreshAlerts, targetId, attention, admin }: {
   refreshAlerts: () => Promise<void>; targetId: string | null; attention?: boolean; admin?: boolean;
 }) {
-  const [focused, setFocused] = React.useState<Anomaly | null>(null);
+  const [focused, setFocused] = React.useState<{ targetId: string; alert: Anomaly } | null>(null);
   const [statusFilter, setStatusFilter] = React.useState<"open" | "resolved" | "all">("open");
   const [severityFilter, setSeverityFilter] = React.useState<"all" | AlertSeverity>("all");
   const [typeFilter, setTypeFilter] = React.useState(attention ? "operational" : "all");
   const [query, setQuery] = React.useState("");
   const [from, setFrom] = React.useState("");
   const [to, setTo] = React.useState("");
-  const focusedAlertId = targetId ?? "";
   const [error, setError] = React.useState("");
   const [actionTarget, setActionTarget] = React.useState<AlertActionTarget | null>(null);
   const [resolutionNote, setResolutionNote] = React.useState("");
@@ -63,34 +59,35 @@ export function AlertsView({ refreshAlerts, targetId, attention, admin }: {
   if (from) params.set("from", from);
   if (to) params.set("to", to);
   const history = useHistoryPage<Anomaly>("/api/v1/alerts/history", params);
-  const focusedAlert = focused && alertMatchesFocus(focused, focusedAlertId)
-    && (statusFilter === "all" || focused.status === statusFilter) ? focused : null;
-  const alerts = focusedAlert && !history.items.some((alert) => alertMatchesFocus(alert, focusedAlertId))
-    ? [focusedAlert, ...history.items] : history.items;
+  const onPage = history.items.find((alert) => alert.id === targetId || alert.representative_id === targetId);
+  const detail = focused?.targetId === targetId ? focused.alert : null;
+  const selected = onPage ?? (detail && (statusFilter === "all" || detail.status === statusFilter) ? detail : null);
+  const outsidePage = selected && !history.items.some((alert) => alert.id === selected.id);
+  const alerts = outsidePage ? [selected, ...history.items] : history.items;
 
   React.useEffect(() => {
-    if (history.loading) return;
-    if (!focusedAlertId || history.items.some((alert) => alertMatchesFocus(alert, focusedAlertId))) {
-      setFocused(null);
-      return;
-    }
-    let active = true;
-    void api.get<Anomaly>(`/api/v1/alerts/${encodeURIComponent(focusedAlertId)}`)
-      .then((item) => { if (active) setFocused(item); })
-      .catch((focusError: unknown) => { if (active) setError(focusError instanceof Error ? focusError.message : "Alert unavailable."); });
-    return () => { active = false; };
-  }, [focusedAlertId, history.items, history.loading]);
+    setFocused(null);
+    if (!targetId || history.loading || onPage) return;
+    // An older member can link to a group already visible under its latest representative.
+    const controller = new AbortController();
+    const { signal } = controller;
+    void api.get<Anomaly>("/api/v1/alerts/" + encodeURIComponent(targetId), { signal })
+      .then((alert) => { if (!signal.aborted) setFocused({ targetId, alert }); })
+      .catch((error: unknown) => {
+        if (!signal.aborted) setError(error instanceof Error ? error.message : "Alert unavailable.");
+      });
+    return () => controller.abort();
+  }, [targetId, history.loading, history.items, onPage]);
 
   React.useEffect(() => {
-    if (!focusedAlertId || history.loading) return;
-    const target = alerts.find((alert) => alertMatchesFocus(alert, focusedAlertId));
-    if (!target) return;
-    window.requestAnimationFrame(() => {
-      const node = document.getElementById(alertDomId(target.id));
+    if (!selected || history.loading) return;
+    const frame = window.requestAnimationFrame(() => {
+      const node = document.getElementById(alertDomId(selected.id));
       node?.scrollIntoView({ behavior: "smooth", block: "center" });
       node?.focus({ preventScroll: true });
     });
-  }, [alerts, focusedAlertId, history.loading]);
+    return () => window.cancelAnimationFrame(frame);
+  }, [selected, history.loading]);
 
   const actOnAlert = async (target: AlertActionTarget, note?: string) => {
     if (actionInFlightRef.current) return;
@@ -112,7 +109,7 @@ export function AlertsView({ refreshAlerts, targetId, attention, admin }: {
         });
       } else {
         await api.patch("/api/v1/alerts/action", {
-          alert_ids: target.alert.alert_ids, action: target.action, note: cleanedNote
+          alert_ids: [target.alert.id], action: target.action, note: cleanedNote
         });
       }
       await closeResolution();
@@ -200,7 +197,7 @@ export function AlertsView({ refreshAlerts, targetId, attention, admin }: {
       {history.newActivity ? <button className="history-new-activity" type="button" onClick={history.refresh}>New activity available. Return to latest.</button> : null}
       {history.error ? <ErrorState title="Alerts unavailable" description={history.error} onRetry={history.refresh} retrying={history.loading} /> : null}
       {error ? <div className="error-banner" role="alert">{error}</div> : null}
-      {focusedAlert ? <div className="callout">Showing the selected alert from outside this page.</div> : null}
+      {outsidePage ? <div className="callout">Showing the selected alert from outside this page.</div> : null}
       {history.loading ? (
         <LoadingState label="Loading alerts" />
       ) : alerts.length ? (
@@ -210,7 +207,7 @@ export function AlertsView({ refreshAlerts, targetId, attention, admin }: {
               alert={alert}
               disabled={actionLoading}
               canManage={admin || alert.type !== "operational"}
-              focused={alertMatchesFocus(alert, focusedAlertId)}
+              focused={selected?.id === alert.id}
               key={alert.id}
               onReopen={() => actOnAlert({ alert, action: "reopen" })}
               onResolve={() => {
@@ -241,7 +238,8 @@ export function AlertsView({ refreshAlerts, targetId, attention, admin }: {
             aria-labelledby="alert-resolution-title"
           >
             <div className="modal-header">
-              <h2 id="alert-resolution-title">Resolve alert?</h2>
+              <h2 id="alert-resolution-title">{actionTarget.alert.notification_run_id ? "Mark notification as reviewed?" : "Resolve alert?"}</h2>
+              {actionTarget.alert.notification_run_id && <p>The original delivery record will stay unchanged. No message will be sent.</p>}
               <p>{actionTarget.alert.grouped ? `${actionTarget.alert.count} grouped alert records` : alertTypeLabel(actionTarget.alert.type)}</p>
             </div>
             <label className="field">
@@ -254,7 +252,7 @@ export function AlertsView({ refreshAlerts, targetId, attention, admin }: {
               </button>
               <button className="primary-button" disabled={actionLoading} type="submit">
                 <Check size={16} />
-                {actionLoading ? "Resolving..." : "Resolve Alert"}
+                {actionLoading ? "Resolving..." : actionTarget.alert.notification_run_id ? "Mark reviewed" : "Resolve Alert"}
               </button>
             </div>
           </form>
@@ -280,6 +278,7 @@ function AlertReviewRow({
   onReopen: () => void;
 }) {
   const isResolved = alert.status === "resolved";
+  const runId = canManage && alert.type === "operational" && alert.notification_run_id;
   const isUnknownPlate = alert.type === "unauthorized_plate";
   const title = isUnknownPlate
     ? alert.registration_number || "Unknown registration"
@@ -307,6 +306,7 @@ function AlertReviewRow({
           <div className="alert-review-copy">
             <strong>{title}</strong>
             <span>{alert.message}</span>
+            {runId && <a href={notificationRunReceiptUrl(runId)} target="_blank" rel="noreferrer">View delivery receipt</a>}
             {alert.event_id && <a href={`/activity?event=${encodeURIComponent(alert.event_id)}`}>{alert.grouped ? "View latest visit" : "View activity"}</a>}
           </div>
         </div>
@@ -316,7 +316,7 @@ function AlertReviewRow({
         </div>
         {isResolved ? (
           <div className="alert-resolution-detail">
-            <span>Resolved {alert.resolved_at ? formatDate(alert.resolved_at) : ""}{alert.resolved_by ? ` by ${alert.resolved_by.display_name}` : ""}</span>
+            <span>{runId ? "Reviewed" : "Resolved"} {alert.resolved_at ? formatDate(alert.resolved_at) : ""}{alert.resolved_by ? ` by ${alert.resolved_by.display_name}` : ""}</span>
             {alert.resolution_note ? <p>{alert.resolution_note}</p> : null}
           </div>
         ) : null}
@@ -325,14 +325,14 @@ function AlertReviewRow({
         <div className="alert-review-badges">
           <Badge tone={alertSeverityTone(alert.severity)}>{alertSeverityLabel(alert.severity)}</Badge>
           {showReadCount ? <Badge tone="gray">{alert.count} reads</Badge> : null}
-          <Badge tone={isResolved ? "green" : "blue"}>{isResolved ? "Resolved" : "Open"}</Badge>
+          <Badge tone={isResolved ? runId ? "gray" : "green" : "blue"}>{isResolved ? runId ? "Reviewed" : "Resolved" : "Open"}</Badge>
         </div>
         {canManage && <div className="alert-review-actions">
           {isResolved ? (
             <button className="secondary-button" disabled={disabled} onClick={onReopen} type="button">Reopen</button>
           ) : (
             <button className="primary-button" disabled={disabled} onClick={onResolve} type="button">
-              <Check size={15} /> Resolve
+              <Check size={15} /> {runId ? "Review" : "Resolve"}
             </button>
           )}
         </div>}

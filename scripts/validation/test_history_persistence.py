@@ -119,7 +119,7 @@ async def test_group_prepare_rejects_changed_membership_and_generic_forgery() ->
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://synthetic') as client:
         response = await client.post('/api/v1/action-confirmations', json={
             'action': ' alert.group.resolve ', 'payload': {'group_id': group['id'], 'action': 'resolve'},
-            'metadata': {'alert_ids': group['alert_ids']},
+            'metadata': {'alert_ids': [group['representative_id']]},
         })
     assert response.status_code == 403
 
@@ -148,7 +148,7 @@ async def test_group_audit_failure_rolls_back_all_members_and_confirmation(monke
             )
         await session.rollback()
     async with AsyncSessionLocal() as session:
-        assert (await session.get(Anomaly, group['alert_ids'][0])).resolved_at is None
+        assert (await session.get(Anomaly, group['representative_id'])).resolved_at is None
         confirmation = await confirmation_owner.find_action_confirmation(
             session, confirmation_owner.confirmation_token_hash(prepared['confirmation_token']))
         assert confirmation is not None and confirmation.consumed_at is None
@@ -212,6 +212,7 @@ async def test_event_and_movement_history_keyset_ties_and_new_arrival_cutoff() -
             seen.extend(item['id'] for item in page.items)
         assert len(seen) == 260 and len(set(seen)) == 260
         assert set(seen) == expected
+        assert await fetch(first.cursor) == first
         assert seen == sorted(seen, reverse=True)  # every occurrence has the same timestamp
 
 
@@ -313,7 +314,7 @@ async def test_group_target_actor_expiry_and_concurrent_single_use() -> None:
                                    action='resolve'), actor, session,
             )
         assert stale.value.status_code == 403
-        assert (await session.get(Anomaly, expired_group['alert_ids'][0])).resolved_at is None
+        assert (await session.get(Anomaly, expired_group['representative_id'])).resolved_at is None
 
 
 async def test_blank_plate_group_is_resolvable() -> None:
@@ -403,3 +404,310 @@ async def test_dashboard_prioritises_older_unresolved_incidents_and_only_admin_c
     async with AsyncSessionLocal() as session:
         result = await events.list_alerts(standard, session, q=tag, status_filter="resolved")
         assert result[0]["resolved_by"]["id"] == str(admin.id)
+
+
+@pytest.mark.parametrize("size", [16, 2000])
+async def test_busy_day_history_read_cost(tmp_path, size):
+    """Record actual grouped and compact reads, excluding seeding and plan capture."""
+    import json
+    import time
+    import tracemalloc
+    from uuid import NAMESPACE_URL, uuid5
+
+    from sqlalchemy import event, insert
+
+    from scripts.benchmarks.evidence import plan_nodes, write_evidence
+
+    actor = await synthetic_user()
+    plate = f"DAY{size}"
+    stamp = datetime(2025, 7, 1, 12, tzinfo=UTC)
+    async with AsyncSessionLocal() as session:
+        await session.execute(insert(AccessEvent), [
+            dict(id=uuid5(NAMESPACE_URL, f"{plate}/event/{i}"), registration_number=plate,
+                 direction=AccessDirection.DENIED, decision=AccessDecision.DENIED, confidence=.9,
+                 source="fixture", occurred_at=stamp, created_at=stamp,
+                 timing_classification=TimingClassification.NORMAL)
+            for i in range(size)
+        ])
+        await session.execute(insert(Anomaly), [
+            dict(id=uuid5(NAMESPACE_URL, f"{plate}/alert/{i}"), created_at=stamp,
+                 event_id=uuid5(NAMESPACE_URL, f"{plate}/event/{i}"),
+                 anomaly_type=AnomalyType.UNAUTHORIZED_PLATE, severity=AnomalySeverity.WARNING,
+                 message="Synthetic denied plate")
+            for i in range(size)
+        ])
+
+        async def read_alerts():
+            return await events.alerts_history(status_filter="open", severity=None, type_filter=None,
+                q=plate, from_=None, to=None, limit=50, cursor=None, _=actor, session=session)
+
+        async def read_visits():
+            return await events.events_history(limit=50, cursor=None, q=plate, from_=None, to=None,
+                direction=None, decision=None, _=actor, session=session)
+
+        captured = []
+
+        def record(_connection, _cursor, sql, params, _context, _many):
+            captured.append((sql, params))
+
+        for name, read in (("alerts", read_alerts), ("visits", read_visits)):
+            expected = (await read()).items
+            if name == "alerts":
+                assert len(expected) == 1 and expected[0]["count"] == size
+                assert "alert_ids" not in expected[0]
+                members = [uuid5(NAMESPACE_URL, f"{plate}/alert/{i}") for i in range(size)]
+                assert expected[0]["member_hash"] == events._alert_member_hash(members)
+                assert expected[0]["representative_id"] == str(max(members))
+                assert await events.list_alerts(actor, session, q=plate, limit=1) == expected
+            else:
+                assert len(expected) == min(50, size)
+                assert all(row["anomaly_count"] == row["open_anomaly_count"] == 1
+                           and row["outcome"] == "denied" for row in expected)
+            samples = []
+            event.listen(engine.sync_engine, "before_cursor_execute", record)
+            try:
+                for _ in range(3):
+                    captured.clear()
+                    tracemalloc.start()
+                    try:
+                        start = time.perf_counter()
+                        rows = (await read()).items
+                        samples.append(dict(seconds=time.perf_counter() - start, queries=len(captured),
+                                            peak_bytes=tracemalloc.get_traced_memory()[1]))
+                    finally:
+                        tracemalloc.stop()
+                    assert rows == expected
+            finally:
+                event.remove(engine.sync_engine, "before_cursor_execute", record)
+            conn = await session.connection()
+            plans = []
+            for sql, params in captured:
+                assert sql.lstrip().upper().startswith(("SELECT", "WITH"))
+                plan = await conn.run_sync(lambda sync, sql=sql, params=params: sync.exec_driver_sql(
+                    "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + sql, params).scalar_one())
+                plans.append(json.loads(plan) if isinstance(plan, str) else plan)
+            payload_bytes = len(json.dumps(expected, separators=(",", ":")).encode())
+            assert len(plans) == (2 if name == "alerts" else 1)
+            if name == "alerts":
+                assert payload_bytes < 1024
+            elif size == 2000:
+                # Only the page and its lookahead should need alert counts.
+                counts = [node for node in plan_nodes(plans) if node.get("Relation Name") == "anomalies"]
+                assert sum(node["Actual Rows"] * node["Actual Loops"] for node in counts) == 51
+            write_evidence(tmp_path / f"busy-{name}-{size}.json", {
+                "size": size, "samples": samples, "plans": plans, "items": expected,
+                "payload_bytes": payload_bytes,
+            })
+        await session.rollback()
+
+
+@pytest.mark.parametrize("decision,direction,state,admission,proof,review,outcome", [
+    ("denied", "denied", "completed", "denied", None, False, "denied"),
+    ("granted", "entry", "completed", "verified", {"proof": True}, False, "confirmed"),
+    ("granted", "entry", "reconciliation_required", "verified", {"proof": True}, True, "confirmed"),
+    ("granted", "entry", "completed", "verified", {}, False, "unknown"),
+    ("granted", "entry", "completed", None, None, False, "unknown"),
+    ("granted", "entry", "failed", "denied", None, False, "failed"),
+    ("granted", "entry", "physical_command_accepted", "pending", None, False, "pending"),
+    ("granted", "exit", "completed", "not_required", None, False, "departure"),
+    ("granted", "entry", "completed", "historical", {"mode": "historical"}, False, "historical"),
+])
+async def test_history_detail_and_movement_filters_agree(monkeypatch, decision, direction, state, admission, proof, review, outcome):
+    from app.services.access.activity import activity_detail
+
+    monkeypatch.setattr(access, "get_runtime_config", _site_config)
+    actor = await synthetic_user()
+    plate, stamp = "SYNC" + uuid4().hex[:7].upper(), datetime.now(UTC) - timedelta(minutes=5)
+    async with AsyncSessionLocal() as session:
+        visit = AccessEvent(id=uuid4(), registration_number=plate, decision=AccessDecision(decision), direction=AccessDirection(direction),
+                            occurred_at=stamp, confidence=1, source="fixture", timing_classification=TimingClassification.NORMAL)
+        movement = MovementSagaRecord(idempotency_key=plate, registration_number=plate, source="fixture",
+            state=MovementSagaState(state), occurred_at=stamp, access_event=visit, decision=visit.decision,
+            direction=visit.direction, admission_status=admission, admission_evidence=proof, reconciliation_required=review)
+        issue = Anomaly(event=visit, severity=AnomalySeverity.WARNING,
+                        anomaly_type=AnomalyType.OPERATIONAL, message="Check this visit")
+        session.add_all([visit, movement, issue])
+        await session.flush()
+        async def movements(category):
+            return (await access.movements_history(_=actor, session=session, limit=10, cursor=None,
+                q=plate, from_=None, to=None, state=None, reconciliation_required=None, category=category)).items
+
+        assert (await movements(outcome))[0]["outcome"] == outcome
+        assert bool(await movements("confirmed")) == (outcome == "confirmed")
+        assert bool(await movements("needs_reconciliation")) == review
+        assert (await access.movement_detail(movement.id, actor, session))["outcome"] == outcome
+        for resolved in (False, True):
+            if resolved:
+                issue.resolved_at = datetime.now(UTC)
+                await session.flush()
+            history = await events.events_history(limit=10, cursor=None, q=plate, from_=None, to=None,
+                                                   direction=None, decision=None, _=actor, session=session)
+            item, = history.items
+            assert item["outcome"] == outcome and item["anomaly_count"] == 1
+            assert item["open_anomaly_count"] == int(not resolved)
+            family = await activity_detail(session, visit.id, admin=False)
+            assert family["outcome"] == outcome and family["movement_saga"] is None
+            alert, = [step for step in family["activity"].steps if step.kind == "alert"]
+            assert alert.tone == ("information" if resolved else "pending")
+            assert alert.text == ("1 alert was resolved." if resolved else "1 open alert needs attention.")
+        await session.rollback()
+
+async def test_notification_review_preserves_receipts_keeps_legacy_in_history_and_hides_private_notes():
+    from app.api.v1.notifications import get_notification_run, list_notification_runs
+    from app.models import NotificationRun
+    from app.services.attention import Problem, report_problem
+
+    standard, admin = await synthetic_user(UserRole.STANDARD), await synthetic_user()
+    now = datetime.now(UTC)
+    group = [uuid4() for _ in range(77)]
+    async with AsyncSessionLocal() as session:
+        for index, identity in enumerate(group):
+            session.add(NotificationRun(
+                id=identity, trigger_event="authorized_entry", subject="Synthetic", severity="info",
+                status="review_required" if index < 56 else "provider_accepted",
+                recovery_version=None if index < 54 else 1,
+                queued_at=now + timedelta(seconds=index), context={"private": "never display"},
+                delivery_plan=[], review_reason="provider_outcome_unknown" if index < 56 else None,
+            ))
+        for identity in group[54:56]:
+            assert await report_problem(session, Problem.NOTIFICATION, identity, "A notification needs review.")
+        await session.commit()
+        assert all(item["status"] == "provider_accepted" for item in await list_notification_runs(admin, session, limit=20))
+        uncertain = []
+        for offset in (0, 20, 40):
+            uncertain.extend(await list_notification_runs(admin, session, review_only=True, limit=20, offset=offset))
+        assert [row["id"] for row in uncertain] == [str(identity) for identity in reversed(group[:56])]
+        assert [row["review_state"] for row in uncertain] == ["open"] * 2 + [None] * 54
+        identity = group[55]
+        incident = Problem.NOTIFICATION.identity(identity)
+        assert "notification_run_id" not in await events.alert_detail(incident, standard, session)
+        detail = await events.alert_detail(incident, admin, session)
+        assert detail["notification_run_id"] == str(identity)
+        assert (await _page(admin, q="notification needs review")).items[0]["notification_run_id"] in {str(key) for key in group[54:56]}
+        before = await get_notification_run(identity, admin, session)
+        assert "private" not in str(before)
+        note = "Admin-only review"
+        await events.action_alerts(AlertActionRequest(alert_ids=[incident], action="resolve", note=note), admin, session)
+        assert (await events.alert_detail(incident, standard, session))["resolution_note"] is None
+        assert (await events.alert_detail(incident, admin, session))["resolution_note"] == note
+        assert all(item["resolution_note"] is None and "notification_run_id" not in item
+                   for item in await events.list_alerts(standard, session, status_filter="resolved", q="notification needs review"))
+        assert await get_notification_run(identity, admin, session) == {**before, "review_state": "reviewed"}
+        await events.action_alerts(AlertActionRequest(alert_ids=[incident], action="reopen"), admin, session)
+        assert await get_notification_run(identity, admin, session) == before
+        assert len((await session.scalars(select(NotificationRun.id))).all()) == len(group)
+
+async def test_group_detail_dashboard_and_history_keep_latest_available_image(tmp_path, monkeypatch):
+    monkeypatch.setattr("app.services.snapshots.settings.data_dir", tmp_path)
+    actor = await synthetic_user()
+    plate = "IMG" + uuid4().hex[:6].upper()
+    stamp = datetime(2026, 4, 27, 21, 58, tzinfo=UTC)
+    async with AsyncSessionLocal() as session:
+        members = []
+        for minutes in (0, 1, 2, 63):  # The last one is on the next UK calendar day.
+            alert_id, seen = uuid4(), stamp + timedelta(minutes=minutes)
+            snapshot = dict(url=f"/api/v1/alerts/{alert_id}/snapshot", bytes=4096, captured_at=seen.isoformat())
+            members.append(Anomaly(id=alert_id, created_at=seen, anomaly_type=AnomalyType.UNAUTHORIZED_PLATE,
+                severity=AnomalySeverity.CRITICAL, message="Synthetic unknown",
+                context=dict(registration_number=plate, snapshot=snapshot)))
+        session.add_all(members)
+        await session.flush()
+        for member in members[:2]:
+            path = tmp_path / "alert-snapshots" / f"{member.id}.jpg"
+            path.parent.mkdir(exist_ok=True)
+            path.write_bytes(b"jpeg")
+        page = await events.alerts_history(actor, session, q=plate)
+        latest, group = page.items
+        assert latest["local_date"] == "2026-04-28" and latest["snapshot_url"] is None
+        assert group["local_date"] == "2026-04-27" and group["count"] == 3
+        assert group["first_seen_at"] == stamp.isoformat()
+        assert group["last_seen_at"] == members[2].created_at.isoformat()
+        assert group["representative_id"] == str(members[2].id)
+        assert group["snapshot_url"] == members[1].context["snapshot"]["url"] and group["snapshot_bytes"] == 4096
+        assert group["member_hash"] == events._alert_member_hash([row.id for row in members[:3]])
+        assert group["severity"] == "warning" and group["message"] == "Unauthorised Plate, Access Denied"
+        assert await events.list_alerts(actor, session, q=plate) == page.items
+        detail = await events.alert_detail(members[0].id, actor, session)
+        assert detail.pop("as_of") and detail == group
+
+
+async def test_formatted_registration_search_and_literal_wildcards(monkeypatch):
+    monkeypatch.setattr(access, "get_runtime_config", _site_config)
+    actor = await synthetic_user()
+    stamp = datetime.now(UTC) - timedelta(minutes=5)
+    async with AsyncSessionLocal() as session:
+        for plate, source in [("AB12 CDE", "Camera%__7"), ("QQ19 XXZ", "CameraXYZ7")]:
+            visit = AccessEvent(id=uuid4(), registration_number=plate, decision=AccessDecision.DENIED,
+                direction=AccessDirection.DENIED, occurred_at=stamp, confidence=1, source=source,
+                timing_classification=TimingClassification.NORMAL)
+            session.add_all([visit, MovementSagaRecord(idempotency_key=plate, registration_number=plate, source=source,
+                state=MovementSagaState.COMPLETED, occurred_at=stamp, access_event=visit, decision=visit.decision,
+                direction=visit.direction), Anomaly(event=visit, severity=AnomalySeverity.WARNING,
+                anomaly_type=AnomalyType.UNAUTHORIZED_PLATE, message=source, created_at=stamp)])
+        await session.flush()
+        for q in ("ab12 cde", "AB12CDE", "camera%__7", "era%__", "CAMERA%"):
+            for items in (
+                (await events.events_history(actor, session, q=q)).items,
+                (await access.movements_history(actor, session, q=q)).items,
+                (await events.alerts_history(actor, session, q=q)).items,
+                await events.list_alerts(actor, session, q=q),
+            ):
+                assert [item["registration_number"] for item in items] == ["AB12 CDE"]
+
+async def test_missing_or_contradictory_records_never_claim_a_verified_arrival(monkeypatch):
+    from app.services.access.activity import activity_detail
+
+    monkeypatch.setattr(access, "get_runtime_config", _site_config)
+    actor = await synthetic_user()
+    stamp = datetime.now(UTC) - timedelta(minutes=15)
+    plate = "CONFLICT" + uuid4().hex[:8]
+    async with AsyncSessionLocal() as session:
+        event = AccessEvent(registration_number=plate, direction=AccessDirection.ENTRY, decision=AccessDecision.GRANTED,
+                            confidence=1, source="synthetic", occurred_at=stamp,
+                            timing_classification=TimingClassification.NORMAL)
+        movement = MovementSagaRecord(idempotency_key=plate, registration_number=plate, source="synthetic",
+            state=MovementSagaState.COMPLETED, occurred_at=stamp, decision=AccessDecision.GRANTED,
+            direction=AccessDirection.ENTRY, admission_status="verified", admission_evidence={"proof": True})
+        session.add_all([event, movement])
+        for decision, direction in [(None, None), (AccessDecision.DENIED, AccessDirection.DENIED),
+                                    (AccessDecision.GRANTED, AccessDirection.EXIT)]:
+            if decision:
+                movement.access_event, movement.decision, movement.direction = event, decision, direction
+            await session.flush()
+            assert not (await access.movements_history(actor, session, q=plate, category="confirmed")).items
+            assert (await access.movements_history(actor, session, q=plate, category="unknown")).items[0]["id"] == str(movement.id)
+            detail = await activity_detail(session, event.id, admin=False)
+            assert detail["outcome"] == "unknown" and "uncertain" in detail["activity"].title
+            assert not any(step.tone == "confirmed" for step in detail["activity"].steps)
+        # A stored backfill marker can survive longer than a movement journal.
+        movement.access_event = None
+        event.raw_payload = {"backfill": {"hardware_actions_suppressed": True}}
+        await session.flush()
+        detail = await activity_detail(session, event.id, admin=False)
+        assert detail["outcome"] == "historical" and "Historical" in detail["activity"].title
+
+
+async def test_completed_denials_and_closed_issue_counts_from_audit(monkeypatch):
+    """Match the audit counts with synthetic records only."""
+    monkeypatch.setattr(access, "get_runtime_config", _site_config)
+    family, admin = await synthetic_user(UserRole.STANDARD), await synthetic_user()
+    tag, now = "AUD" + uuid4().hex[:6].upper(), datetime.now(UTC)
+    async with AsyncSessionLocal() as session:
+        for index in range(36):
+            denied = index < 33
+            plate = tag + str(index)
+            event = AccessEvent(registration_number=plate, direction=AccessDirection.DENIED if denied else AccessDirection.EXIT,
+                decision=AccessDecision.DENIED if denied else AccessDecision.GRANTED, confidence=1, source="fixture",
+                timing_classification=TimingClassification.NORMAL, occurred_at=now)
+            movement = MovementSagaRecord(idempotency_key=plate, registration_number=plate, source="fixture",
+                state=MovementSagaState.COMPLETED, access_event=event, decision=event.decision, direction=event.direction,
+                admission_status="denied" if denied else "not_required", occurred_at=now)
+            session.add_all([event, movement, Anomaly(event=event, anomaly_type=AnomalyType.OPERATIONAL,
+                severity=AnomalySeverity.WARNING, message="Reviewed issue", resolved_at=now)])
+        await session.flush()
+        visits = (await events.events_history(family, session, q=tag)).items
+        assert len(visits) == 36 and sum(v["outcome"] == "denied" for v in visits) == 33
+        assert all(v["anomaly_count"] == 1 and not v["open_anomaly_count"] and v["movement_saga"] is None for v in visits)
+        assert not (await events.events_history(family, session, q=tag, category="attention")).items
+        assert len((await access.movements_history(admin, session, q=tag, category="denied")).items) == 33
+        assert not (await access.movements_history(admin, session, q=tag, category="confirmed")).items

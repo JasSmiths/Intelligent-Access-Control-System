@@ -340,15 +340,6 @@ def _ensure_snapshot_archive(manager, event: AccessEvent) -> bool:
         return False
 
 
-def _recovery_status(event: AccessEvent) -> str | None:
-    raw_payload = event.raw_payload if isinstance(event.raw_payload, dict) else {}
-    value = raw_payload.get(SNAPSHOT_RECOVERY_PAYLOAD_KEY)
-    if not isinstance(value, dict):
-        return None
-    status = str(value.get("status") or "").strip()
-    return status or None
-
-
 def _set_recovery_status(
     event: AccessEvent,
     status: str,

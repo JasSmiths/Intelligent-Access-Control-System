@@ -55,8 +55,6 @@ SECRET_KEYS = {
     "unifi_protect_password",
     "unifi_protect_api_key",
     "openai_api_key",
-    "gemini_api_key",
-    "anthropic_api_key",
     "lpr_webhook_token",
 }
 
@@ -247,22 +245,13 @@ DEFAULT_DYNAMIC_SETTINGS: dict[str, tuple[str, Any, str]] = {
         720,
         "Default UniFi Protect snapshot height.",
     ),
-    "llm_provider": ("llm", settings.llm_provider, "Provider for manual camera analysis."),
     "automatic_openai_analysis_enabled": (
-        "llm", False, "Allow automatic OpenAI direction checks using gate camera images. Local blocks all analysis."
+        "llm", False, "Allow automatic OpenAI direction checks. Off keeps image analysis local."
     ),
     "llm_timeout_seconds": ("llm", settings.llm_timeout_seconds, "LLM HTTP timeout."),
     "openai_api_key": ("llm", settings.openai_api_key or "", "OpenAI API key."),
     "openai_model": ("llm", "gpt-4o", "OpenAI model."),
     "openai_base_url": ("llm", settings.openai_base_url, "OpenAI API base URL."),
-    "gemini_api_key": ("llm", settings.gemini_api_key or "", "Gemini API key."),
-    "gemini_model": ("llm", "gemini-1.5-pro", "Gemini model."),
-    "gemini_base_url": ("llm", settings.gemini_base_url, "Gemini API base URL."),
-    "anthropic_api_key": ("llm", settings.anthropic_api_key or "", "Anthropic API key."),
-    "anthropic_model": ("llm", "claude-3-5-sonnet-latest", "Anthropic model."),
-    "anthropic_base_url": ("llm", settings.anthropic_base_url, "Anthropic API base URL."),
-    "ollama_base_url": ("llm", settings.ollama_base_url, "Ollama API base URL."),
-    "ollama_model": ("llm", "llama3", "Ollama model."),
 }
 
 
@@ -320,20 +309,11 @@ class RuntimeConfig:
     unifi_protect_verify_ssl: bool
     unifi_protect_snapshot_width: int
     unifi_protect_snapshot_height: int
-    llm_provider: str
     automatic_openai_analysis_enabled: bool
     llm_timeout_seconds: float
     openai_api_key: str
     openai_model: str
     openai_base_url: str
-    gemini_api_key: str
-    gemini_model: str
-    gemini_base_url: str
-    anthropic_api_key: str
-    anthropic_model: str
-    anthropic_base_url: str
-    ollama_base_url: str
-    ollama_model: str
 
 
 _RUNTIME_CONFIG_CACHE: RuntimeConfig | None = None
@@ -607,20 +587,11 @@ def runtime_config_from_values(values: dict[str, Any]) -> RuntimeConfig:
         unifi_protect_verify_ssl=bool_value(values["unifi_protect_verify_ssl"]),
         unifi_protect_snapshot_width=int(values["unifi_protect_snapshot_width"] or 1280),
         unifi_protect_snapshot_height=int(values["unifi_protect_snapshot_height"] or 720),
-        llm_provider=str(values["llm_provider"]),
         automatic_openai_analysis_enabled=values["automatic_openai_analysis_enabled"],
         llm_timeout_seconds=float(values["llm_timeout_seconds"]),
         openai_api_key=str(values["openai_api_key"] or ""),
         openai_model=str(values["openai_model"]),
         openai_base_url=str(values["openai_base_url"]),
-        gemini_api_key=str(values["gemini_api_key"] or ""),
-        gemini_model=str(values["gemini_model"]),
-        gemini_base_url=str(values["gemini_base_url"]),
-        anthropic_api_key=str(values["anthropic_api_key"] or ""),
-        anthropic_model=str(values["anthropic_model"]),
-        anthropic_base_url=str(values["anthropic_base_url"]),
-        ollama_base_url=str(values["ollama_base_url"]),
-        ollama_model=str(values["ollama_model"]),
     )
 
 
@@ -773,6 +744,13 @@ async def update_settings(
             # this same update; their values never appear in diagnostic errors.
             defaults = {key: default for key, (_, default, _) in DEFAULT_DYNAMIC_SETTINGS.items()}
             candidate = validate_settings_values(candidate, defaults)
+            if updates.get("automatic_openai_analysis_enabled") is True and not candidate["openai_api_key"].strip():
+                raise ValueError("Configure OpenAI before enabling automatic direction checks.")
+            if "openai_api_key" in updates and candidate["automatic_openai_analysis_enabled"] and not (
+                str(previous["openai_api_key"] or "").strip() and candidate["openai_api_key"].strip()
+            ):
+                # Replacing a legacy blank credential must not activate a dormant opt-in.
+                raise ValueError("Switch to Local before changing a missing OpenAI key.")
             previous_valid = True
             try:
                 previous = validate_settings_values(previous, defaults)

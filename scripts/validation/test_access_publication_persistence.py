@@ -378,7 +378,7 @@ async def test_actual_event_gets_and_publication_share_journal_snapshot_and_pers
     monkeypatch.setattr(events, "get_runtime_config", config)
     app = FastAPI()
     app.include_router(events.router, prefix="/api/v1")
-    app.dependency_overrides[current_user] = lambda: SimpleNamespace(id=uuid.uuid4(), role="standard")
+    app.dependency_overrides[current_user] = lambda: SimpleNamespace(id=uuid.uuid4(), role="admin")
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://synthetic") as client:
         detail = await client.get(f"/api/v1/events/{identity}")
         listed = await client.get("/api/v1/events?limit=40")
@@ -387,6 +387,7 @@ async def test_actual_event_gets_and_publication_share_journal_snapshot_and_pers
     assert detail.status_code == listed.status_code == history.status_code == 200
     payload = detail.json()
     assert payload.pop("activity")["steps"]
+    assert payload.pop("evidence")
     assert payload == listed.json()[0] == history.json()["items"][0]
     assert payload["resource_revision"] == 1
     assert payload["movement_saga"]["state"] == "failed"
@@ -420,7 +421,7 @@ async def test_conflicting_legacy_sagas_are_held_without_raw_fallback_or_repair_
     app = FastAPI()
     app.include_router(events.router, prefix="/api/v1")
     app.include_router(access.router, prefix="/api/v1/access")
-    app.dependency_overrides[current_user] = lambda: SimpleNamespace(id=uuid.uuid4(), role="standard")
+    app.dependency_overrides[current_user] = lambda: SimpleNamespace(id=uuid.uuid4(), role="admin")
     reviewer = await synthetic_user()
     app.dependency_overrides[admin_user] = lambda: reviewer
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://synthetic") as client:

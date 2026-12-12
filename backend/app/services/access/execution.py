@@ -57,7 +57,6 @@ from app.services.access.hardware import (
 from app.services.access.payloads import (
     _access_event_raw_payload,
     _movement_intent_payload,
-    _raw_payload_with_movement_saga,
 )
 from app.services.access.pipeline_contracts import WindowClaim
 from app.services.access.pipeline_store import (
@@ -83,7 +82,7 @@ from app.services.access.recovery_evidence_lane import (
     prepare_window_evidence,
 )
 from app.services.access.window_store import AccessWindowStore, StoredWindow
-from app.services.attention import PLATE_ADMITTED, PLATE_DENIED
+from app.services.attention import observation_alerts
 from app.services.ha_presence_reservations import reserve_all_in_session
 from app.services.movement.admission import (
     AdmissionResult,
@@ -345,7 +344,6 @@ class AccessExecution:
             event,
             person,
             vehicle,
-            event.decision == AccessDecision.GRANTED,
             visitor_pass=visitor_pass,
             external_admission=external_admission,
         )
@@ -443,63 +441,15 @@ class AccessExecution:
         event: AccessEvent,
         person: Person | None,
         vehicle: Vehicle | None,
-        allowed: bool,
         *,
         visitor_pass: VisitorPass | None = None,
         external_admission: dict[str, Any] | None = None,
     ) -> list[Anomaly]:
-        anomalies: list[Anomaly] = []
-
-        if not vehicle:
-            if visitor_pass:
-                return anomalies
-            external_mode = str((external_admission or {}).get("mode") or "").strip().lower()
-            if external_mode == "departure":
-                return anomalies
-            anomaly = Anomaly(
-                event=event,
-                anomaly_type=AnomalyType.UNAUTHORIZED_PLATE,
-                severity=AnomalySeverity.WARNING,
-                message=(
-                    PLATE_ADMITTED
-                    if external_mode == "arrival"
-                    else PLATE_DENIED
-                ),
-                context={
-                    key: value
-                    for key, value in {
-                        "registration_number": event.registration_number,
-                        "snapshot": alert_snapshot_metadata_from_event(event),
-                        "external_admission": external_admission
-                        if external_mode == "arrival"
-                        else None,
-                    }.items()
-                    if value is not None
-                },
-            )
-            anomalies.append(anomaly)
-            return anomalies
-
-        if not allowed:
-            # A failed return-verification is not a failed schedule evaluation.
-            if ((event.raw_payload or {}).get("schedule") or {}).get("allowed") is not False:
-                return anomalies
-            subject = person.display_name if person else event.registration_number
-            anomalies.append(
-                Anomaly(
-                    event=event,
-                    anomaly_type=AnomalyType.OUTSIDE_SCHEDULE,
-                    severity=AnomalySeverity.WARNING,
-                    message=f"{subject} was denied by schedule.",
-                    context={
-                        "person_id": str(person.id) if person else None,
-                        "vehicle_id": str(vehicle.id),
-                    },
-                )
-            )
-            return anomalies
-
-        if not person:
+        anomalies = observation_alerts(
+            event, person, vehicle, visitor_pass=visitor_pass, external_admission=external_admission,
+            snapshot=alert_snapshot_metadata_from_event(event) if not vehicle and not visitor_pass else None,
+        )
+        if not vehicle or not person or event.decision != AccessDecision.GRANTED:
             return anomalies
 
         presence = await session.get(Presence, person.id)
@@ -712,7 +662,6 @@ class AccessExecution:
             event,
             None,
             None,
-            True,
             external_admission=external_admission,
         )
         session.add_all(anomalies)
@@ -724,14 +673,6 @@ class AccessExecution:
             visitor_pass=None,
             visitor_pass_mode=None,
             anomalies=anomalies,
-        )
-        event.raw_payload = _raw_payload_with_movement_saga(
-            event.raw_payload,
-            state="completed",
-            gate_command_required=False,
-            presence_committed=False,
-            movement_saga=movement_saga,
-            detail="External gate opening recorded; no IACS hardware command was sent.",
         )
         await reserve_external_completion_in_session(
             session,

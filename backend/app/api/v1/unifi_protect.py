@@ -3,9 +3,7 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response
-from pydantic import BaseModel, ConfigDict, Field
 
-from app.ai.providers import ImageAnalysisUnsupportedError, analyze_image_with_provider
 from app.api.dependencies import current_user
 from app.models import User
 from app.modules.unifi_protect.client import UnifiProtectError
@@ -13,16 +11,6 @@ from app.services.settings import get_runtime_config
 from app.services.unifi_protect import get_unifi_protect_service
 
 router = APIRouter()
-
-
-class CameraAnalyzeRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    prompt: str = Field(
-        default="Describe what is visible in this camera snapshot.", min_length=1, max_length=1200
-    )
-    width: int | None = Field(default=None, ge=160, le=4096)
-    height: int | None = Field(default=None, ge=90, le=2160)
-    channel: str | None = Field(default=None, max_length=40)
 
 
 @router.get("/status")
@@ -121,39 +109,3 @@ async def unifi_protect_event_video(
         media_type=media.content_type,
         headers={"Cache-Control": "private, max-age=30"},
     )
-
-
-@router.post("/cameras/{camera_id}/analyze")
-async def unifi_protect_analyze_camera(
-    camera_id: str, request: CameraAnalyzeRequest, _: Annotated[User, Depends(current_user)]
-) -> dict[str, Any]:
-    runtime = await get_runtime_config()
-    provider = runtime.llm_provider
-    if provider == "local":
-        raise HTTPException(status_code=400, detail="Local diagnostics disables image analysis.")
-    try:
-        media = await get_unifi_protect_service().snapshot(
-            camera_id,
-            width=request.width or runtime.unifi_protect_snapshot_width,
-            height=request.height or runtime.unifi_protect_snapshot_height,
-            channel=request.channel,
-        )
-        result = await analyze_image_with_provider(
-            provider,
-            prompt=request.prompt,
-            image_bytes=media.content,
-            mime_type=media.content_type,
-        )
-    except ImageAnalysisUnsupportedError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    except UnifiProtectError as exc:
-        raise HTTPException(status_code=503, detail="Camera analysis is unavailable.") from exc
-    except Exception as exc:
-        raise HTTPException(status_code=503, detail="Camera analysis is unavailable.") from exc
-
-    return {
-        "camera_id": camera_id,
-        "provider": provider,
-        "text": result.text,
-        "snapshot_retained": False,
-    }
