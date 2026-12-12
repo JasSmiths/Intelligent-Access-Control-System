@@ -1,7 +1,7 @@
 import { useCoordinatedRead } from "../lib/useCoordinatedRead";
 import { ReadSignalsContext } from "../lib/readSignals";
 import { integrationEventMatches } from "../features/integrations/invalidation";
-import "../styles/integrations.css";
+import "../features/integrations/integrations.css";
 import { Bell, PlugZap } from "lucide-react";
 import React from "react";
 

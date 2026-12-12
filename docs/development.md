@@ -103,9 +103,13 @@ Open `http://localhost:8089` and complete first-run setup. The
 initial setup once any user exists. Read-only startup checks are:
 
 ```sh
-curl -fsS http://localhost:8089/api/v1/health
+curl -fsS http://localhost:8089/api/v1/health/ready
 curl -fsS http://localhost:8089/api/v1/auth/status
 ```
+
+Anonymous readiness returns only a Boolean and HTTP 200 or 503. Use an
+authenticated Admin session for diagnostics at `/api/v1/health`. The backend
+also exposes a minimal liveness check at `/health`.
 
 ## Local cleanup and retention
 
@@ -152,9 +156,7 @@ mounts. The validation harness removes its owned containers with `docker rm -f -
 so their anonymous volumes are removed too; it does not prune existing or
 unidentified volumes.
 
-The standalone dashboard prototype and historical design screenshot collections
-have been retired; their tracked source and images remain in Git history. The
-maintained application lives in `backend` and `frontend`, with regression,
+The maintained application lives in `backend` and `frontend`, with regression,
 architecture and performance tooling under `scripts`. Keep migrations and their
 historical schema fixtures: they are required to validate upgrades and recovery.
 
@@ -170,10 +172,11 @@ future browser runs write fresh outputs to `frontend/test-results`.
 
 ## Work on source and dependencies
 
-Backend `app/` is mounted read-only into the development container; the repository
-is mounted at `/workspace`. Python edits become visible through the mount, but
-the configured Uvicorn command has no automatic reload: restart the development
-backend to load them. Dependencies and migrations are baked into the backend
+The development definition mounts `backend/app/` read-only at `/app/app`,
+`data/backend/` at `/app/data`, `logs/` at `/workspace/logs` and `logs/backend/`
+at `/app/logs`. The rest of the checkout stays outside the container. Check
+actual mounts before editing. A development source mount exposes changes
+immediately to new imports even though Uvicorn has no automatic reload. Dependencies and migrations are baked into the backend
 image and require a rebuild when changed. Frontend assets are baked into its
 Nginx image, so rebuild the frontend image to show UI edits in Compose.
 
@@ -354,10 +357,18 @@ migrations use the extension. The assistant retirement migration drops the old
 HNSW tables and the extension, so a database at the current schema head needs
 no vector extension update. [Retirement migration](../backend/alembic/versions/20261005_0010_retire_assistant_messaging.py)
 
+The [history search migration](../backend/alembic/versions/20261212_0028_history_search.py)
+requires PostgreSQL's `pg_trgm` extension. The server must offer it and the
+migration role must be able to enable it if missing. Allow for two GIN index
+builds, including their disk use and write locks, when scheduling the upgrade.
+The [chart retirement](../backend/alembic/versions/20261212_0025_retire_top_charts.py)
+removes obsolete chart state and retires unsent chart notices. Historical
+rule definitions, audit evidence and completed deliveries remain.
+
 For an existing PostgreSQL 16 installation, review its indexes before rollout.
 The release recommends rebuilding B-tree indexes on `bpchar`, GiST indexes
 using `gist_trgm_ops`, and GIN indexes when corruption is suspected. IACS
-defines a GIN index on `automation_rules.trigger_keys`. Check site-specific
+uses GIN for workflow keys and history search. Check site-specific
 indexes and extensions against the release notes when planning maintenance.
 [PostgreSQL 16.16 migration notes](https://www.postgresql.org/docs/release/16.16/)
 
@@ -421,7 +432,7 @@ workflow; local credential files are not runtime dependencies. Public contracts
 and cache/recovery behaviour are documented in [integrations](integrations.md#vehicle-information-and-mot-history).
 
 Durable access work uses migration `20261007_0013`. Its downgrade refuses
-populated intake, window, completion, publication, HA or chart state; it does not
+populated intake, window, completion, publication or HA state; it does not
 turn durable work back into the retired RAM pipeline. Recover with a verified
 matching source/image/schema and database/file backup, or a compatible fix-forward
 image. An old image alone cannot process this state safely. Inspect uncertain

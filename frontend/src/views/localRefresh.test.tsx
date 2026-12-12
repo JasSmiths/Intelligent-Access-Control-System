@@ -176,10 +176,10 @@ it("keeps the device save receipt after its authoritative read fails", async () 
   const bindings = vi.spyOn(api, "put").mockResolvedValue(device);
   compose(<AccessDevicesSettingsView kind="gate" title="Gates" icon={CircleDot} currentUser={admin} />);
   fireEvent.click(await screen.findByRole("button", { name: "Save Device" }));
-  await screen.findByText(/Device saved, but device data could not be refreshed.*Accepted: Device settings; Home Assistant binding; ESPHome binding/);
+  await screen.findByText(/Device saved, but device data could not be refreshed.*Accepted: Device settings\.$/);
   expect(screen.getByText("Device saved.")).toBeInTheDocument();
   expect(save).toHaveBeenCalledOnce();
-  expect(bindings).toHaveBeenCalledTimes(2); // The two confirmed provider bindings.
+  expect(bindings).not.toHaveBeenCalled();
 });
 for (const action of ["delete", "deactivate"] as const) {
   it(`keeps accepted user ${action} state after a failed list read`, async () => {

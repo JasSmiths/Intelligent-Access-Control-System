@@ -36,7 +36,6 @@ export function VisitorPassDetailsModal({
   const [activeTab, setActiveTab] = React.useState<"details" | "log">("details");
   const [logs, setLogs] = React.useState<VisitorPassLogEntry[]>([]);
   const [logsLoading, setLogsLoading] = React.useState(false);
-  const [logsLoaded, setLogsLoaded] = React.useState(false);
   const [logsError, setLogsError] = React.useState("");
   const [action, setAction] = React.useState<"cancel" | "delete" | null>(null);
   const [confirmAction, setConfirmAction] = React.useState<"cancel" | "delete" | null>(null);
@@ -45,7 +44,6 @@ export function VisitorPassDetailsModal({
   useModalFocus(modalRef, true, () => { if (action === null) onClose(); });
   const logsLoadSequenceRef = React.useRef(0);
   const logsLoadAbortRef = React.useRef<AbortController | null>(null);
-  const isDuration = visitorPass.pass_type === "duration";
   const canModify = !metadataError && (visitorPass.status === "active" || visitorPass.status === "scheduled");
   const vehicleValue = [visitorPass.vehicle_colour, visitorPass.vehicle_make].filter(Boolean).join(" ") || visitorPass.number_plate || "Vehicle details pending";
   const vehicleDetail = visitorPass.number_plate ? `Registration ${visitorPass.number_plate}` : "Plate pending";
@@ -78,7 +76,6 @@ export function VisitorPassDetailsModal({
       });
       if (controller.signal.aborted || logsLoadSequenceRef.current !== sequence) return;
       setLogs((current) => visitorPassLogsEqual(current, rows) ? current : rows);
-      setLogsLoaded(true);
     } catch (logError) {
       if (isAbortError(logError)) return;
       if (controller.signal.aborted || logsLoadSequenceRef.current !== sequence) return;
@@ -94,7 +91,7 @@ export function VisitorPassDetailsModal({
     }
   }, [visitorPass.id, visitorPass.updated_at]);
   const eventMatches = React.useCallback((event: RealtimeMessage) => isVisitorPassAuditLogEvent(event, visitorPass.id), [visitorPass.id]);
-  const loadLogs = useCoordinatedRead(readLogs, eventMatches, activeTab === "log");
+  useCoordinatedRead(readLogs, eventMatches, activeTab === "log");
 
   React.useEffect(() => {
     logsLoadSequenceRef.current += 1;
@@ -102,7 +99,6 @@ export function VisitorPassDetailsModal({
     setActiveTab("details");
     setLogs([]);
     setLogsError("");
-    setLogsLoaded(false);
   }, [visitorPass.id]);
 
   React.useEffect(() => () => {

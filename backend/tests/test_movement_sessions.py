@@ -6,7 +6,7 @@ import pytest
 
 from app.models.enums import AccessDecision, AccessDirection
 from app.modules.gate.base import GateState
-from app.modules.lpr.base import PlateRead
+from app.modules.lpr.base import PlateRead, normalize_registration_number
 from app.services.movement import sessions as movement_sessions_module
 from app.services.movement.sessions import (
     GATE_OBSERVATION_PAYLOAD_KEY,
@@ -139,7 +139,7 @@ def session_row(
         access_event=access_event,
         source=source,
         registration_number=registration_number,
-        normalized_registration_number=movement_sessions_module.normalize_registration_number(registration_number),
+        normalized_registration_number=normalize_registration_number(registration_number),
         started_at=started_at,
         last_seen_at=started_at,
         direction=direction,

@@ -5,7 +5,7 @@ from datetime import UTC, datetime, timedelta
 from functools import lru_cache
 from typing import Any
 
-from sqlalchemy import func, literal_column, or_, select
+from sqlalchemy import or_, select
 from sqlalchemy.exc import ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -19,13 +19,12 @@ from app.models import (
     LprIngestEvent,
     MovementSagaRecord,
     Vehicle,
-    VisitorPass,
 )
-from app.models.enums import MovementSagaState, VisitorPassStatus, VisitorPassType
+from app.models.enums import MovementSagaState
 from app.modules.gate.base import GateState
-from app.modules.lpr.base import PlateRead
+from app.modules.lpr.base import PlateRead, normalize_registration_number
 from app.services.access.completion_database import access_session
-from app.services.access.execution import AccessExecution, CollectedRecoveryEvidence
+from app.services.access.execution import AccessExecution
 from app.services.access.pipeline_contracts import (
     MAX_PLATE_READ_PROCESSING_ATTEMPTS,
     CoordinatorClaim,
@@ -47,6 +46,7 @@ from app.services.access.plate_matching import (
     PlateMatch,
     fuzzy_registration_pattern,
     match_candidates,
+    normalized_vehicle_plate,
 )
 from app.services.access.read_codec import read_from_ingest
 from app.services.access.reads import (
@@ -72,7 +72,10 @@ from app.services.access.reads import (
     _visitor_pass_candidate_kind,
     _webhook_trace_for_window,
 )
-from app.services.access.recovery_evidence_lane import RecoveryEvidenceLane
+from app.services.access.recovery_evidence_lane import (
+    CollectedRecoveryEvidence,
+    RecoveryEvidenceLane,
+)
 from app.services.access.recovery_queue import (
     RecoveryWindowParked,
     defer_related_read,
@@ -84,7 +87,6 @@ from app.services.durable_work import WorkReadiness, WorkTopic, WorkWake, work_w
 from app.services.event_bus import RealtimeEvent, event_bus
 from app.services.gate_controller import UnsupportedModuleError, get_gate_controller
 from app.services.gate_malfunctions import active_stuck_open_malfunction_at
-from app.services.leaderboard import get_leaderboard_service
 from app.services.lpr_ingest import (
     LPR_GATE_CAPTURE_TIMEOUT_SECONDS,
     LprIngestRepository,
@@ -102,7 +104,6 @@ from app.services.movement.sessions import (
     coerce_gate_state,
     datetime_from_payload,
     gate_observation_from_read,
-    normalize_registration_number,
     read_direction_hint,
 )
 from app.services.movement.sessions import (
@@ -127,6 +128,7 @@ from app.services.telemetry import (
     telemetry,
     write_audit_log,
 )
+from app.services.visitor_passes import get_visitor_pass_service
 
 logger = get_logger(__name__)
 
@@ -855,7 +857,6 @@ class AccessEventService:
             )
             if result is not None:
                 await session.commit()
-                get_leaderboard_service().wake()
 
     async def _recent_iacs_gate_open_command(
         self, session: AsyncSession, observed_at: datetime
@@ -891,35 +892,28 @@ class AccessEventService:
             return read
 
         raw_payload = dict(read.raw_payload or {})
+        best_match["detected_registration_number"] = read.registration_number
+        # A visitor's explicit plate takes precedence over a resident OCR guess.
+        if best_match["outcome"] == "corrected":
+            async with access_session(AsyncSessionLocal) as session:
+                if await get_visitor_pass_service().has_specific_match(
+                    session, registration_number=read.registration_number, occurred_at=read.captured_at
+                ):
+                    return read
         raw_payload[KNOWN_VEHICLE_PLATE_MATCH_PAYLOAD_KEY] = best_match
         return _plate_read_with_payload(
-            read, raw_payload, registration_number=str(best_match["registration_number"])
+            read, raw_payload, registration_number=best_match["registration_number"] or read.registration_number
         )
 
     async def _known_vehicle_match(self, candidates: tuple[str, ...], threshold: float) -> PlateMatch | None:
         if not candidates:
             return None
         async with access_session(AsyncSessionLocal) as session:
-            # These fixed SQL literals match the functional index even when PostgreSQL
-            # chooses a generic prepared plan. Plate candidates remain bound values.
-            normalized = func.upper(
-                func.regexp_replace(
-                    Vehicle.registration_number,
-                    literal_column("'[^A-Za-z0-9]'"),
-                    literal_column("''"),
-                    literal_column("'g'"),
-                )
-            )
-            exact = list(
-                (
-                    await session.scalars(
-                        select(Vehicle.registration_number).where(
-                            Vehicle.is_active.is_(True),
-                            normalized.in_(candidates),
-                        )
-                    )
-                ).all()
-            )
+            # Two separate matches are sufficient to establish ambiguity.
+            exact = (await session.scalars(
+                select(Vehicle.registration_number)
+                .where(normalized_vehicle_plate().in_(candidates)).limit(2)
+            )).all()
             if exact:
                 return match_candidates(candidates, exact, threshold)
             query = select(Vehicle.registration_number).where(Vehicle.is_active.is_(True))
@@ -1015,33 +1009,15 @@ class AccessEventService:
         if not plate:
             return read
 
-        async with access_session(AsyncSessionLocal) as session:
-            row = (
-                await session.execute(
-                    select(VisitorPass.id, VisitorPass.arrival_time)
-                    .where(
-                        (
-                            (VisitorPass.status == VisitorPassStatus.USED)
-                            | (
-                                (VisitorPass.pass_type == VisitorPassType.DURATION)
-                                & (VisitorPass.status == VisitorPassStatus.ACTIVE)
-                            )
-                        ),
-                        VisitorPass.number_plate == plate,
-                        VisitorPass.departure_time.is_(None),
-                        VisitorPass.arrival_time.is_not(None),
-                        VisitorPass.arrival_time <= read.captured_at,
-                    )
-                    .order_by(VisitorPass.arrival_time.desc(), VisitorPass.created_at.desc())
-                    .limit(1)
-                )
-            ).first()
-        if not row:
-            return read
-
-        visitor_pass_id, _arrival_time = row
         if _visitor_pass_candidate_kind(read) != "departure":
             return read
+        async with access_session(AsyncSessionLocal) as session:
+            departure = await get_visitor_pass_service().find_departure_pass(
+                session, occurred_at=read.captured_at, registration_number=plate, lock=False
+            )
+            if not departure:
+                return read
+            visitor_pass_id = departure.id
 
         raw_payload = dict(read.raw_payload or {})
         raw_payload[VISITOR_PASS_PLATE_MATCH_PAYLOAD_KEY] = {

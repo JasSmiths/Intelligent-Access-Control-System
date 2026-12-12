@@ -2,7 +2,7 @@ import hashlib
 import uuid
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from fastapi.responses import FileResponse
@@ -11,7 +11,7 @@ from sqlalchemy import Date, String, case, cast, func, literal, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.api.dependencies import current_user
+from app.api.dependencies import admin_user, current_user
 from app.api.v1.history import (
     HistoryPage,
     older_than,
@@ -23,7 +23,8 @@ from app.api.v1.history import (
 from app.core.task_lifecycle import drain_owned
 from app.db.session import AsyncSessionLocal, get_db_session
 from app.models import AccessEvent, Anomaly, User
-from app.models.enums import AccessDecision, AccessDirection, AnomalySeverity, AnomalyType
+from app.models.enums import AccessDecision, AccessDirection, AnomalySeverity, AnomalyType, UserRole
+from app.services.access.activity import ActivityDetail, activity_detail
 from app.services.access.event_reads import public_event_payload, public_event_query
 from app.services.access.window_candidates import (
     CandidateEvidenceConflict,
@@ -36,6 +37,7 @@ from app.services.action_confirmations import (
     create_action_confirmation,
     persist_confirmation_rejection,
 )
+from app.services.attention import ALERT_CONTEXT_PLATE, PLATE_ADMITTED, PLATE_DENIED, alert_message
 from app.services.event_bus import event_bus
 from app.services.expected_presence import expected_presence_summary_today, expected_presence_today
 from app.services.presence_reads import (
@@ -67,6 +69,7 @@ async def events_history(
     to: Annotated[str | None, Query()] = None,
     direction: AccessDirection | None = None,
     decision: AccessDecision | None = None,
+    category: Literal["attention"] | None = None,
 ) -> HistoryPage[dict[str, Any]]:
     zone = site_zone((await get_runtime_config()).site_timezone)
     start, end = range_boundary(from_, zone), range_boundary(to, zone)
@@ -77,7 +80,7 @@ async def events_history(
         "from": start,
         "to": end,
         "direction": direction,
-        "decision": decision,
+        "decision": decision, "category": category,
     }
     as_of, after_stamp, after_id = read_cursor(cursor, filters)
     query = public_event_query().where(AccessEvent.created_at <= as_of)
@@ -85,6 +88,11 @@ async def events_history(
         query = query.where(AccessEvent.occurred_at >= start)
     if end:
         query = query.where(AccessEvent.occurred_at < end)
+    if category == "attention":
+        query = query.where(select(Anomaly.id).where(
+            Anomaly.event_id == AccessEvent.id, Anomaly.resolved_at.is_(None),
+            Anomaly.anomaly_type == AnomalyType.OPERATIONAL,
+        ).exists())
     if direction:
         query = query.where(AccessEvent.direction == direction)
     if decision:
@@ -130,6 +138,14 @@ class AlertGroupConfirmationRequest(BaseModel):
     note: str | None = Field(default=None, max_length=1000)
 
 
+_ALERT_EVENT = selectinload(Anomaly.event).load_only(
+    AccessEvent.id, AccessEvent.registration_number, AccessEvent.snapshot_content_type,
+    AccessEvent.snapshot_path, AccessEvent.snapshot_captured_at, AccessEvent.snapshot_bytes,
+    AccessEvent.snapshot_width, AccessEvent.snapshot_height, AccessEvent.snapshot_camera,
+)
+_ALERT_RESOLVER = selectinload(Anomaly.resolved_by).load_only(User.id, User.username, User.full_name)
+
+
 def _alert_member_hash(ids: list[uuid.UUID]) -> str:
     return hashlib.sha256(",".join(sorted(str(item) for item in ids)).encode()).hexdigest()
 
@@ -155,8 +171,10 @@ async def _group_rows(
     ).astimezone(UTC)
     query = (
         select(Anomaly)
-        .options(selectinload(Anomaly.event))
+        .options(_ALERT_EVENT)
+        .outerjoin(Anomaly.event)
         .where(
+            func.coalesce(ALERT_CONTEXT_PLATE, AccessEvent.registration_number, "") == registration,
             Anomaly.anomaly_type == AnomalyType.UNAUTHORIZED_PLATE,
             Anomaly.resolved_at.is_(None),
             Anomaly.created_at >= start,
@@ -167,11 +185,7 @@ async def _group_rows(
     )
     if lock:
         query = query.with_for_update(of=Anomaly)
-    return [
-        row
-        for row in (await session.scalars(query)).all()
-        if _alert_registration_number(row) == registration
-    ]
+    return list((await session.scalars(query)).all())
 
 
 @router.post("/alerts/groups/confirmation")
@@ -182,7 +196,7 @@ async def confirm_alert_group(
 ) -> dict:
     if request.as_of.tzinfo is None or request.as_of > datetime.now(UTC):
         raise HTTPException(status_code=422, detail="Invalid alert history cutoff.")
-    timezone = _alert_timezone((await get_runtime_config()).site_timezone)
+    timezone = site_zone((await get_runtime_config()).site_timezone)
     rows = await _group_rows(session, request.group_id, request.as_of, timezone)
     ids = [row.id for row in rows]
     if len(ids) != request.count or _alert_member_hash(ids) != request.member_hash:
@@ -220,24 +234,22 @@ async def list_events(limit: Annotated[int, Query(ge=1, le=250)] = 50) -> list[d
     return [dict(public_event_payload(row)) for row in rows]
 
 
-@router.get("/events/{event_id}")
+@router.get("/events/{event_id}", response_model=ActivityDetail)
 async def event_detail(
     event_id: uuid.UUID,
-    _: Annotated[User, Depends(current_user)],
+    user: Annotated[User, Depends(current_user)],
     session: Annotated[AsyncSession, Depends(get_db_session)],
-) -> dict:
-    row = (await session.execute(
-        public_event_query().where(AccessEvent.id == event_id)
-    )).mappings().one_or_none()
-    if row is None:
+) -> ActivityDetail:
+    detail = await activity_detail(session, event_id, admin=user.role == UserRole.ADMIN)
+    if detail is None:
         raise HTTPException(status_code=404, detail="Event was not found.")
-    return dict(public_event_payload(row))
+    return detail
 
 
 @router.get("/events/{event_id}/candidates", response_model=CandidateEvidencePage)
 async def event_candidates(
     event_id: uuid.UUID,
-    _: Annotated[User, Depends(current_user)],
+    _: Annotated[User, Depends(admin_user)],
     session: Annotated[AsyncSession, Depends(get_db_session)],
     limit: Annotated[int, Query(ge=1, le=50)] = 50,
     cursor: Annotated[str | None, Query(max_length=1024)] = None,
@@ -313,7 +325,8 @@ async def list_presence() -> list[PresenceRow]:
 async def presence_summary(_: Annotated[User, Depends(current_user)]) -> PresenceSummary:
     session = AsyncSessionLocal()
     try:
-        return await presence_summary_in_session(session)
+        zone = site_zone((await get_runtime_config()).site_timezone)
+        return await presence_summary_in_session(session, timezone=zone)
     finally:
         await drain_owned(session.close())
 
@@ -347,14 +360,9 @@ async def list_alerts(
     limit: Annotated[int, Query(ge=1, le=250)] = 100,
 ) -> list[dict]:
     config = await get_runtime_config()
-    timezone = _alert_timezone(config.site_timezone)
+    timezone = site_zone(config.site_timezone)
     fetch_limit = min(limit * 5, 1000)
-    query = (
-        select(Anomaly)
-        .options(selectinload(Anomaly.event), selectinload(Anomaly.resolved_by))
-        .order_by(Anomaly.created_at.desc())
-        .limit(fetch_limit)
-    )
+    query = select(Anomaly).order_by(Anomaly.created_at.desc(), Anomaly.id.desc()).limit(fetch_limit)
     if status_filter == "open":
         query = query.where(Anomaly.resolved_at.is_(None))
     elif status_filter == "resolved":
@@ -365,11 +373,20 @@ async def list_alerts(
         query = query.where(Anomaly.anomaly_type == type_filter)
     if q:
         pattern = f"%{q.strip()}%"
-        query = query.where(
-            or_(Anomaly.message.ilike(pattern), cast(Anomaly.context, String).ilike(pattern))
+        query = query.outerjoin(Anomaly.event).where(
+            or_(Anomaly.message.ilike(pattern),
+                func.coalesce(ALERT_CONTEXT_PLATE, AccessEvent.registration_number).ilike(pattern))
         )
 
-    rows = (await session.scalars(query)).all()
+    # A busy day of unknown plates must not crowd an older unresolved command
+    # out of the dashboard. Both ordered reads are bounded before hydration.
+    if status_filter == "open" and not type_filter:
+        # Keep the fixed type visible to PostgreSQL on prepared statements.
+        priority = query.where(Anomaly.anomaly_type == literal(
+            AnomalyType.OPERATIONAL.name, literal_execute=True,
+        )).limit(limit)
+        query = select(Anomaly).from_statement(query.union_all(priority))
+    rows = (await session.scalars(query.options(_ALERT_EVENT, _ALERT_RESOLVER))).unique().all()
     items = _serialize_alerts(rows, timezone)
     return items[:limit]
 
@@ -387,7 +404,7 @@ async def alerts_history(
     limit: Annotated[int, Query(ge=1, le=250)] = 50,
     cursor: Annotated[str | None, Query(max_length=1024)] = None,
 ) -> HistoryPage[dict[str, Any]]:
-    timezone = _alert_timezone((await get_runtime_config()).site_timezone)
+    timezone = site_zone((await get_runtime_config()).site_timezone)
     start, end = range_boundary(from_, timezone), range_boundary(to, timezone)
     if start and end and start >= end:
         raise HTTPException(status_code=422, detail="History start must be before end.")
@@ -400,14 +417,7 @@ async def alerts_history(
         "to": end,
     }
     as_of, after_stamp, after_id = read_cursor(cursor, filters)
-    context_plate = case(
-        (
-            func.jsonb_typeof(Anomaly.context["registration_number"]) == "string",
-            func.nullif(Anomaly.context["registration_number"].astext, ""),
-        ),
-        else_=None,
-    )
-    plate = func.coalesce(context_plate, AccessEvent.registration_number, "")
+    plate = func.coalesce(ALERT_CONTEXT_PLATE, AccessEvent.registration_number, "")
     local_day = cast(func.timezone(timezone.key, Anomaly.created_at), Date)
     grouped = (Anomaly.anomaly_type == AnomalyType.UNAUTHORIZED_PLATE) & Anomaly.resolved_at.is_(
         None
@@ -428,8 +438,8 @@ async def alerts_history(
         pattern = f"%{filters['q']}%"
         display_message = case(
             (
-                Anomaly.anomaly_type == AnomalyType.UNAUTHORIZED_PLATE,
-                literal("Unauthorised Plate, Access Denied"),
+                (Anomaly.anomaly_type == AnomalyType.UNAUTHORIZED_PLATE) & (Anomaly.message != PLATE_ADMITTED),
+                literal(PLATE_DENIED),
             ),
             else_=Anomaly.message,
         )
@@ -437,7 +447,6 @@ async def alerts_history(
             plate.ilike(pattern),
             display_message.ilike(pattern),
             Anomaly.message.ilike(pattern),
-            cast(Anomaly.context, String).ilike(pattern),
             cast(Anomaly.anomaly_type, String).ilike(pattern),
         )
     columns = [
@@ -486,7 +495,7 @@ async def alerts_history(
     member_query = (
         select(Anomaly)
         .outerjoin(AccessEvent, Anomaly.event_id == AccessEvent.id)
-        .options(selectinload(Anomaly.event), selectinload(Anomaly.resolved_by))
+        .options(_ALERT_EVENT, _ALERT_RESOLVER)
         .where(Anomaly.created_at <= as_of, group_key.in_(selected_keys))
     )
     if status_filter == "open":
@@ -551,12 +560,15 @@ async def action_alerts(
     rows = (
         await session.scalars(
             select(Anomaly)
-            .options(selectinload(Anomaly.event), selectinload(Anomaly.resolved_by))
+            .options(_ALERT_EVENT, _ALERT_RESOLVER)
             .where(Anomaly.id.in_(alert_ids))
             .order_by(Anomaly.id)
             .with_for_update(of=Anomaly)
         )
     ).all()
+    if any(row.anomaly_type == AnomalyType.OPERATIONAL for row in rows) and actor.role != UserRole.ADMIN:
+        await session.rollback()
+        raise HTTPException(status_code=403, detail="Only an Admin can change an operational alert.")
     if len(rows) != len(alert_ids):
         await session.rollback()
         raise HTTPException(
@@ -564,7 +576,7 @@ async def action_alerts(
         )
     if request.group_id:
         registration, local_date = _group_identity(request.group_id)
-        timezone = _alert_timezone((await get_runtime_config()).site_timezone)
+        timezone = site_zone((await get_runtime_config()).site_timezone)
         if any(
             row.resolved_at is not None
             or row.anomaly_type != AnomalyType.UNAUTHORIZED_PLATE
@@ -643,13 +655,13 @@ async def alert_detail(
 ) -> dict:
     row = await session.scalar(
         select(Anomaly)
-        .options(selectinload(Anomaly.event), selectinload(Anomaly.resolved_by))
+        .options(_ALERT_EVENT, _ALERT_RESOLVER)
         .where(Anomaly.id == alert_id)
     )
     if not row:
         raise HTTPException(status_code=404, detail="Alert was not found.")
     if _should_group_unknown_plate(row):
-        timezone = _alert_timezone((await get_runtime_config()).site_timezone)
+        timezone = site_zone((await get_runtime_config()).site_timezone)
         group_id = f"group:unauthorized_plate:{row.created_at.astimezone(timezone).date().isoformat()}:{_alert_registration_number(row)}"
         as_of = datetime.now(UTC)
         rows = await _group_rows(session, group_id, as_of, timezone)
@@ -659,13 +671,6 @@ async def alert_detail(
             )
         return {**_serialize_alerts(rows, timezone)[0], "as_of": as_of.isoformat()}
     return _serialize_alert(row)
-
-
-def _alert_timezone(value: str | None) -> ZoneInfo:
-    try:
-        return ZoneInfo(value or "Europe/London")
-    except ZoneInfoNotFoundError:
-        return ZoneInfo("UTC")
 
 
 def _serialize_alerts(rows: list[Anomaly], timezone: ZoneInfo) -> list[dict]:
@@ -685,6 +690,8 @@ def _serialize_alerts(rows: list[Anomaly], timezone: ZoneInfo) -> list[dict]:
         last_seen = ordered[-1].created_at
         count = len(ordered)
         snapshot = _latest_alert_snapshot(ordered)
+        outcomes = {alert_message(row) for row in ordered}
+        description = next(iter(outcomes)) if len(outcomes) == 1 else "Unauthorised Plate, Both Denied and Admitted Externally"
         items.append(
             {
                 "id": f"group:unauthorized_plate:{local_date}:{registration}",
@@ -694,7 +701,7 @@ def _serialize_alerts(rows: list[Anomaly], timezone: ZoneInfo) -> list[dict]:
                 "type": AnomalyType.UNAUTHORIZED_PLATE.value,
                 "severity": AnomalySeverity.WARNING.value,
                 "status": "open",
-                "message": "Unauthorised Plate, Access Denied",
+                "message": description,
                 "registration_number": registration,
                 "event_id": str(ordered[-1].event_id) if ordered[-1].event_id else None,
                 "count": count,
@@ -712,7 +719,10 @@ def _serialize_alerts(rows: list[Anomaly], timezone: ZoneInfo) -> list[dict]:
             }
         )
 
-    return sorted(items, key=lambda item: item["last_seen_at"] or item["created_at"], reverse=True)
+    return sorted(items, key=lambda item: (
+        item["status"] == "open" and item["type"] == AnomalyType.OPERATIONAL.value,
+        item["last_seen_at"] or item["created_at"], item["id"],
+    ), reverse=True)
 
 
 def _serialize_alert(row: Anomaly) -> dict:
@@ -725,7 +735,7 @@ def _serialize_alert(row: Anomaly) -> dict:
         "type": row.anomaly_type.value,
         "severity": _alert_display_severity(row).value,
         "status": "resolved" if row.resolved_at else "open",
-        "message": _alert_display_message(row),
+        "message": alert_message(row),
         "registration_number": _alert_registration_number(row),
         "count": 1,
         "local_date": None,
@@ -750,12 +760,6 @@ def _alert_display_severity(row: Anomaly) -> AnomalySeverity:
     if row.anomaly_type == AnomalyType.UNAUTHORIZED_PLATE:
         return AnomalySeverity.WARNING
     return row.severity
-
-
-def _alert_display_message(row: Anomaly) -> str:
-    if row.anomaly_type == AnomalyType.UNAUTHORIZED_PLATE:
-        return "Unauthorised Plate, Access Denied"
-    return row.message
 
 
 def _alert_registration_number(row: Anomaly) -> str:

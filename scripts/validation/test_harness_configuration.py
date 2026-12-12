@@ -120,7 +120,7 @@ class TypeCoverageTests(unittest.TestCase):
                 destination = root / 'backend' / relative
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(ROOT / 'backend' / relative, destination)
-            for package in ('directory', 'workflows'):
+            for package in ('directory', 'workflows', 'access'):
                 module = f'app/services/{package}/new_owner.py'
                 (root / 'backend' / module).write_text('def example() -> int: return 1\n')
                 classified, errors = classified_modules(root)
@@ -151,6 +151,13 @@ class TypeCoverageTests(unittest.TestCase):
         for owners in cases:
             with self.subTest(owners=owners), self.assertRaises(ValueError):
                 type_commands(ROOT, owners)
+
+    def test_only_explicit_database_suffixes_auto_register(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for name in ('test_new_persistence.py', 'test_new_upgrade.py', 'test_unknown.py'):
+                (Path(directory) / name).touch()
+            self.assertEqual(recovery_checks.database_suites(Path(directory)), [
+                'scripts/validation/test_new_persistence.py', 'scripts/validation/test_new_upgrade.py'])
 
     def test_unclassified_suite_and_missing_helpers_are_rejected(self):
         omitted = recovery_checks.PERSISTENCE_TESTS[0]
@@ -304,6 +311,15 @@ class FocusedSelectionTests(unittest.TestCase):
                 self.assertEqual(recovery_checks.schema_checks(args), [])
                 self.assertFalse(args.database_restore)
 
+    def test_contract_nodes_are_focused_unit_targets(self):
+        path = 'backend/tests/contracts/test_workflow_contracts.py'
+        node = path + '::test_example'
+        args = arguments(['--test', node, '--allow-downloads'])
+        self.assertEqual(args.targets, {path: [node]})
+        self.assertEqual(recovery_checks.persistence_checks(args), [])
+        with self.assertRaises(SystemExit), patch('sys.stderr', new_callable=io.StringIO):
+            arguments(['--test', path.replace('contracts/', 'contracts/../'), '--allow-downloads'])
+
     def test_missing_draft_targets_cannot_start_a_full_run(self):
         for deps in (['--allow-downloads'], ['--reuse-dependencies', '/prior']):
             with self.subTest(deps=deps), patch('sys.stderr', new_callable=io.StringIO) as error:
@@ -452,11 +468,29 @@ class IsolatedCommandTests(unittest.TestCase):
         for name in ['backend-tests', 'frontend-tests', 'suite-002', 'schema-check-1']:
             self.assertNotIn(name, commands)
 
+    def test_python_only_preparation_checks_exact_locks_and_cannot_supply_full(self):
+        from validate import verify_dependency_manifests
+        self.harness.args = arguments(['--test', 'backend/tests/test_plate_lookup.py', '--allow-downloads'])
+        self.harness.snapshot = ROOT
+        with patch.object(self.harness, 'check') as checks:
+            deps, js = self.harness.dependencies({'backend': self.images['backend']})
+        self.assertEqual([c.args[0] for c in checks.call_args_list],
+                         ['python-dependencies', 'python-lock-check', 'python-identity', 'uv-identity'])
+        self.assertFalse(js.exists())
+        (deps / '.venv').mkdir()
+        verify_dependency_manifests(ROOT, self.run, frontend=False)
+        with self.assertRaises(ValueError):
+            verify_dependency_manifests(ROOT, self.run)
+        (deps / 'uv.lock').write_text('drift')
+        with self.assertRaises(ValueError):
+            verify_dependency_manifests(ROOT, self.run, frontend=False)
+
     def test_focused_unit_skips_database_and_broad_checks(self):
         self.harness.args = arguments(['--test', 'backend/tests/test_plate_lookup.py', '--allow-downloads'])
         self.execute()
         commands = {name: cmd for name, cmd, _ in self.calls}
         self.assertIn('/workspace/backend/tests/test_plate_lookup.py', commands['focused-unit-tests'])
+        self.assertEqual(set(json.loads((self.run / 'images.json').read_text())), {'backend'})
         self.assertNotIn('postgres-start', commands)
         self.assertNotIn('backend-tests', commands)
 

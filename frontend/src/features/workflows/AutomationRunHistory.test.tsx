@@ -91,7 +91,7 @@ it("aborts pagination on refresh and ignores a late older-page result", async ()
   const staleId = "20000000-0000-4000-8000-000000000002";
   vi.mocked(workflowApi.getAutomationRuns).mockResolvedValueOnce({ ...page, next_cursor: cursor })
     .mockReturnValueOnce(older.promise).mockResolvedValueOnce(page);
-  const view = render(<AutomationRunHistory {...props} />);
+  render(<AutomationRunHistory {...props} />);
   fireEvent.click(await screen.findByRole("button", { name: "Load older runs" }));
   const signal = vi.mocked(workflowApi.getAutomationRuns).mock.calls[1][1]!.signal!;
   expect(workflowApi.getAutomationRuns).toHaveBeenLastCalledWith(cursor, { signal });

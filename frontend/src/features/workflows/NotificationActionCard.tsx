@@ -8,7 +8,7 @@ import type { NotificationAction, NotificationActionableOption, NotificationEndp
 import { notificationChannelMeta } from "../../lib/notifications";
 import { matchesSearchText } from "./model";
 import { bindNewRecipientReferences, notificationRecipientsNeedReview, concreteNotificationEndpoints, normalizeGateMalfunctionStages, normalizeNotificationActionable, normalizeNotificationMedia, notificationActionTargetChips, variableRecipientChoices } from "./notificationModel";
-import { PlainTemplateEditor, SafeVariableRichTextEditor } from "./TemplateEditor";
+import { SafeVariableRichTextEditor } from "./TemplateEditor";
 
 export function NotificationActionCard({
   action,

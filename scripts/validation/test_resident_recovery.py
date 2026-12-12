@@ -16,7 +16,7 @@ import pytest_asyncio
 from sqlalchemy import func, select, text, update
 
 from app.db.session import AsyncSessionLocal
-from app.models import (AccessEvent, MissedExitRecoveryAttempt, MovementSagaRecord, NotificationActionContext,
+from app.models import (AccessEvent, Anomaly, NotificationRule, MissedExitRecoveryAttempt, MovementSagaRecord, NotificationActionContext,
                         NotificationRun, Person, ResidentRecoveryJourney, Vehicle, LprIngestEvent)
 from app.models.enums import AccessDecision, AccessDirection, MovementSagaState, TimingClassification
 from app.services import resident_recovery as recovery
@@ -48,7 +48,7 @@ def target_plan():
 @pytest_asyncio.fixture(autouse=True)
 async def resources(isolated_resources, monkeypatch):
     async with AsyncSessionLocal() as session:
-        await session.execute(text("TRUNCATE people, access_events, movement_sagas, notification_action_contexts, notification_runs CASCADE"))
+        await session.execute(text("TRUNCATE people, access_events, movement_sagas, notification_rules, notification_action_contexts, notification_runs CASCADE"))
         await session.commit()
     runtime = config()
     monkeypatch.setattr(recovery, "get_runtime_config_for_session", AsyncMock(return_value=runtime))
@@ -356,9 +356,20 @@ async def test_expiry_notice_is_scheduled_revocable_and_information_only(resourc
             person.missed_exit_recovery_expiry_notify_service = None
         scheduled = await session.get(NotificationRun, run.id)
         scheduled.not_before = expiry
+        session.add(NotificationRule(name="Needs review", trigger_event="needs_attention",
+                                     conditions=[], actions=[{"type": "in_app"}], is_active=True))
         await session.commit()
+        assert await recovery.expire_pending_approvals(session) == int(change != "answered")
+        await session.commit()
+        assert await recovery.expire_pending_approvals(session) == 0
         assert await recovery.authorize_mobile_output(session, run.context, run.id, action) == expected
     assert await store.claim(run.id) is not None
+    issues = await rows(Anomaly)
+    assert len(issues) == int(change != "answered")
+    if issues:
+        assert issues[0].context["problem"] == "recovery"
+        (notice,) = [n for n in await rows(NotificationRun) if n.trigger_event == "needs_attention"]
+        assert notice.context["attention_covered_mobile"] == action["target"]
 
 
 async def test_repeat_read_shares_approval_device_and_single_expiry_notice(resources):

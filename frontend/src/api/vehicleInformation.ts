@@ -1,4 +1,5 @@
-import { api, createActionConfirmation, type ApiRequestOptions } from "./client";
+import { api, type ApiRequestOptions } from "./client";
+import { confirmedPost, type MutationStartGuard } from "./confirmed";
 import type { Vehicle } from "./types";
 
 export type ProviderOutcome = {
@@ -51,14 +52,11 @@ export type MotHistoryPage = {
 export function lookupVehicleInformation(registration: string, options: ApiRequestOptions = {}) {
   return api.post<VehicleInformation>("/api/v1/integrations/vehicles/lookup", { registration_number: registration }, options);
 }
-export async function refreshVehicleInformation(vehicle: Vehicle, options: ApiRequestOptions = {}) {
-  const confirmation = await createActionConfirmation("vehicle.information_refresh", { vehicle_id: vehicle.id }, {
+export async function refreshVehicleInformation(vehicle: Vehicle, beforeWrite: MutationStartGuard) {
+  return confirmedPost<Vehicle>(`/api/v1/vehicles/${vehicle.id}/refresh-information`, "vehicle.information_refresh", { vehicle_id: vehicle.id }, {
     target_entity: "Vehicle", target_id: vehicle.id, target_label: vehicle.registration_number,
     reason: "Refresh vehicle information"
-  });
-  return api.post<Vehicle>(`/api/v1/vehicles/${vehicle.id}/refresh-information`, {
-    confirmation_token: confirmation.confirmation_token
-  }, options);
+  }, {}, beforeWrite);
 }
 export function readMotHistory(vehicleId: string, cursor: string | null, options: ApiRequestOptions = {}) {
   const query = new URLSearchParams({ limit: "10" });

@@ -28,6 +28,7 @@ from app.services import maintenance_state
 from app.services import telemetry as telemetry_owner
 from app.services.access_device_commands import AccessDeviceCommandJournal, device_command_receipt
 from app.services.access_devices import AccessDeviceService
+from test_support.users import synthetic_user
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.skipif(
     os.environ.get("IACS_RECOVERY_PROBES") != "synthetic-only", reason="requires explicit isolated PostgreSQL recovery run")]
@@ -536,7 +537,7 @@ async def test_service_replay_after_terminal_device_deletion_returns_original_re
     first = await service.command_device(persisted.key, "open", "synthetic", bypass_schedule=True,
         intent_id=intent, idempotency_key=intent, target_plan=plan)
     assert first.verified and first.accepted and len(provider.calls) == 1
-    await service.delete_device(str(persisted.id))
+    await service.delete_device(str(persisted.id), user=await synthetic_user())
     replay = await service.command_device(persisted.key, "open", "synthetic replay", bypass_schedule=True,
         intent_id=intent, idempotency_key=intent, target_plan=plan)
     assert replay.metadata["command_id"] == first.metadata["command_id"]

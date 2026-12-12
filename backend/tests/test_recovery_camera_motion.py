@@ -10,6 +10,12 @@ from app.modules.unifi_protect.client import ProtectMedia
 from app.services.access import recovery_camera as camera
 
 
+@pytest.fixture(autouse=True)
+def enabled(monkeypatch):
+    config = SimpleNamespace(llm_provider="openai", automatic_openai_analysis_enabled=True, openai_api_key="synthetic")
+    monkeypatch.setattr(camera, "get_fresh_runtime_config", AsyncMock(return_value=config))
+
+
 @pytest.mark.parametrize("motion,earlier,later,last_plate,expected", [
     ("exit", [.1, .1, .8, .8], [.2, .2, .6, .6], "ABC123", "exit"),
     ("entry", [.2, .2, .6, .6], [.1, .1, .8, .8], "ABC123", "entry"),
@@ -48,7 +54,7 @@ async def test_duplicate_recording_never_calls_vision(monkeypatch):
     monkeypatch.setattr(camera, "get_unifi_protect_service", lambda: SimpleNamespace(
         direction_frames=AsyncMock(return_value=(frame, frame))))
     model = AsyncMock()
-    monkeypatch.setattr(camera.OpenAIResponsesProvider, "analyze_images", model)
+    monkeypatch.setattr(camera, "analyze_automatic_frames", model)
     result = await camera.recovery_camera(SimpleNamespace(captured_at=datetime.now(UTC)), None)
     assert result["reason"] == "identical_recorded_frames"
     model.assert_not_awaited()

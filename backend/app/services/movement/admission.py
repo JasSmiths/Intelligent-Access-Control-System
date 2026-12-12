@@ -22,8 +22,7 @@ from app.models import (
     VisitorPassReservationRecord,
 )
 from app.models.enums import AccessDecision, AccessDirection, MovementSagaState
-from app.modules.dvla.vehicle_enquiry import normalize_registration_number
-from app.modules.lpr.base import PlateRead
+from app.modules.lpr.base import PlateRead, normalize_registration_number
 from app.services.access.authorization import (
     RecognitionAuthorizationDenied,
     recognition_origin_for_event,
@@ -31,6 +30,7 @@ from app.services.access.authorization import (
 from app.services.access.pipeline_contracts import EvidenceReference
 from app.services.access.publication import mark_public_event_changed_in_session
 from app.services.access_device_commands import AccessDeviceCommandJournal
+from app.services.attention import Problem, resolve_problem
 from app.services.ha_presence_contracts import HaPresenceReservation
 from app.services.ha_presence_reservations import reserve_all_in_session
 from app.services.movement.presence import PresenceTransition, apply_eligible_event_in_session
@@ -273,6 +273,9 @@ async def finalize_in_session(
     }
     if parent is not None:
         from app.services.access.delivery import reserve_gate_outcome_outputs
+
+        if before[4] and before[0] == "pending" and not (before[1] or {}).get("gate_command_id"):
+            await resolve_problem(session, Problem.GATE, saga.id, "A gate receipt was recorded.")
 
         await reserve_gate_outcome_outputs(
             session, event=event, parent=parent, receipt=gate_receipt

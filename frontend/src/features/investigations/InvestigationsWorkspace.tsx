@@ -7,12 +7,14 @@ import { useEpisodeDetails, useInvestigationData, useInvestigationQueryState } f
 import { activeFilterCount } from "./query";
 import { EMPTY_FILTER_CATALOG } from "./types";
 
-export function InvestigationsWorkspace() {
+export function InvestigationsWorkspace({ initialId }: { initialId?: string | null }) {
   const { query, committedQuery, updateQuery, resetQuery } = useInvestigationQueryState();
   const data = useInvestigationData(committedQuery);
   const timezone = data.page?.site_timezone || data.overview?.site_timezone || data.filters?.site_timezone || "UTC";
   const episodeDetails = useEpisodeDetails();
-  const [selectedEpisodeId, setSelectedEpisodeId] = React.useState<string>();
+  const [selectedEpisodeId, setSelectedEpisodeId] = React.useState(initialId || undefined);
+  const { load } = episodeDetails;
+  React.useEffect(() => { if (initialId) void load(initialId); }, [initialId, load]);
   const [focusedEvidenceId, setFocusedEvidenceId] = React.useState<string>();
   const hasFilters = activeFilterCount(committedQuery) > 0;
 

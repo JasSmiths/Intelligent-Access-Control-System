@@ -3,6 +3,7 @@
 import asyncio
 import importlib.util
 import os
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -797,3 +798,98 @@ async def test_attempted_retired_notification_keeps_frozen_payload_during_recove
     expected[0]["state"] = "unknown"
     assert held.status == "review_required" and held.delivery_plan == expected
     assert held.review_reason == "provider_outcome_unknown"
+
+
+@pytest.mark.parametrize("method", ["manual", "observation", "early", "final", "exhausted"])
+async def test_gate_resolution_reserves_once_before_publication(monkeypatch, method):
+    from app.models import GateMalfunctionState, GateMalfunctionNotificationOutbox, GateMalfunctionTimelineEvent
+    from app.models.enums import GateMalfunctionStatus
+    from app.modules.gate.base import GateState
+    from app.services import gate_malfunctions as gates
+
+    now = datetime.now(UTC)
+    key = "cover.synthetic_" + uuid.uuid4().hex
+    token = uuid.uuid4().hex
+    service = gates.GateMalfunctionService()
+    row = GateMalfunctionState(gate_entity_id=key, opened_at=now - timedelta(hours=4), declared_at=now,
+        attempt_claim_token=token, fix_attempts_count=max(gates.ATTEMPT_OFFSETS_SECONDS)-1)
+    async with AsyncSessionLocal() as session:
+        session.add(row)
+        await session.commit()
+    snapshot = gates.GateSnapshot(key, "Fixture", GateState.CLOSED, now, now)
+    stage = "fubar" if method == "exhausted" else "resolved"
+    status = GateMalfunctionStatus.FUBAR if method == "exhausted" else GateMalfunctionStatus.RESOLVED
+    published = []
+    async def observe_commit(kind, _payload):
+        async with AsyncSessionLocal() as session:
+            assert (await session.get(GateMalfunctionState, row.id)).status == status
+            outbox, = list((await session.scalars(select(GateMalfunctionNotificationOutbox).where(
+                GateMalfunctionNotificationOutbox.malfunction_id == row.id))).all())
+            assert (outbox.stage, outbox.trigger, outbox.status, outbox.recovery_version) == (
+                stage, gates.GATE_MALFUNCTION_EVENT_TYPE, "pending", 1)
+            assert outbox.severity == ("info" if stage == "resolved" else "critical")
+            stages = (await session.scalars(select(GateMalfunctionTimelineEvent.notification_trigger).where(
+                GateMalfunctionTimelineEvent.malfunction_id == row.id,
+                GateMalfunctionTimelineEvent.kind == "notification_requested"))).all()
+            assert list(stages) == [stage]
+        published.append(kind)
+    monkeypatch.setattr(gates.event_bus, "publish", observe_commit)
+    send = AsyncMock(side_effect=AssertionError("No delivery inside a state transition"))
+    monkeypatch.setattr(service, "_process_notification_id", send)
+    if method == "manual":
+        await service.override(row.id, action="mark_resolved", reason="Fixture", actor="Fixture", confirm=True)
+    elif method == "early":
+        await service._finalize_claimed_resolution(row.id, claim_token=token, snapshot=snapshot, reason="Fixture")
+    elif method == "observation":
+        await service._resolve_for_closed_gate(snapshot, reason="Recorded closed")
+    else:
+        await service._finalize_claimed_attempt(row.id, claim_token=token, actor="Fixture",
+            manual=False, accepted=True, detail="Fixture", state="closed" if method == "final" else "open",
+            after_attempt=snapshot if method == "final" else None)
+    if stage == "resolved":
+        await service._resolve_for_closed_gate(snapshot, reason="Repeated")
+        assert published.count("gate_malfunction.resolved") == 1
+    assert published.count("gate_malfunction.updated") == 1
+    send.assert_not_awaited()
+
+
+async def test_gate_resolution_and_notice_roll_back_together(monkeypatch):
+    from app.models import GateMalfunctionState, GateMalfunctionNotificationOutbox
+    from app.models.enums import GateMalfunctionStatus
+    from app.services import gate_malfunctions as gates
+
+    now = datetime.now(UTC)
+    service = gates.GateMalfunctionService()
+    row = GateMalfunctionState(gate_entity_id="cover.test_" + uuid.uuid4().hex, opened_at=now, declared_at=now)
+    async with AsyncSessionLocal() as session:
+        session.add(row)
+        await session.commit()
+    monkeypatch.setattr(service, "_update_trace", AsyncMock(side_effect=RuntimeError("interrupted")))
+    with pytest.raises(RuntimeError, match="interrupted"):
+        await service.override(row.id, action="mark_resolved", reason="Fixture", actor="Fixture", confirm=True)
+    async with AsyncSessionLocal() as session:
+        assert (await session.get(GateMalfunctionState, row.id)).status == GateMalfunctionStatus.ACTIVE
+        assert not await session.scalar(select(GateMalfunctionNotificationOutbox.id).where(
+            GateMalfunctionNotificationOutbox.malfunction_id == row.id))
+
+
+async def test_gate_milestones_share_one_outbox_per_stage():
+    from app.models import GateMalfunctionState, GateMalfunctionNotificationOutbox
+    from app.services import gate_malfunctions as gates
+
+    now = datetime.now(UTC)
+    service = gates.GateMalfunctionService()
+    row = GateMalfunctionState(gate_entity_id="cover.test_" + uuid.uuid4().hex, opened_at=now, declared_at=now)
+    async with AsyncSessionLocal() as session:
+        session.add(row)
+        await session.flush()
+        await service._reserve_notification(session, row, "initial", "Fixture", "warning", now)
+        await session.commit()
+    for minutes in (31, 61, 121, 121):
+        await service._send_due_milestones(now + timedelta(minutes=minutes))
+    async with AsyncSessionLocal() as session:
+        work = (await session.scalars(select(GateMalfunctionNotificationOutbox).where(
+            GateMalfunctionNotificationOutbox.malfunction_id == row.id)
+            .order_by(GateMalfunctionNotificationOutbox.occurred_at))).all()
+        assert [(item.stage, item.severity) for item in work] == [
+            ("initial", "warning"), ("30m", "warning"), ("60m", "critical"), ("2hrs", "critical")]

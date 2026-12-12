@@ -18,10 +18,10 @@ assert '@127.0.0.1:5432/iacs_validation_' in os.environ.get('IACS_DATABASE_URL',
 
 from app.api.dependencies import admin_user
 from app.api.v1 import access, action_confirmations, events
-from app.api.v1.history import range_boundary, read_cursor, site_zone
+from test_support.users import synthetic_user
 from app.api.v1.events import AlertActionRequest, AlertGroupConfirmationRequest
 from app.db.session import AsyncSessionLocal, engine
-from app.models import AccessEvent, Anomaly, AuditLog, MovementSagaRecord, User
+from app.models import AccessEvent, Anomaly, AuditLog, MovementSagaRecord
 from app.models.enums import (AccessDecision, AccessDirection, AnomalySeverity, AnomalyType,
                              MovementSagaState, TimingClassification, UserRole)
 from app.services import action_confirmations as confirmation_owner
@@ -38,15 +38,6 @@ async def _isolated_owner(monkeypatch):
 
 async def _site_config():
     return SimpleNamespace(site_timezone='Europe/London')
-
-
-async def _user(role=UserRole.ADMIN) -> User:
-    actor = User(username='synthetic-history-' + uuid4().hex, full_name='History Reviewer',
-                 password_hash='unused', role=role, is_active=True)
-    async with AsyncSessionLocal() as session:
-        session.add(actor)
-        await session.commit()
-    return actor
 
 
 async def _alert(plate: str, stamp: datetime) -> Anomaly:
@@ -67,7 +58,7 @@ async def _page(actor, cursor=None, *, limit=50, q=None):
 
 
 async def test_group_over_200_freezes_exact_members_and_later_arrivals() -> None:
-    actor = await _user()
+    actor = await synthetic_user()
     plate = 'H' + uuid4().hex[:9].upper()
     now = datetime.now(UTC)
     stamp = now - timedelta(seconds=15)
@@ -109,7 +100,7 @@ async def test_group_over_200_freezes_exact_members_and_later_arrivals() -> None
 
 
 async def test_group_prepare_rejects_changed_membership_and_generic_forgery() -> None:
-    actor = await _user()
+    actor = await synthetic_user()
     plate = 'H' + uuid4().hex[:9].upper()
     await _alert(plate, datetime.now(UTC) - timedelta(seconds=5))
     page = await _page(actor, q=plate)
@@ -134,7 +125,7 @@ async def test_group_prepare_rejects_changed_membership_and_generic_forgery() ->
 
 
 async def test_group_audit_failure_rolls_back_all_members_and_confirmation(monkeypatch) -> None:
-    actor = await _user()
+    actor = await synthetic_user()
     plate = 'H' + uuid4().hex[:9].upper()
     await _alert(plate, datetime.now(UTC) - timedelta(seconds=5))
     page = await _page(actor, q=plate)
@@ -164,7 +155,7 @@ async def test_group_audit_failure_rolls_back_all_members_and_confirmation(monke
 
 
 async def test_event_and_movement_history_keyset_ties_and_new_arrival_cutoff() -> None:
-    actor = await _user()
+    actor = await synthetic_user()
     plate = 'H' + uuid4().hex[:9].upper()
     stamp = datetime.now(UTC) - timedelta(days=1)
     event_ids = []
@@ -225,7 +216,7 @@ async def test_event_and_movement_history_keyset_ties_and_new_arrival_cutoff() -
 
 
 async def test_alert_history_display_severity_and_older_member_search() -> None:
-    actor = await _user()
+    actor = await synthetic_user()
     plate = 'H' + uuid4().hex[:9].upper()
     old = datetime.now(UTC) - timedelta(minutes=2)
     async with AsyncSessionLocal() as session:
@@ -252,9 +243,30 @@ async def test_alert_history_display_severity_and_older_member_search() -> None:
         assert any(item['registration_number'] == plate for item in displayed.items)
 
 
+async def test_public_alert_results_distinguish_external_admission_and_do_not_search_hidden_context():
+    actor = await synthetic_user(UserRole.STANDARD)
+    plate = "EX" + uuid4().hex[:9].upper()
+    tag = uuid4().hex
+    stamp = (datetime.now(UTC) - timedelta(days=1)).replace(hour=10)
+    external = Anomaly(anomaly_type=AnomalyType.UNAUTHORIZED_PLATE, severity=AnomalySeverity.WARNING,
+                       message="Unauthorised Plate, Admitted Externally", created_at=stamp,
+                       context={"registration_number": plate, "external_admission": {"mode": "arrival", "detail": tag}})
+    async with AsyncSessionLocal() as session:
+        session.add(external)
+        await session.commit()
+        assert not (await _page(actor, q=tag)).items
+        assert not await events.list_alerts(actor, session, q=tag)
+        [only] = (await _page(actor, q=plate)).items
+        assert only["message"] == external.message
+        await _alert(plate, stamp + timedelta(seconds=30))
+        combined = await events.alert_detail(external.id, actor, session)
+        assert combined["count"] == 2
+        assert "Denied" in combined["message"] and "Admitted Externally" in combined["message"]
+
+
 async def test_group_target_actor_expiry_and_concurrent_single_use() -> None:
-    actor = await _user()
-    other = await _user()
+    actor = await synthetic_user()
+    other = await synthetic_user()
     plate = 'H' + uuid4().hex[:9].upper()
     await _alert(plate, datetime.now(UTC) - timedelta(seconds=5))
     page = await _page(actor, q=plate)
@@ -305,7 +317,7 @@ async def test_group_target_actor_expiry_and_concurrent_single_use() -> None:
 
 
 async def test_blank_plate_group_is_resolvable() -> None:
-    actor = await _user(UserRole.STANDARD)
+    actor = await synthetic_user(UserRole.STANDARD)
     row = Anomaly(anomaly_type=AnomalyType.UNAUTHORIZED_PLATE, severity=AnomalySeverity.WARNING,
                   message='Synthetic legacy missing plate', context={}, created_at=datetime.now(UTC) - timedelta(seconds=5))
     async with AsyncSessionLocal() as session:
@@ -330,7 +342,7 @@ async def test_blank_plate_group_is_resolvable() -> None:
 
 
 async def test_alert_history_pages_over_250_logical_groups_with_timestamp_ties() -> None:
-    actor = await _user()
+    actor = await synthetic_user()
     marker = 'H' + uuid4().hex[:6].upper()
     stamp = datetime.now(UTC) - timedelta(days=1)
     async with AsyncSessionLocal() as session:
@@ -353,7 +365,7 @@ async def test_alert_history_pages_over_250_logical_groups_with_timestamp_ties()
 
 
 async def test_local_date_range_is_inclusive_start_exclusive_end_across_dst() -> None:
-    actor = await _user()
+    actor = await synthetic_user()
     plate = 'H' + uuid4().hex[:9].upper()
     # Europe/London spring day is 23 hours: 00:00 UTC inclusive to 23:00 UTC exclusive.
     await _alert(plate, datetime(2026, 3, 29, 0, 0, tzinfo=UTC))
@@ -368,19 +380,26 @@ async def test_local_date_range_is_inclusive_start_exclusive_end_across_dst() ->
         assert len(next_day.items) == 1 and next_day.items[0]['count'] == 1
 
 
-def test_local_history_boundaries_cover_dst_and_cursor_validation() -> None:
-    zone = site_zone('Europe/London')
-    spring_start = range_boundary('2026-03-29', zone)
-    spring_end = range_boundary('2026-03-30', zone)
-    autumn_start = range_boundary('2026-10-25', zone)
-    autumn_end = range_boundary('2026-10-26', zone)
-    assert spring_end - spring_start == timedelta(hours=23)
-    assert autumn_end - autumn_start == timedelta(hours=25)
-    with pytest.raises(HTTPException) as malformed:
-        read_cursor('not-base64', {'q': 'A'})
-    assert malformed.value.status_code == 422
-    from app.api.v1.history import write_cursor
-    bound_cursor = write_cursor(datetime.now(UTC), datetime.now(UTC), uuid4(), {'q': 'A'})
-    with pytest.raises(HTTPException) as mismatch:
-        read_cursor(bound_cursor, {'q': 'B'})
-    assert mismatch.value.status_code == 422
+async def test_dashboard_prioritises_older_unresolved_incidents_and_only_admin_can_resolve():
+    standard, admin = await synthetic_user(UserRole.STANDARD), await synthetic_user()
+    tag = uuid4().hex
+    stamp = datetime.now(UTC) - timedelta(days=1)
+    async with AsyncSessionLocal() as session:
+        incident = Anomaly(anomaly_type=AnomalyType.OPERATIONAL, severity=AnomalySeverity.CRITICAL,
+                           message=f"Gate rejected the request {tag}", created_at=stamp)
+        session.add(incident)
+        session.add_all(Anomaly(anomaly_type=AnomalyType.UNAUTHORIZED_PLATE, severity=AnomalySeverity.WARNING,
+            message=f"Denied {tag}", context={"registration_number": f"SYN{i}"}, created_at=stamp + timedelta(seconds=i))
+            for i in range(1, 100))
+        await session.commit()
+        dashboard = await events.list_alerts(standard, session, q=tag, limit=3)
+        assert len(dashboard) == 3 and dashboard[0]["id"] == str(incident.id)
+        request = AlertActionRequest(alert_ids=[incident.id], action="resolve", note="Reviewed")
+        with pytest.raises(HTTPException) as error:
+            await events.action_alerts(request, standard, session)
+        assert error.value.status_code == 403
+        await events.action_alerts(request, admin, session)
+        assert not await events.list_alerts(standard, session, q=tag, type_filter=AnomalyType.OPERATIONAL)
+    async with AsyncSessionLocal() as session:
+        result = await events.list_alerts(standard, session, q=tag, status_filter="resolved")
+        assert result[0]["resolved_by"]["id"] == str(admin.id)

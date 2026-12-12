@@ -11,10 +11,6 @@
   white-space: nowrap;
 }
 
-.global-search-trigger.has-value span {
-  color: var(--text);
-}
-
 .search-palette-backdrop {
   position: fixed;
   inset: var(--overlay-viewport-top, 0px) 0 auto;

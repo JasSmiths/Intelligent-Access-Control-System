@@ -1,9 +1,11 @@
+import { confirmedPatch, isMutationNotStarted } from "../api/confirmed";
+import { useEditorLifetime } from "../ui/useEditorLifetime";
 import { useCoordinatedRead } from "./useCoordinatedRead";
 import type { RealtimeMessage } from "../api/types";
 import { Key, SlidersHorizontal } from "lucide-react";
 import React from "react";
 import { api, isAbortError } from "../api/client";
-import type { SettingsMap, SettingsSaveReceipt, SystemSetting } from "../api/types";
+import type { ActionConfirmationOptions, SettingsMap, SettingsSaveReceipt, SystemSetting } from "../api/types";
 export function settingsActivationWarning(receipt: Pick<SettingsSaveReceipt, "activation">): string {
   const state = receipt.activation.state;
   return ["failed", "partial_failure", "pending"].includes(state)
@@ -140,18 +142,18 @@ export function useSettings(category?: string, eventMatches: (event: RealtimeMes
     }
   }, [category]);
   const reload = useCoordinatedRead(load, eventMatches);
-  const save = React.useCallback(async (updates: Record<string, unknown>, options: { confirmationToken?: string } = {}) => {
-    const receipt = await api.patch<SettingsSaveReceipt>("/api/v1/settings", {
-      values: updates,
-      ...(options.confirmationToken ? { confirmation_token: options.confirmationToken } : {})
-    });
+  const lifetime = useEditorLifetime(category);
+  const save = React.useCallback(async (updates: Record<string, unknown>, target: ActionConfirmationOptions) => {
+    const receipt = await confirmedPatch<SettingsSaveReceipt>("/api/v1/settings", "settings.update",
+      { values: updates }, target, undefined, lifetime.isCurrent);
+    if (isMutationNotStarted(receipt) || !lifetime.isCurrent()) return;
     loadAbortRef.current?.abort();
     loadSequenceRef.current += 1;
     setSettingsRows(receipt.settings);
     setError(settingsActivationWarning(receipt));
     setLoading(false);
     return receipt;
-  }, []);
+  }, [lifetime]);
   return {
     rows: settingsRows,
     values,

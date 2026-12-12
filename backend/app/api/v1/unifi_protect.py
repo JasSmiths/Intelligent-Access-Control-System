@@ -3,7 +3,7 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.ai.providers import ImageAnalysisUnsupportedError, analyze_image_with_provider
 from app.api.dependencies import current_user
@@ -16,10 +16,10 @@ router = APIRouter()
 
 
 class CameraAnalyzeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     prompt: str = Field(
         default="Describe what is visible in this camera snapshot.", min_length=1, max_length=1200
     )
-    provider: str | None = Field(default=None, max_length=40)
     width: int | None = Field(default=None, ge=160, le=4096)
     height: int | None = Field(default=None, ge=90, le=2160)
     channel: str | None = Field(default=None, max_length=40)
@@ -128,7 +128,9 @@ async def unifi_protect_analyze_camera(
     camera_id: str, request: CameraAnalyzeRequest, _: Annotated[User, Depends(current_user)]
 ) -> dict[str, Any]:
     runtime = await get_runtime_config()
-    provider = request.provider or runtime.llm_provider
+    provider = runtime.llm_provider
+    if provider == "local":
+        raise HTTPException(status_code=400, detail="Local diagnostics disables image analysis.")
     try:
         media = await get_unifi_protect_service().snapshot(
             camera_id,
@@ -145,9 +147,9 @@ async def unifi_protect_analyze_camera(
     except ImageAnalysisUnsupportedError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except UnifiProtectError as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
+        raise HTTPException(status_code=503, detail="Camera analysis is unavailable.") from exc
     except Exception as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
+        raise HTTPException(status_code=503, detail="Camera analysis is unavailable.") from exc
 
     return {
         "camera_id": camera_id,

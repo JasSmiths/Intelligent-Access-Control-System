@@ -1,12 +1,13 @@
-import { useModalFocus } from "../../ui/useModalFocus";
+import { useEditorLifetime } from "../../ui/useEditorLifetime";
+import { EditorForm } from "../../ui/EditorDialog";
 import { useModalClose } from "../../ui/useModalClose";
 import { useEditorDismiss } from "../../ui/useEditorDismiss";
-import { Camera, Car, Check, CircleDot, Plus, RefreshCw, ShieldCheck, Type, X } from "lucide-react";
+import { Camera, Car, CircleDot, RefreshCw, ShieldCheck, Type, X } from "lucide-react";
 import React from "react";
 import { useDirectoryOptions } from "./reads";
 import { DirectoryPagination } from "./DirectoryPagination";
 
-import { api, createActionConfirmation } from "../../api/client";
+import { confirmedPatch, confirmedPost, isMutationNotStarted } from "../../api/confirmed";
 import { titleCase } from "../../lib/format";
 import { fileToDataUrl, mediaSource } from "../../lib/media";
 import { Badge } from "../../ui/primitives";
@@ -143,6 +144,7 @@ export function VehicleModal({
   vehicle: Vehicle | null;
 }) {
   const modalRef = React.useRef<HTMLFormElement>(null);
+  const lifetime = useEditorLifetime(vehicle?.id);
   const onClose = useModalClose(modalRef, finishClose);
   const onSaved = useModalClose(modalRef, finishSaved);
   const [form, setForm] = React.useState({
@@ -171,10 +173,8 @@ export function VehicleModal({
   const submittingRef = React.useRef(false);
   const [dirty, setDirty] = React.useState(false);
   const [information, setInformation] = React.useState<VehicleInformationSummary>(vehicle ?? {});
-  const alive = React.useRef(true);
   const currentPlate = React.useRef(form.registration_number);
   currentPlate.current = form.registration_number;
-  React.useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
   const editedFields = React.useRef(new Set<string>());
   const detailsRefreshDraft = React.useRef(form);
   const initialRegistration = mode === "edit" ? vehicle?.registration_number ?? "" : null;
@@ -235,8 +235,7 @@ export function VehicleModal({
   }, [vehicle, form.registration_number]);
   const vehicleLookup = useVehicleInformation(form.registration_number, initialRegistration, applyInformation, canRefreshInformation);
   const detailsRefreshing = vehicleLookup.manual && vehicleLookup.status === "loading";
-  const requestClose = useEditorDismiss(onClose, dirty, submitting || complianceRefreshing || detailsRefreshing, "vehicle changes");
-  useModalFocus(modalRef, true, requestClose);
+  const requestClose = useEditorDismiss(() => { lifetime.dispose(); return onClose(); }, dirty, submitting || complianceRefreshing || detailsRefreshing, "vehicle changes");
 
   const toggleAssignedPerson = (personId: string) => {
     update(
@@ -271,8 +270,9 @@ export function VehicleModal({
       setPageError("");
       setComplianceRefreshing(true);
       try {
-        const refreshed = await refreshVehicleInformation(vehicle);
-        if (!alive.current || normalizePlateInput(currentPlate.current) !== normalizePlateInput(vehicle.registration_number)) return;
+        const refreshed = await refreshVehicleInformation(vehicle, lifetime.isCurrent);
+        if (isMutationNotStarted(refreshed)) return;
+        if (!lifetime.isCurrent() || normalizePlateInput(currentPlate.current) !== normalizePlateInput(vehicle.registration_number)) return;
         setInformation(refreshed);
         setForm((current) => ({
           ...current,
@@ -288,12 +288,12 @@ export function VehicleModal({
         }));
         await refreshVehicles();
       } catch (lookupError) {
-        if (!alive.current) return;
+        if (!lifetime.isCurrent()) return;
         const message = lookupError instanceof Error ? lookupError.message : "Unable to refresh vehicle information";
         setError(message);
         setPageError(message);
       } finally {
-        if (alive.current) setComplianceRefreshing(false);
+        if (lifetime.isCurrent()) setComplianceRefreshing(false);
       }
     };
 
@@ -324,30 +324,20 @@ export function VehicleModal({
       payload.vehicle_photo_data_url = form.vehicle_photo_data_url || null;
     }
     try {
-      if (mode === "edit" && vehicle) {
-        const confirmation = await createActionConfirmation("vehicle.update", { ...payload, vehicle_id: vehicle.id }, {
-          target_entity: "Vehicle",
-          target_id: vehicle.id,
-          target_label: String(payload.registration_number || vehicle.registration_number),
-          reason: "Update directory vehicle"
-        });
-        await api.patch<Vehicle>(`/api/v1/vehicles/${vehicle.id}`, {
-          ...payload,
-          confirmation_token: confirmation.confirmation_token
-        });
+      const id = mode === "edit" ? vehicle?.id : undefined;
+      const target = { target_entity: "Vehicle", target_id: id,
+        target_label: String(payload.registration_number || vehicle?.registration_number || ""), reason: id ? "Update directory vehicle" : "Create directory vehicle" };
+      if (id) {
+        await confirmedPatch(`/api/v1/vehicles/${id}`, "vehicle.update", { ...payload, vehicle_id: id },
+          target, payload, lifetime.isCurrent);
       } else {
-        const confirmation = await createActionConfirmation("vehicle.create", payload, {
-          target_entity: "Vehicle",
-          target_label: String(payload.registration_number || ""),
-          reason: "Create directory vehicle"
-        });
-        await api.post<Vehicle>("/api/v1/vehicles", {
-          ...payload,
-          confirmation_token: confirmation.confirmation_token
-        });
+        await confirmedPost("/api/v1/vehicles", "vehicle.create", payload, target, payload, lifetime.isCurrent);
       }
+      if (!lifetime.isCurrent()) return;
+      lifetime.dispose();
       await onSaved();
     } catch (saveError) {
+      if (!lifetime.isCurrent()) return;
       const message = saveError instanceof Error ? saveError.message : "Unable to save vehicle";
       setError(message);
       setPageError(message);
@@ -366,17 +356,11 @@ export function VehicleModal({
     const taxStatus = form.tax_status || null;
 
   return (
-    <div className="modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) requestClose(); }}>
-      <form ref={modalRef} role="dialog" aria-modal="true" aria-label="Vehicle" className="modal-card vehicle-modal" onSubmit={submit}>
-        <div className="modal-header">
-          <div>
-            <h2>{mode === "edit" ? "Edit Vehicle" : "Add Vehicle"}</h2>
-            <p>{mode === "edit" ? "Update vehicle details and assignments." : "Register a vehicle and assign it to people."}</p>
-          </div>
-          <button className="icon-button" onClick={requestClose} type="button" aria-label="Close">
-            <X size={16} />
-          </button>
-        </div>
+    <EditorForm modalRef={modalRef} className="vehicle-modal" label="Vehicle"
+      title={mode === "edit" ? "Edit Vehicle" : "Add Vehicle"}
+      description={mode === "edit" ? "Update vehicle details and assignments." : "Register a vehicle and assign it to people."}
+      onClose={requestClose} onSubmit={submit} saving={submitting} disabled={complianceRefreshing || detailsRefreshing}
+      submitLabel={mode === "edit" ? "Save Changes" : "Save Vehicle"}>
         {error ? <div className="auth-error">{error}</div> : null}
         <div className="vehicle-upload-row">
           <VehiclePhoto vehicle={previewVehicle} size="large" />
@@ -516,14 +500,6 @@ export function VehicleModal({
           </div>
         </div>
         {mode === "edit" && vehicle && normalizePlateInput(form.registration_number) === normalizePlateInput(vehicle.registration_number) && <MotHistory vehicleId={vehicle.id} revision={information.information_checked_at ?? null} />}
-        <div className="modal-actions">
-          <button className="secondary-button" onClick={requestClose} type="button">Cancel</button>
-          <button className="primary-button" disabled={submitting || complianceRefreshing || detailsRefreshing} type="submit">
-            {mode === "edit" ? <Check size={16} /> : <Plus size={16} />}
-            {submitting ? "Saving..." : mode === "edit" ? "Save Changes" : "Save Vehicle"}
-          </button>
-        </div>
-      </form>
-    </div>
+    </EditorForm>
   );
 }

@@ -1,15 +1,15 @@
 import { useDashboardReads } from "../features/dashboard/reads";
-import { AlertTriangle, CalendarDays, Car, Check, CheckCircle2, Clock3, Construction, HardHat, ShieldCheck } from "lucide-react";
+import { AlertTriangle, CalendarDays, Camera, Car, Check, CheckCircle2, Clock3, Construction, HardHat, ShieldCheck } from "lucide-react";
 import React from "react";
 
-import { commandForGate, commandForGarageDoor, insideNowRoster, exitedTodayRoster, personCountLabel, exitCountLabel, profilePhotoForPerson, presenceSegmentWidth, getDashboardEvents, getDashboardAnomalies, formatLongDate, greetingForDate } from "../features/dashboard/model";
+import { commandForGate, commandForGarageDoor, presenceRoster, personCountLabel, profilePhotoForPerson, presenceSegmentWidth, getDashboardEvents, getDashboardAnomalies, formatLongDate, greetingForDate } from "../features/dashboard/model";
 import { GateConfirmModal, StatusMetric, GateRow, DoorRow, GarageDoorRow, PresenceStat, PresenceRosterTooltip, ExpectedPresenceTooltip, LegendDot, DashboardEventSnapshotPreview, EventStatusBadge } from "../features/dashboard/OperationalWidgets";
 import type { DashboardCommand } from "../features/dashboard/types";
 import { useDashboardDirectory } from "../features/dashboard/useDashboardDirectory";
 import { useDashboardCommands } from "../features/dashboard/useDashboardCommands";
 import { AccessPulse } from "../features/dashboard/AccessPulse";
 import { CommandReceiptDetails } from "../features/integrations/CommandReceiptDetails";
-import { api, createActionConfirmation } from "../api/client";
+import { confirmedPost } from "../api/confirmed";
 
 import { activeManagedCovers, displayUserName, isActionableAlert, titleCase } from "../lib/format";
 
@@ -40,16 +40,17 @@ function DashboardSession({
   navigateToView: NavigateToView;
   onMaintenanceStatusChanged: (status: MaintenanceStatus) => void;
 }) {
-  const { presence, presenceCounts, insideHidden, expectedPresence, events, error: readError, refresh: refreshData } = useDashboardReads();
+  const [now, setNow] = React.useState(() => new Date());
+  const { summary, expectedPresence, events, error: readError, refresh: refreshData } = useDashboardReads(now);
+  const { inside, counts: presenceCounts, exited_today: departures, tracked } = summary;
   const { people, vehicles, activeVehicleCount, error: directoryError, refresh: refreshDirectory } = useDashboardDirectory({
-    presence, expectedPresence, events
+    presence: [...inside.people, ...departures.people], expectedPresence, events
   });
   const refresh = async () => {
     const results = await Promise.allSettled([refreshData(), refreshDirectory(), refreshOverview()]);
     const failure = results.find((result) => result.status === "rejected");
     if (failure?.status === "rejected") throw failure.reason;
   };
-  const [now, setNow] = React.useState(() => new Date());
   const [pendingCommand, setPendingCommand] = React.useState<DashboardCommand | null>(null);
   const [maintenanceDisableOpen, setMaintenanceDisableOpen] = React.useState(false);
   const commandModalRef = React.useRef<HTMLDivElement>(null);
@@ -58,7 +59,7 @@ function DashboardSession({
   const closeMaintenance = useModalClose(maintenanceModalRef, () => setMaintenanceDisableOpen(false));
   const [maintenanceLoading, setMaintenanceLoading] = React.useState(false);
   const [maintenanceError, setMaintenanceError] = React.useState("");
-  const { commandLoading, commandError, setCommandError, savedCommands, receiptReads, setReceiptRefresh,
+  const { commandLoading, commandError, setCommandError, savedCommands, receiptReads, checkResult,
     receiptStorageError, persistCommands, awaitingResult, runDashboardCommand } = useDashboardCommands({
       currentUser, pendingCommand, maintenanceActive: maintenanceStatus?.is_active === true, closeCommand, refresh
     });
@@ -72,6 +73,7 @@ function DashboardSession({
   const warning = actionableAlerts.filter((item) => item.severity === "warning").length;
   const displayEvents = getDashboardEvents(events, vehicles, people);
   const displayAnomalies = getDashboardAnomalies(actionableAlerts);
+  const needsAttention = actionableAlerts.some((alert) => alert.type === "operational");
   const expected = expectedPresence?.count ?? 0;
   const peopleById = React.useMemo(
     () => new Map(people.map((person) => [person.id, person])),
@@ -87,18 +89,13 @@ function DashboardSession({
     }),
     [expectedPresence?.people, peopleById]
   );
-  const insideNowPeople = insideNowRoster(presence, peopleById, now);
+  const insideNowPeople = presenceRoster(inside.people, peopleById, now);
   const present = presenceCounts.present;
   const unknown = presenceCounts.unknown;
-  const exitedTodayPeople = exitedTodayRoster(events, vehicles, people, now);
+  const exitedTodayPeople = presenceRoster(departures.people, peopleById, now);
+  const exitedToday = exitedTodayPeople.length + departures.hidden;
   const activeVehicles = activeVehicleCount;
   const eventSources = new Set(events.map((event) => event.source).filter(Boolean)).size;
-
-  React.useEffect(() => {
-    if (openSnapshotEventId && !displayEvents.some((event) => event.id === openSnapshotEventId)) {
-      setOpenSnapshotEventId(null);
-    }
-  }, [displayEvents, openSnapshotEventId]);
 
   const gateEntities = activeManagedCovers(integrationStatus?.gate_entities);
   const garageDoorEntities = activeManagedCovers(integrationStatus?.garage_door_entities);
@@ -128,14 +125,10 @@ function DashboardSession({
     setMaintenanceError("");
     try {
       const payload = { reason: "Disabled from Dashboard Site Status icon" };
-      const confirmation = await createActionConfirmation("maintenance_mode.disable", payload, {
+      const status = await confirmedPost<MaintenanceStatus>("/api/v1/maintenance/disable", "maintenance_mode.disable", payload, {
         target_entity: "MaintenanceMode",
         target_label: "Maintenance Mode",
         reason: payload.reason
-      });
-      const status = await api.post<MaintenanceStatus>("/api/v1/maintenance/disable", {
-        ...payload,
-        confirmation_token: confirmation.confirmation_token
       });
       onMaintenanceStatusChanged(status);
       void closeMaintenance();
@@ -190,7 +183,7 @@ function DashboardSession({
             </div>
           </div>
           <div className="status-metrics">
-            <StatusMetric label="People tracked" mobileLabel="People" value={String(people.length)} />
+            <StatusMetric label="People tracked" mobileLabel="People" value={String(tracked)} />
             <StatusMetric label="Active vehicles" mobileLabel="Vehicles" value={String(activeVehicles)} />
             <StatusMetric label="Event sources" mobileLabel="Sources" value={String(eventSources)} />
           </div>
@@ -242,7 +235,7 @@ function DashboardSession({
               tooltip={(
                 <PresenceRosterTooltip
                   countLabel={personCountLabel(present)}
-                  hidden={insideHidden}
+                  hidden={inside.hidden}
                   emptyLabel="Nobody is inside right now."
                   moreLabel={(hidden) => `+${hidden} more inside`}
                   people={insideNowPeople}
@@ -274,15 +267,16 @@ function DashboardSession({
               label="Exited Today"
               tooltip={(
                 <PresenceRosterTooltip
-                  countLabel={exitCountLabel(exitedTodayPeople.length)}
+                  countLabel={personCountLabel(exitedToday)}
+                  hidden={departures.hidden}
                   emptyLabel="No exits recorded today."
-                  moreLabel={(hidden) => `+${hidden} more exits`}
+                  moreLabel={(hidden) => `+${hidden} more people`}
                   people={exitedTodayPeople}
                   title="Exited Today"
                 />
               )}
               tooltipLabel="People who exited today"
-              value={String(exitedTodayPeople.length)}
+              value={String(exitedToday)}
               trend="events"
               tone="gray"
             />
@@ -300,44 +294,29 @@ function DashboardSession({
         </div>
 
         <div className="card recent-events-card">
-          <PanelHeader title="Recent Events" action="View all" onAction={() => navigateToView("events")} />
+          <PanelHeader title="Recent activity" action="View all" onAction={() => navigateToView("activity")} />
           <div className="event-feed">
             {displayEvents.length ? displayEvents.map((event) => {
               const Icon = event.icon;
               const hasSnapshot = Boolean(event.snapshot_url);
-              const snapshotInteractive = hasSnapshot;
-              const snapshotOpen = hasSnapshot && (openSnapshotEventId === event.id || hoverSnapshotEventId === event.id);
-              const toggleSnapshot = () => setOpenSnapshotEventId((current) => current === event.id ? null : event.id);
+              const snapshotOpen = hasSnapshot && (hoverSnapshotEventId === event.id || openSnapshotEventId === event.id);
               return (
-                <div
-                  aria-expanded={snapshotInteractive ? snapshotOpen : undefined}
-                  aria-label={snapshotInteractive ? `Toggle ${event.snapshotLabel}` : undefined}
-                  className={`${hasSnapshot ? "event-feed-row has-snapshot" : "event-feed-row"}${snapshotOpen ? " snapshot-open" : ""}`}
-                  key={event.id}
-                  onClick={snapshotInteractive ? toggleSnapshot : undefined}
-                  onKeyDown={snapshotInteractive ? (keyboardEvent) => {
-                    if (keyboardEvent.key === "Enter" || keyboardEvent.key === " ") {
-                      keyboardEvent.preventDefault();
-                      toggleSnapshot();
-                    } else if (keyboardEvent.key === "Escape") {
-                      setOpenSnapshotEventId(null);
-                      setHoverSnapshotEventId(null);
-                    }
-                  } : undefined}
-                  onPointerEnter={hasSnapshot ? (pointerEvent) => { if (pointerEvent.pointerType === "mouse") setHoverSnapshotEventId(event.id); } : undefined}
-                  onPointerLeave={hasSnapshot ? () => setHoverSnapshotEventId(null) : undefined}
-                  role={snapshotInteractive ? "button" : undefined}
-                  tabIndex={snapshotInteractive ? 0 : undefined}
-                >
+                <div className={`event-feed-row${hasSnapshot ? " has-snapshot" : ""}${snapshotOpen ? " snapshot-open" : ""}`} key={event.id}>
                   <time>{event.time}</time>
                   <span className={`feed-line ${event.tone}`} />
-                  <span className={`event-chip ${event.tone}`}>
-                    <Icon size={18} />
-                  </span>
-                  <div>
+                  {hasSnapshot ? <button type="button" className={`event-chip ${event.tone}`} aria-expanded={snapshotOpen}
+                    aria-label={`Toggle ${event.snapshotLabel}`}
+                    onClick={() => setOpenSnapshotEventId((current) => current === event.id ? null : event.id)}
+                    onPointerEnter={(e) => { if (e.pointerType === "mouse") setHoverSnapshotEventId(event.id); }}
+                    onPointerLeave={() => setHoverSnapshotEventId(null)}
+                    onKeyDown={(e) => { if (e.key === "Escape") { setOpenSnapshotEventId(null); setHoverSnapshotEventId(null); } }}>
+                    <Camera size={16} />
+                  </button> : <span className={`event-chip ${event.tone}`}><Icon size={18} /></span>}
+                  <button className="event-feed-open" type="button"
+                    onClick={() => navigateToView("activity", { search: `?event=${encodeURIComponent(event.id)}` })}>
                     <strong>{event.label}</strong>
                     <span>{event.subtitle}</span>
-                  </div>
+                  </button>
                   <EventStatusBadge event={event} />
                   <DashboardEventSnapshotPreview event={event} visible={snapshotOpen} />
                 </div>
@@ -348,7 +327,8 @@ function DashboardSession({
         </div>
 
         <div className="card anomaly-card">
-          <PanelHeader title="Alerts" action="View all" onAction={() => navigateToView("alerts")} />
+          <PanelHeader title="Alerts" action={needsAttention ? "Review issues" : "View all"}
+            onAction={() => navigateToView("alerts", needsAttention ? { search: "?type=operational" } : undefined)} />
           <div className={displayAnomalies.length ? "anomaly-feed" : "anomaly-feed empty"}>
             {displayAnomalies.length ? displayAnomalies.map((item) => (
               <button
@@ -372,7 +352,7 @@ function DashboardSession({
         </div>
 
         <div className="card chart-card">
-          <AccessPulse events={events} now={now} onOpenEvents={() => navigateToView("events")} />
+          <AccessPulse events={events} now={now} onOpenEvents={() => navigateToView("activity")} />
         </div>
       </div>
 
@@ -388,8 +368,8 @@ function DashboardSession({
               <h3>{titleCase(command.action)} {label}</h3>
               {read?.receipt ? <CommandReceiptDetails receipt={read.receipt} /> : <p>Delivery unknown — awaiting a saved action result. Do not repeat the command.</p>}
               {read?.error ? <p role="alert">{read.error}</p> : null}
-              <button className="secondary-button" type="button" disabled={commandLoading || read?.loading} onClick={() => setReceiptRefresh((value) => value + 1)}>{read?.loading ? "Checking result…" : "Check action result"}</button>
-              {read?.receipt && !read.receipt.requires_reconciliation ? <button className="secondary-button" type="button" onClick={() => persistCommands(savedCommands.filter((item) => item.intentId !== command.intentId))}>Dismiss result</button> : null}
+              <button className="secondary-button" type="button" disabled={commandLoading || read?.loading} onClick={() => void checkResult(command)}>{read?.loading ? "Checking result…" : "Check action result"}</button>
+              {read?.receipt && !read.receipt.requires_reconciliation ? <button className="secondary-button" type="button" disabled={read.loading} onClick={() => persistCommands(savedCommands.filter((item) => item.intentId !== command.intentId))}>Dismiss result</button> : null}
             </section>;
           })}
         </section>

@@ -6,7 +6,5 @@
   },
   "python_cycle_edges": [],
   "python_modules": 244,
-  "violations": {
-    "backend/app/simulation/scenarios.py::presence_constructor": 1
-  }
+  "violations": {}
 }

@@ -20,7 +20,9 @@ export type Presence = {
 };
 export type PresenceSummary = {
   counts: { total: number; present: number; exited: number; unknown: number };
+  tracked: number;
   inside: { people: Presence[]; hidden: number };
+  exited_today: { people: Presence[]; hidden: number };
 };
 export type ExpectedPresencePerson = {
   person_id: string;
@@ -420,9 +422,7 @@ export type ViewKey =
   | "schedules"
   | "passes"
   | "vehicles"
-  | "top_charts"
-  | "events"
-  | "movements"
+  | "activity"
   | "alerts"
   | "reports"
   | "integrations"
@@ -440,6 +440,7 @@ export type ViewKey =
   | "settings_zones"
   | "users";
 export type NavigateOptions = {
+  filter?: string;
   replace?: boolean;
   search?: string;
   hash?: string;

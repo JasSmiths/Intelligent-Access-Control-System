@@ -99,7 +99,8 @@ async def test_camera_cancellation_waits_for_actual_artifact_thread(monkeypatch)
     async def store(*args, **kwargs):
         return await asyncio.to_thread(write)
 
-    runtime = SimpleNamespace(openai_model="synthetic", unifi_protect_snapshot_width=1,
+    runtime = SimpleNamespace(openai_model="synthetic", llm_provider="openai",
+                           automatic_openai_analysis_enabled=True, openai_api_key="synthetic", unifi_protect_snapshot_width=1,
                               unifi_protect_snapshot_height=1, site_timezone="UTC")
     resolver = owner.AccessEvidenceResolver(runtime)
     read = PlateRead("SYN123", 0.99, "synthetic-camera", datetime.now(UTC), {})
@@ -109,7 +110,7 @@ async def test_camera_cancellation_waits_for_actual_artifact_thread(monkeypatch)
     analysis = AsyncMock()
     monkeypatch.setattr(owner, "get_unifi_protect_service", lambda: SimpleNamespace(snapshot=provider))
     monkeypatch.setattr(owner.telemetry, "store_artifact", store)
-    monkeypatch.setattr(owner, "analyze_image_with_provider", analysis)
+    monkeypatch.setattr(owner, "analyze_automatic_frames", analysis)
     task = asyncio.create_task(resolver._resolve_duplicate_arrival_with_camera(
         read, SimpleNamespace(id=uuid.uuid4(), display_name="Synthetic"), trace=trace))
     try:

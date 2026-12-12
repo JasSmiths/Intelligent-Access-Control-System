@@ -11,7 +11,7 @@ import pytest
 from sqlalchemy import delete, func, select
 
 from app.db.session import AsyncSessionLocal
-from app.models import AccessDeviceCommandRecord, AccessEvent, AuditLog, NotificationRun
+from app.models import AccessDeviceCommandRecord, AccessEvent, Anomaly, AuditLog, NotificationRun
 from app.modules.gate.base import CommandDelivery, GateState
 from app.services.access.delivery import recover_garage_outcome_outputs, reserve_garage_outcome_outputs
 from app.services.access_device_commands import AccessDeviceCommandJournal, device_command_receipt
@@ -75,6 +75,8 @@ async def test_crash_after_receipt_recovers_truthful_garage_outputs_once(state, 
         row = await session.get(AccessDeviceCommandRecord, operation.claim.record.id)
         assert row.outcome_recorded_at is not None
         assert row.origin_context == operation.origin
+        alert = await session.scalar(select(Anomaly).where(Anomaly.event_id == operation.event_id))
+        assert bool(alert) == notice
         assert device_command_receipt(row)["delivery"] == delivery
         if state == "unknown":
             assert row.state == "unknown" and row.accepted is None
@@ -191,6 +193,8 @@ async def test_late_physical_evidence_preserves_initial_review_notice_without_du
     async with AsyncSessionLocal() as session:
         row = await session.get(AccessDeviceCommandRecord, row.id)
         assert row.outcome_recorded_at == captured_at
+        problem = await session.scalar(select(Anomaly).where(Anomaly.event_id == operation.event_id))
+        assert problem.resolved_at and problem.resolution_note
         audit = await session.get(AuditLog, uuid.uuid5(row.id, "access.garage.outcome.audit"))
         assert audit.outcome == "unknown" and audit.metadata_["verified"] is False
         assert device_command_receipt(row)["verified"] is True
@@ -310,3 +314,22 @@ async def test_existing_deterministic_garage_audit_finishes_missing_output_check
     assert {payload["action"] for payload in hints} == {"access_device.command.uncertain", "garage_door.open.automatic"}
     assert await recover_garage_outcome_outputs() == 0
     assert len(hints) == 2
+
+
+async def test_wait_for_evidence_before_once_only_unverified_garage_alert():
+    operation = await garage_operation("accepted")
+    assert await recover_garage_outcome_outputs() == 1
+    journal = AccessDeviceCommandJournal()
+    identity = operation.claim.record.id
+    await journal.reconcile_recorded_observation(identity)
+    async with AsyncSessionLocal() as session:
+        assert await session.scalar(select(Anomaly)) is None
+        row = await session.get(AccessDeviceCommandRecord, identity)
+        row.attempted_at -= timedelta(minutes=10)
+        await session.commit()
+    for _ in range(2):
+        assert (await journal.reconcile_recorded_observation(identity)).state == "accepted"
+    async with AsyncSessionLocal() as session:
+        (problem,) = (await session.scalars(select(Anomaly))).all()
+        assert problem.context["problem"] == "garage" and problem.event_id == operation.event_id
+        assert await session.scalar(select(NotificationRun)) is None

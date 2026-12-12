@@ -1,5 +1,6 @@
+import { confirmedPost, confirmedDelete, isMutationNotStarted, type MutationStartGuard } from "./confirmed";
 import { api, createActionConfirmation, type ApiRequestOptions } from "./client";
-import type { AccessDevice, SettingsActivationReceipt, ActionConfirmationOptions, HomeAssistantDiscovery, IntegrationStatus, UnifiProtectCamera, UserAccount } from "./types";
+import type { AccessDevice, SettingsActivationReceipt, HomeAssistantDiscovery, IntegrationStatus, UnifiProtectCamera, UserAccount } from "./types";
 export type AccessDeviceEligibility = AccessDevice & { commandable: boolean; admission_eligible: boolean };
 export type RecoveryTrackerDiscovery = {
   trackers: Array<{ entity_id: string; name: string; available: boolean; eligible: boolean; reason: string | null }>;
@@ -153,31 +154,6 @@ export const integrationsApi = {
   },
   getUsers: () => api.get<UserAccount[]>("/api/v1/users")
 };
-export async function confirmIntegrationAction(action: string, payload: Record<string, unknown>, options: ActionConfirmationOptions) {
-  return createActionConfirmation(action, payload, options);
-}
-export type MutationStartGuard = () => boolean;
-export type MutationNotStarted = { mutationStarted: false; reason: "owner_disposed" };
-export function isMutationNotStarted(value: unknown): value is MutationNotStarted {
-  return Boolean(value && typeof value === "object" && "mutationStarted" in value && value.mutationStarted === false && "reason" in value && value.reason === "owner_disposed");
-}
-async function confirmThenWrite<T>(action: string, payload: Record<string, unknown>, options: ActionConfirmationOptions, write: (confirmationToken: string) => Promise<T>, beforeWrite: MutationStartGuard): Promise<T | MutationNotStarted> {
-  const stopped: MutationNotStarted = { mutationStarted: false, reason: "owner_disposed" };
-  if (!beforeWrite()) return stopped;
-  const confirmation = await confirmIntegrationAction(action, payload, options);
-  if (!beforeWrite()) return stopped;
-  // Once the request starts, observe its result even if the editor is disposed.
-  return write(confirmation.confirmation_token);
-}
-export function confirmedPost<T>(path: string, action: string, payload: Record<string, unknown>, options: ActionConfirmationOptions, body: Record<string, unknown> = payload, beforeWrite: MutationStartGuard = () => true) {
-  return confirmThenWrite(action, payload, options, (token) => api.post<T>(path, { ...body, confirmation_token: token }), beforeWrite);
-}
-export function confirmedPatch<T>(path: string, action: string, payload: Record<string, unknown>, options: ActionConfirmationOptions, body: Record<string, unknown> = payload, beforeWrite: MutationStartGuard = () => true) {
-  return confirmThenWrite(action, payload, options, (token) => api.patch<T>(path, { ...body, confirmation_token: token }), beforeWrite);
-}
-export function confirmedDelete<T = void>(path: string, action: string, payload: Record<string, unknown>, options: ActionConfirmationOptions, body: Record<string, unknown> = {}, beforeWrite: MutationStartGuard = () => true) {
-  return confirmThenWrite(action, payload, options, (token) => api.delete<T>(path, { ...body, confirmation_token: token }), beforeWrite);
-}
 export function testIntegrationSettings(payload: { integration: string; values: Record<string, unknown> }, label = payload.integration, beforeWrite: MutationStartGuard = () => true) {
   return confirmedPost<{ ok: boolean; message: string }>("/api/v1/settings/test", "integration.test", payload, {
     target_entity: "Integration",

@@ -1,12 +1,11 @@
+import { useDraftProtection } from "../ui/useEditorDismiss";
 import { settingsEventMatches } from "../features/settings/invalidation";
 import React from "react";
 
-import { createActionConfirmation } from "../api/client";
 import { coerceSettingsPayload, SettingField, stringifySetting, useSettings } from "../lib/settings";
 import { Badge, CardHeader, Toolbar } from "../ui/primitives";
 import type { MaintenanceStatus, UserAccount } from "../api/types";
 import type { SettingFieldDefinition } from "../lib/settings";
-import { useGateLprSmartZones, GateLprSmartZoneField } from "../features/settings/lprSmartZones";
 import { AuthSecretSecurityPanel } from "../features/settings/AuthSecretSecurityPanel";
 import { MaintenanceModeSettings } from "../features/settings/MaintenanceModeSettings";
 
@@ -32,9 +31,9 @@ export function DynamicSettingsView({
   const [saving, setSaving] = React.useState(false);
   const savingRef = React.useRef(false);
   const dirtyFields = React.useRef(new Set<string>());
+  useDraftProtection(dirtyFields.current.size > 0, saving, "settings changes");
   const fields = settingsFields(category);
   const isAdmin = currentUser?.role === "admin";
-  const gateLprSmartZones = useGateLprSmartZones(category === "lpr");
   const configuredSecretKeys = React.useMemo(
     () => new Set(rows.filter((row) => row.is_secret && Boolean(row.value)).map((row) => row.key)),
     [rows]
@@ -65,13 +64,11 @@ export function DynamicSettingsView({
     setSaving(true);
     try {
       const updates = coerceSettingsPayload(form);
-      const confirmationPayload = { values: updates };
-      const confirmation = await createActionConfirmation("settings.update", confirmationPayload, {
+      await save(updates, {
         target_entity: "SystemSetting",
         target_label: title,
         reason: "Update dynamic settings"
       });
-      await save(updates, { confirmationToken: confirmation.confirmation_token });
       dirtyFields.current.clear();
       setSaved("Settings saved.");
     } catch (saveError) {
@@ -98,17 +95,6 @@ export function DynamicSettingsView({
           <fieldset className="settings-form-grid settings-form-fieldset" disabled={saving || loading || Boolean(error) || !isAdmin}>
             {fields.map((field) => {
               const onChange = (value: string) => { dirtyFields.current.add(field.key); setForm((current) => ({ ...current, [field.key]: value })); setSaved(""); };
-              if (category === "lpr" && field.key === "lpr_allowed_smart_zones") {
-                return (
-                  <GateLprSmartZoneField
-                    field={field}
-                    key={field.key}
-                    state={gateLprSmartZones}
-                    value={form[field.key] ?? ""}
-                    onChange={onChange}
-                  />
-                );
-              }
               return (
                 <SettingField
                   field={field}

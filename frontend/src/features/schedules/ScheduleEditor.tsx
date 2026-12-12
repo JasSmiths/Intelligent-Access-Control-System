@@ -1,13 +1,13 @@
 import { useModalClose } from "../../ui/useModalClose";
-import { useModalFocus } from "../../ui/useModalFocus";
+import { EditorForm } from "../../ui/EditorDialog";
 import { useEditorDismiss } from "../../ui/useEditorDismiss";
-import { Car, Clock3, Save, UserRound, Warehouse, X } from "lucide-react";
+import { Car, Clock3, UserRound, Warehouse } from "lucide-react";
 import React from "react";
 import type { ScheduleDependencies } from "../../api/schedules";
 import { schedulesApi } from "../../api/schedules";
 import type { Schedule } from "../../api/types";
 import type { BadgeTone } from "../../ui/primitives";
-import { Badge } from "../../ui/primitives";
+import { Badge, LoadingState, PageButtons } from "../../ui/primitives";
 import { emptyScheduleBlocks, normalizeScheduleBlocks, scheduleSummary } from "./model";
 import { WeeklyScheduleGrid } from "./WeeklyScheduleGrid";
 
@@ -36,7 +36,6 @@ export function ScheduleEditor({
   const submittingRef = React.useRef(false);
   const originalForm = React.useRef(JSON.stringify(form));
   const requestClose = useEditorDismiss(onClose, JSON.stringify(form) !== originalForm.current, submitting, "schedule changes");
-  useModalFocus(modalRef, true, requestClose);
 
   const update = <K extends keyof typeof form>(field: K, value: (typeof form)[K]) => {
     setForm((current) => ({ ...current, [field]: value }));
@@ -69,17 +68,11 @@ export function ScheduleEditor({
   };
 
   return (
-    <div className="modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) requestClose(); }}>
-      <form ref={modalRef} role="dialog" aria-modal="true" aria-label="Schedule" className="modal-card schedule-modal" onSubmit={submit}>
-        <div className="modal-header">
-          <div>
-            <h2>{mode === "edit" ? "Edit Schedule" : "New Schedule"}</h2>
-            <p>{scheduleSummary(form.time_blocks)}</p>
-          </div>
-          <button className="icon-button" onClick={requestClose} type="button" aria-label="Close">
-            <X size={16} />
-          </button>
-        </div>
+    <EditorForm modalRef={modalRef} className="schedule-modal" label="Schedule"
+      title={mode === "edit" ? "Edit Schedule" : "New Schedule"}
+      description={scheduleSummary(form.time_blocks)}
+      onClose={requestClose} onSubmit={submit} saving={submitting}
+      submitLabel={mode === "edit" ? "Save Schedule" : "Create Schedule"}>
         {error ? <div className="auth-error">{error}</div> : null}
 
         <div className="schedule-modal-grid">
@@ -104,15 +97,7 @@ export function ScheduleEditor({
           />
         </div>
 
-        <div className="modal-actions">
-          <button className="secondary-button" onClick={requestClose} type="button">Cancel</button>
-          <button className="primary-button" disabled={submitting} type="submit">
-            <Save size={16} />
-            {submitting ? "Saving..." : mode === "edit" ? "Save Schedule" : "Create Schedule"}
-          </button>
-        </div>
-      </form>
-    </div>
+    </EditorForm>
   );
 }
 
@@ -160,7 +145,7 @@ function ScheduleDependencyPanel({ scheduleId }: { scheduleId?: string }) {
         <Badge tone={items.length ? "blue" : "gray"}>{loading ? "Loading" : `${items.length} shown`}</Badge>
       </div>
       {loading && !dependencies ? (
-        <div className="schedule-dependency-empty">Loading dependencies</div>
+        <LoadingState compact label="Loading dependencies" />
       ) : items.length ? (
         <div className="schedule-dependency-list">
           {items.map((item) => (
@@ -175,11 +160,10 @@ function ScheduleDependencyPanel({ scheduleId }: { scheduleId?: string }) {
       )}
       {failedPage && <div role="alert">Assignments unavailable. <button type="button" onClick={() => void load(failedPage)}>Retry</button></div>}
       {(trail.length > 0 || dependencies?.next_cursor) && <nav aria-label="Schedule assignment pages">
-        <button type="button" disabled={loading || !trail.length} onClick={() => void load(trail.slice(0, -1))}>Previous</button>
-        <span> Page {trail.length + 1} </span>
-        <button type="button" disabled={loading || !dependencies?.next_cursor} onClick={() => {
-          if (dependencies?.next_cursor) void load([...trail, dependencies.next_cursor]);
-        }}>Next</button>
+        <PageButtons loading={loading} previous={trail.length ? () => void load(trail.slice(0, -1)) : undefined}
+          next={dependencies?.next_cursor ? () => { if (dependencies.next_cursor) void load([...trail, dependencies.next_cursor]); } : undefined}>
+          <span>Page {trail.length + 1}</span>
+        </PageButtons>
       </nav>}
     </section>
   );

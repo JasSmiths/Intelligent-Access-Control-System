@@ -64,6 +64,8 @@ export function queryToSearchParams(query: InvestigationQuery, includeDefaults =
 
 export function writeInvestigationQuery(query: InvestigationQuery) {
   const params = queryToSearchParams(query);
+  const episode = new URLSearchParams(window.location.search).get("episode");
+  if (episode) params.set("episode", episode);
   const search = params.toString();
   const nextUrl = `${window.location.pathname}${search ? `?${search}` : ""}${window.location.hash}`;
   const currentUrl = `${window.location.pathname}${window.location.search}${window.location.hash}`;

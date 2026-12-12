@@ -1,14 +1,13 @@
-import { CheckCircle2, MessageCircle, Play, PlugZap, Plus, Sparkles, Trash2 } from "lucide-react";
+import { CheckCircle2, Play, Plus, Trash2 } from "lucide-react";
 import React from "react";
 import { useDirectoryOptions } from "../directory/reads";
 import { DirectoryPagination } from "../directory/DirectoryPagination";
-import type { Person, Vehicle } from "../../api/types";
-import type { AutomationAction, AutomationCatalogGroup, AutomationCatalogItem, AutomationNode, AutomationVariable } from "../../api/workflows";
+import type { AutomationDryRun, AutomationAction, AutomationCatalogGroup, AutomationCatalogItem, AutomationNode, AutomationVariable } from "../../api/workflows";
 import { fromDateTimeLocal, titleCase, toDateTimeLocal } from "../../lib/format";
 import { Badge } from "../../ui/primitives";
 import { automationCategoryIcon, automationNodeIcon, createAutomationNode } from "./automationModel";
 import { TwoPaneSelectionModal } from "./components";
-import { matchesSearchText, stringifyTemplateValue } from "./model";
+import { matchesSearchText } from "./model";
 import { AutomationActionConfigEditor } from "./AutomationActionConfigEditor";
 import { PlainTemplateEditor } from "./TemplateEditor";
 
@@ -251,43 +250,39 @@ export function AutomationPreviewPanel({
   dryRun
 }: {
   actions: Array<AutomationAction & { renderedReason: string }>;
-  dryRun: Record<string, unknown> | null;
+  dryRun: AutomationDryRun | null;
 }) {
-  const conditionResults = Array.isArray(dryRun?.condition_results) ? dryRun.condition_results as Array<Record<string, unknown>> : [];
-  const actionPreviews = Array.isArray(dryRun?.action_previews) ? dryRun.action_previews as Array<Record<string, unknown>> : [];
   return (
     <aside className="notification-preview-panel" aria-label="Automation preview">
       <div className="notification-preview-rail-head">
         <div>
           <strong>Automation Preview</strong>
-          <span>Dry runs validate context and conditions only; actions are not executed.</span>
+          <span>A dry run checks conditions and available information without running any actions.</span>
         </div>
       </div>
       <div className="notification-preview-stack">
-        {actions.length ? actions.map((action) => (
+        {!dryRun && (actions.length ? actions.map((action) => (
           <article className="notification-preview-card-inline" key={action.id}>
             <div><Play size={16} /><strong>{titleCase(action.type)}</strong><Badge tone="green">Then</Badge></div>
             <p>{action.renderedReason || action.reason_template || "Default audit reason will be used."}</p>
           </article>
-        )) : <div className="notification-endpoint-empty">Add an action to preview automation output.</div>}
+        )) : <div className="notification-endpoint-empty">Add an action to preview automation output.</div>)}
         {dryRun ? (
           <article className="notification-preview-card-inline">
             <div><CheckCircle2 size={16} /><strong>Dry Run</strong><Badge tone={dryRun.would_run ? "green" : "amber"}>{dryRun.would_run ? "Would Run" : "Skipped"}</Badge></div>
-            <p>{stringifyTemplateValue(dryRun.message) || "Preview only. No automation actions were executed."}</p>
-            <p>{conditionResults.length} condition result(s), {actionPreviews.length} action preview(s).</p>
+            <p>{dryRun.error || dryRun.message}</p>
+            <p>{dryRun.executable_count} of {actions.length} {actions.length === 1 ? "action" : "actions"} can run.</p>
           </article>
         ) : null}
-        {actionPreviews.map((preview) => (
-          <article className="notification-preview-card-inline" key={String(preview.id ?? preview.type)}>
+        {dryRun?.action_previews.map((preview) => (
+          <article className="notification-preview-card-inline" key={preview.id}>
             <div>
               <Play size={16} />
-              <strong>{titleCase(String(preview.type ?? "Action"))}</strong>
-              <Badge tone={preview.would_execute ? "blue" : "amber"}>{preview.would_execute ? "Preview Only" : "Skipped"}</Badge>
+              <strong>{titleCase(preview.type)}</strong>
+              <Badge tone={preview.would_execute ? "blue" : "amber"}>{preview.would_execute ? "Can run" : "Skipped"}</Badge>
             </div>
             <p>
-              {Array.isArray(preview.missing_variables) && preview.missing_variables.length
-                ? `Missing ${preview.missing_variables.join(", ")}.`
-                : stringifyTemplateValue(preview.rendered_reason) || "No action was executed during this dry-run."}
+              {preview.detail || preview.rendered_reason || "The default audit reason will be used."}
             </p>
           </article>
         ))}

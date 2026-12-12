@@ -15,8 +15,13 @@ from app.models.enums import GateCommandState, MovementSagaState
 from app.modules.gate.base import GateState
 from app.services.access.completion_database import access_session
 from app.services.access.delivery import recover_garage_outcome_outputs
-from app.services.access_device_commands import AccessDeviceCommandJournal
+from app.services.access_device_commands import (
+    DEVICE_COMMAND_EVIDENCE_WINDOW_SECONDS,
+    AccessDeviceCommandJournal,
+    review_standalone_gate,
+)
 from app.services.actionable_notifications import get_actionable_notification_service
+from app.services.attention import Problem, commit_with_alerts, report_problem
 from app.services.durable_work import WorkReadiness, WorkTopic, work_wake
 from app.services.event_bus import event_bus
 from app.services.ha_presence_contracts import HaPresenceReservation
@@ -27,6 +32,8 @@ from app.services.movement.admission import (
 )
 from app.services.movement_ledger import get_movement_ledger_repository, movement_saga_summary
 from app.services.movement_work import movement_readiness
+from app.services.notification_runs import NotificationRunStore
+from app.services.resident_recovery import expire_pending_approvals
 from app.services.telemetry import (
     TELEMETRY_CATEGORY_INTEGRATIONS,
     audit_log_event_payload,
@@ -37,8 +44,8 @@ logger = get_logger(__name__)
 
 RECONCILIATION_INTERVAL_SECONDS = 15.0
 RECONCILIATION_GRACE_SECONDS = 20.0
-SweepOwner = Literal["actionable", "garage", "reservations", "sagas", "standalone"]
-SWEEP_OWNERS: frozenset[SweepOwner] = frozenset({"actionable", "garage", "reservations", "sagas", "standalone"})
+SweepOwner = Literal["actionable", "garage", "approvals", "reservations", "sagas", "standalone"]
+SWEEP_OWNERS: frozenset[SweepOwner] = frozenset({"actionable", "garage", "approvals", "reservations", "sagas", "standalone"})
 
 
 class MovementReconciliationService:
@@ -167,6 +174,11 @@ class MovementReconciliationService:
             ).all() if "sagas" in owners else []
             next_saga_cursor = rows[-1].id if len(rows) == 25 else None
             count = actionable_outputs + garage_outputs + recovered_reservations
+            if "approvals" in owners:
+                expired = await expire_pending_approvals(session)
+                if expired == 25:
+                    next_pages.add("approvals")
+                count += expired
             ha_reservations: list[HaPresenceReservation] = []
             for saga in rows:
                 count += await self._reconcile_saga(
@@ -210,7 +222,7 @@ class MovementReconciliationService:
             for command in standalone_commands:
                 count += await self._reconcile_standalone_gate_command(session, command)
             await reserve_all_in_session(session, ha_reservations)
-            await session.commit()
+            await commit_with_alerts(session)
             # Advance only after the batch commits; held rows keep their truthful state.
             self._saga_cursor = next_saga_cursor
             self._standalone_cursor = next_standalone_cursor
@@ -254,6 +266,7 @@ class MovementReconciliationService:
                 command.lease_expires_at,
             )
             await AccessDeviceCommandJournal().reconcile_parent_in_session(session, command)
+            await review_standalone_gate(session, command, now)
             changed = before != (
                 command.command_metadata,
                 command.state,
@@ -281,6 +294,7 @@ class MovementReconciliationService:
         if command.state == GateCommandState.LEASED:
             detail = "Standalone gate command lease expired without a target journal; delivery remains unknown."
             self._ledger.mark_gate_command_uncertain(command, at=now, detail=detail)
+            await review_standalone_gate(session, command, now)
             await self._audit_standalone_gate_command_reconciliation(
                 session, command, detail, success=False
             )
@@ -312,6 +326,11 @@ class MovementReconciliationService:
                 return 0
             if saga.access_event_id is not None:
                 result = await finalize_in_session(session, saga_id=saga.id)
+                if (result.admission_status == "pending" and not (result.admission_evidence or {}).get("gate_command_id")
+                        and pending_since and now - pending_since > timedelta(seconds=DEVICE_COMMAND_EVIDENCE_WINDOW_SECONDS)):
+                    await report_problem(session, Problem.GATE, saga.id,
+                        "Entry was authorised but no gate receipt was recorded.",
+                        event_id=saga.access_event_id, queue=NotificationRunStore())
                 if result.ha_reservation is not None:
                     ha_reservations.append(result.ha_reservation)
                 return int(result.changed)
@@ -360,6 +379,9 @@ class MovementReconciliationService:
                 detail="Gate command lease expired before completion.",
                 reconciliation_required=True,
             )
+            await report_problem(session, Problem.GATE, command.id,
+                "The gate command was interrupted. No outcome was confirmed.",
+                event_id=saga.access_event_id, queue=NotificationRunStore())
             return 1
         return 0
 

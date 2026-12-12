@@ -1,4 +1,4 @@
-"""Durable notification claims and checkpoints. No providers or realtime I/O."""
+"""Durable notification claims and checkpoints. No provider calls. Alert refresh follows commit."""
 
 import copy
 import hashlib
@@ -14,6 +14,7 @@ from sqlalchemy.dialects.postgresql import insert
 
 from app.db.session import AsyncSessionLocal
 from app.models import NotificationRun
+from app.services.attention import Problem, commit_with_alerts, report_problem
 from app.services.durable_readiness import readiness
 from app.services.durable_work import WorkReadiness, WorkTopic, notify_work
 from app.services.resident_location_contracts import LOCATION_REFRESH_TRIGGER
@@ -246,6 +247,17 @@ class NotificationRunStore:
                 raise LookupError("Notification run not found")
             return row
 
+    @staticmethod
+    async def _commit(session, row: NotificationRun) -> None:
+        if row.status == "review_required" or (row.finished_at and row.failed_count):
+            # Delivery failure is a console-only incident. It cannot enqueue another send.
+            await report_problem(session, Problem.NOTIFICATION, row.id,
+                "A notification needs review." if row.status == "review_required"
+                else "A notification failed to reach one or more destinations.")
+            await commit_with_alerts(session)
+        else:
+            await session.commit()
+
     async def claim(self, run_id: uuid.UUID | None = None, *, location_only: bool = False) -> NotificationRun | None:
         async with self.sessions() as session:
             now = await session.scalar(select(func.clock_timestamp()))
@@ -285,11 +297,11 @@ class NotificationRunStore:
                 row.lease_expires_at = now + timedelta(seconds=LEASE_SECONDS)
                 row.started_at = row.started_at or now
                 row.claim_count += 1
-                await session.commit()
+                await self._commit(session, row)
                 return row
             self._counts(row)
             await self._audit_checkpoint(session, row, "review", reason=row.review_reason)
-            await session.commit()
+            await self._commit(session, row)
             return None
 
     async def _owned(self, session, run_id, token):
@@ -322,10 +334,10 @@ class NotificationRunStore:
                 self._review(row, error, now)
                 self._counts(row)
                 await self._audit_checkpoint(session, row, "review", reason=error)
-                await session.commit()
+                await self._commit(session, row)
                 raise ClaimLost("Notification configuration needs review.")
             row.lease_expires_at = now + timedelta(seconds=LEASE_SECONDS)
-            await session.commit()
+            await self._commit(session, row)
 
     async def hold(self, run_id, token, reason: str) -> None:
         async with self.sessions() as session:
@@ -333,7 +345,7 @@ class NotificationRunStore:
             self._review(row, reason, now)
             self._counts(row)
             await self._audit_checkpoint(session, row, "review", reason=reason)
-            await session.commit()
+            await self._commit(session, row)
 
     async def begin_action(
         self,
@@ -384,7 +396,7 @@ class NotificationRunStore:
                 self._review(row, review_reason, now)
                 self._counts(row)
                 await self._audit_checkpoint(session, row, "review", reason=review_reason)
-                await session.commit()
+                await self._commit(session, row)
                 raise ClaimLost("Notification recipients require review before delivery.")
             if denial:
                 plan = copy.deepcopy(row.delivery_plan)
@@ -396,13 +408,13 @@ class NotificationRunStore:
                 row.status = "provider_accepted" if row.delivered_count else "skipped"
                 row.finished_at, row.claim_token, row.lease_expires_at = now, None, None
                 await self._audit_checkpoint(session, row, "denied", reason=denial)
-                await session.commit()
+                await self._commit(session, row)
                 raise ClaimLost("Origin no longer authorizes this notification.")
             if (now - row.queued_at).total_seconds() > MAX_DISPATCH_AGE_SECONDS:
                 self._review(row, "dispatch_age_exceeded", now)
                 self._counts(row)
                 await self._audit_checkpoint(session, row, "review", reason=row.review_reason)
-                await session.commit()
+                await self._commit(session, row)
                 raise ClaimLost("Notification is too old to dispatch automatically")
             plan = copy.deepcopy(row.delivery_plan)
             if plan[index]["state"] != "pending":
@@ -410,7 +422,7 @@ class NotificationRunStore:
             if error := pending_notification_error([plan[index]]):
                 self._review(row, error, now)
                 await self._audit_checkpoint(session, row, "review", reason=error)
-                await session.commit()
+                await self._commit(session, row)
                 raise ClaimLost("Notification configuration needs review.")
             if action_skip:
                 plan[index].update(state="skipped", reason=action_skip)
@@ -420,13 +432,13 @@ class NotificationRunStore:
                 await self._audit_checkpoint(
                     session, row, "skipped", index=index, reason=action_skip
                 )
-                await session.commit()
+                await self._commit(session, row)
                 return NotificationActionStart(attempted=False, skip_reason=action_skip)
             plan[index]["state"] = "attempting"
             row.delivery_plan = plan
             row.lease_expires_at = now + timedelta(seconds=LEASE_SECONDS)
             await self._audit_checkpoint(session, row, "attempting", index=index)
-            await session.commit()
+            await self._commit(session, row)
             return NotificationActionStart(attempted=True)
 
     async def finish_action(self, run_id, token, index: int, outcome: dict[str, Any]) -> None:
@@ -450,7 +462,7 @@ class NotificationRunStore:
                 reason=outcome.get("reason"),
                 checkpoint=outcome,
             )
-            await session.commit()
+            await self._commit(session, row)
 
     async def finish(self, run_id, token) -> NotificationRun:
         async with self.sessions() as session:
@@ -471,7 +483,7 @@ class NotificationRunStore:
             row.finished_at = now
             row.claim_token = None
             row.lease_expires_at = None
-            await session.commit()
+            await self._commit(session, row)
             return row
 
     async def interrupt(self, run_id, token) -> None:
@@ -501,7 +513,7 @@ class NotificationRunStore:
                 await self._audit_checkpoint(session, row, "review", reason=row.review_reason)
 
             await notify_work(session, _dispatch_topic(row.trigger_event))
-            await session.commit()
+            await self._commit(session, row)
 
     @staticmethod
     async def _audit_checkpoint(

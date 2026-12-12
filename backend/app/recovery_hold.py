@@ -59,10 +59,8 @@ class RecoveryHoldMiddleware:
         path, method = scope.get("path", ""), scope.get("method", "")
         if method in {"GET", "HEAD"} and path in {"/", "/health", "/api/v1/health", "/api/v1/health/ready"}:
             ready_path = path == "/api/v1/health/ready"
-            response = JSONResponse({"status": "recovery_hold", "recovery_hold": True,
-                "ready": False, "recovery_readable": bool(getattr(scope["app"].state, "startup_complete", False)),
-                "message": "Executors are stopped. Reconcile retained and potentially lost work before activation."},
-                status_code=503 if ready_path else 200)
+            response = JSONResponse({"ready": False} if ready_path else {"status": "recovery_hold"},
+                                    status_code=503 if ready_path else 200)
             await response(scope, receive, send)
             return
         if allows_request(method, path):

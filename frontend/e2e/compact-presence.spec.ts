@@ -3,8 +3,9 @@ const names = ["Alpha", "Zed", "alpha", "Ána", "Éva", "😀 Person"];
 async function fixture(page: Page) {
   const now = new Date().toISOString(); const reads: string[] = []; const unexpected: string[] = [];
   const inside = names.map((display_name, index) => ({ person_id: `inside-${index}`, display_name, state: "present", last_changed_at: now }));
+  const departed = names.map((name, i) => ({ person_id: `departed-${i}`, display_name: `Departed ${name}`, state: "exited", last_changed_at: now }));
   const expected = names.map((name, index) => ({ person_id: `expected-${index}`, display_name: `Expected ${name}`, confidence: .8, evidence_days: 12, observed_weekdays: 6, typical_arrival: "08:00", typical_departure: "17:00" }));
-  const directory = [...inside, ...expected].map((person) => ({ id: person.person_id, display_name: person.display_name, first_name: person.display_name, last_name: "", is_active: true, profile_photo_data_url: null, profile_photo_url: null, vehicles: [] }));
+  const directory = [...inside, ...expected, ...departed].map((person) => ({ id: person.person_id, display_name: person.display_name, first_name: person.display_name, last_name: "", is_active: true, profile_photo_data_url: null, profile_photo_url: null, vehicles: [] }));
   await page.route("**/api/v1/**", async (route) => {
     const request = route.request(), url = new URL(request.url()), path = url.pathname;
     if (request.method() !== "GET") { unexpected.push(`${request.method()} ${path}`); await route.abort("blockedbyclient"); return; }
@@ -14,13 +15,13 @@ async function fixture(page: Page) {
       case "/api/v1/alerts": body = []; break;
       case "/api/v1/maintenance/status": body = { is_active: false }; break;
       case "/api/v1/integrations/gate/status": body = { configured: false }; break;
-      case "/api/v1/presence/summary": body = { counts: { total: 90, present: 19, exited: 60, unknown: 11 }, inside: { people: inside, hidden: 13 } }; break;
+      case "/api/v1/presence/summary": body = { counts: { total: 90, present: 19, exited: 60, unknown: 11 }, tracked: 215, inside: { people: inside, hidden: 13 }, exited_today: { people: departed, hidden: 17 } }; break;
       case "/api/v1/presence/expected-today/summary": body = { date: now.slice(0, 10), timezone: "Europe/London", generated_at: now, count: 40, hidden: 34, learning: false, coverage: { regular_candidates: 40, learned_candidates: 40, learning_population: 40, ratio: 1 }, people: expected }; break;
       case "/api/v1/events": body = [1, 2].map((index) => ({ id: `exit-${index}`, registration_number: `EXIT${index}`, direction: "exit", decision: "granted", occurred_at: now, source: "synthetic", confidence: .99, timing_classification: "on_time", anomaly_count: 0, visitor_pass_id: `guest-${index}`, visitor_name: `Synthetic Guest ${index}`, visitor_pass_mode: "duration" })); break;
       case "/api/v1/vehicles": body = { items: [], total: url.searchParams.has("active") ? 2000 : 0, next_cursor: null }; break;
       case "/api/v1/people": {
         const ids = url.searchParams.getAll("ids");
-        if (!ids.length || ids.length > 12) unexpected.push(`Unbounded people read ${url.search}`);
+        if (!ids.length || ids.length > 18) unexpected.push(`Unbounded people read ${url.search}`);
         body = { items: directory.filter((person) => ids.includes(person.id)), total: ids.length, next_cursor: null }; break;
       }
       default: unexpected.push(`GET ${path}`); await route.fulfill({ status: 501, json: { detail: "Unexpected inert read" } }); return;
@@ -44,7 +45,11 @@ for (const width of [390, 1440, 900]) {
     await forecast.click(); await expect(forecast.locator(":scope > strong")).toHaveText("40");
     await expect(forecast.getByText("+34 more expected", { exact: true })).toBeVisible();
     const exits = page.getByLabel("People who exited today", { exact: true });
-    await expect(exits.locator(":scope > strong")).toHaveText("2");
+    await exits.click();
+    await expect(exits.locator(":scope > strong")).toHaveText("23");
+    await expect(exits.locator(".expected-tooltip-person strong")).toHaveText(names.map((name) => `Departed ${name}`));
+    await expect(exits.getByText("+17 more people", { exact: true })).toBeVisible();
+    await expect(page.getByText("215", { exact: true })).toBeVisible();
     await expect(page.locator(".presence-legend")).toContainText("60");
     await expect.poll(() => network.reads.filter((path) => path.startsWith("/api/v1/people?")).length).toBeGreaterThan(0);
     expect(network.reads.some((path) => path === "/api/v1/presence" || path === "/api/v1/presence/expected-today")).toBe(false);

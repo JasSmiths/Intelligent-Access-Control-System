@@ -24,6 +24,7 @@ from app.models import (
 )
 from app.models.enums import AccessDecision, AccessDirection, TimingClassification
 from app.models.visitor_timing import EXPIRY_SQL, START_SQL
+from app.modules.lpr.base import normalize_registration_number
 from app.services.profile_photos import stored_image_url
 from app.services.report_contracts import (
     MAX_REPORT_ACTIVITY_ROWS,
@@ -33,7 +34,7 @@ from app.services.report_contracts import (
     ReportTimeoutError,
     ReportWork,
 )
-from app.services.report_durations import MovementPoint, is_movement_event, normalize_plate
+from app.services.report_durations import MovementPoint, is_movement_event
 from app.services.settings import RuntimeConfig, get_runtime_config_for_session
 
 
@@ -113,7 +114,7 @@ def visitor_pass_event_filter(visitor: VisitorPass) -> ColumnElement[bool]:
     if linked_ids:
         direct.append(AccessEvent.id.in_(linked_ids))
 
-    plate = normalize_plate(visitor.number_plate or "")
+    plate = normalize_registration_number(visitor.number_plate or "")
     if plate:
         # Keep the exact inclusive/exclusive end rules used by the pass lifecycle.
         occurred_utc = func.timezone("UTC", AccessEvent.occurred_at)

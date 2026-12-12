@@ -1,3 +1,5 @@
+import { useNavigation } from "./useNavigation";
+import { DraftsContext, whenLeaveAllowed } from "../ui/useEditorDismiss";
 import { createReadSignals, ReadSignalsContext } from "../lib/readSignals";
 import { LoadingState } from "../ui/primitives";
 import { useModalFocus } from "../ui/useModalFocus";
@@ -5,12 +7,12 @@ import { Bell, ChevronDown, Loader2, LogOut, Menu, RefreshCcw, Search, ShieldChe
 import React from "react";
 import { api } from "../api/client";
 import type { SearchPaletteItem } from "../api/search";
-import type { Anomaly, IntegrationStatus, MaintenanceStatus, NavigateToView, RealtimeMessage, ViewKey } from "../api/types";
+import type { Anomaly, IntegrationStatus, MaintenanceStatus, NavigateOptions, RealtimeMessage, ViewKey } from "../api/types";
 import { displayUserName } from "../lib/format";
 import { UserAvatar } from "../lib/media";
 import { AlertTray, isBellAlert } from "./alerts";
 import { AuthLoading, LoginPage, SetupPage, type AuthStatus } from "./auth";
-import { canAccessView, initialViewFromLocation, primaryNavItems, settingsNavItems, settingsNavViewKeys, viewFromPath, viewPaths } from "./navigation";
+import { canAccessView, initialViewFromLocation, primaryNavItems, settingsNavItems, settingsNavViewKeys } from "./navigation";
 import { useProfilePreferences } from "./profile";
 import {
   applyIntegrationRealtimeEvent,
@@ -75,36 +77,14 @@ export function App() {
   const setRealtimeStatus = React.useCallback((status: RealtimeConnectionStatus, detail: string) => {
     setRealtimeConnection((current) => current.status === status && current.detail === detail ? current : realtimeStatus(status, detail));
   }, []);
-  const navigateToView = React.useCallback<NavigateToView>((nextView, options) => {
-    setRouteSearch(null);
+  const showPage = React.useCallback((nextView: ViewKey, options: NavigateOptions) => {
+    setRouteSearch(options.filter ? { view: nextView, value: options.filter } : null);
     setView(nextView);
-    setLocationSearch(options?.search ?? "");
+    setLocationSearch(options.search ?? "");
     setSettingsExpanded(nextView === "settings" || settingsNavViewKeys.has(nextView));
     setMobileNavOpen(false);
-    const nextPath = `${viewPaths[nextView]}${options?.search ?? ""}${options?.hash ?? ""}`;
-    const currentPath = `${window.location.pathname}${window.location.search}${window.location.hash}`;
-    if (currentPath !== nextPath) {
-      if (options?.replace) {
-        window.history.replaceState({ view: nextView }, "", nextPath);
-      } else {
-        window.history.pushState({ view: nextView }, "", nextPath);
-      }
-    }
   }, []);
-  React.useEffect(() => {
-    const onPopState = () => {
-      const nextView = viewFromPath(window.location.pathname);
-      if (nextView) {
-        setRouteSearch(null);
-        setView(nextView);
-        setLocationSearch(window.location.search);
-        setSettingsExpanded(nextView === "settings" || settingsNavViewKeys.has(nextView));
-        setMobileNavOpen(false);
-      }
-    };
-    window.addEventListener("popstate", onPopState);
-    return () => window.removeEventListener("popstate", onPopState);
-  }, []);
+  const { navigateToView, drafts, revision, canLeave } = useNavigation(readSignals.accountKey, showPage);
   const refreshAuth = React.useCallback(async (includePhoto = false) => {
     const status = await api.get<AuthStatus>(`/api/v1/auth/status?include_photo=${includePhoto ? "true" : "false"}`);
     setAuthStatus(status);
@@ -212,12 +192,6 @@ export function App() {
     [currentUser?.role]
   );
   const bellAlerts = React.useMemo(() => anomalies.filter(isBellAlert), [anomalies]);
-  const navigateFromNav = React.useCallback((nextView: ViewKey) => {
-    navigateToView(nextView);
-    if (isMobileNavigation) {
-      setMobileNavOpen(false);
-    }
-  }, [isMobileNavigation, navigateToView]);
   const toggleNavigation = React.useCallback(() => {
     if (isMobileNavigation) {
       if (!mobileNavOpen) navigationButtonRef.current?.focus({ preventScroll: true });
@@ -259,12 +233,11 @@ export function App() {
   }, [loggingOut]);
   const openSearchResult = React.useCallback((result: SearchPaletteItem) => {
     setSearchPaletteOpen(false);
-    navigateToView(result.target.view, { search: result.target.route_search ?? "" });
-    if (result.filter_value && !["events", "movements", "alerts"].includes(result.target.view)) setRouteSearch({ view: result.target.view, value: result.filter_value });
-    if (isMobileNavigation) {
-      setMobileNavOpen(false);
-    }
-  }, [isMobileNavigation, navigateToView]);
+    navigateToView(result.target.view, {
+      search: result.target.route_search ?? "",
+      filter: ["activity", "alerts"].includes(result.target.view) ? undefined : result.filter_value
+    });
+  }, [navigateToView]);
   React.useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "k") return;
@@ -378,7 +351,7 @@ export function App() {
                 <div className="nav-group" key={item.key}>
                   <div className="nav-settings-row"><button
                     className={settingsActive ? "nav-item active" : "nav-item"}
-                    onClick={() => navigateFromNav("settings")}
+                    onClick={() => navigateToView("settings")}
                     type="button"
                     title={item.label}
                     aria-label={item.label}
@@ -398,7 +371,7 @@ export function App() {
                             aria-label={subItem.label}
                             aria-current={subItem.key === view ? "page" : undefined}
                             title={subItem.label}
-                            onClick={() => navigateFromNav(subItem.key)}
+                            onClick={() => navigateToView(subItem.key)}
                             type="button"
                           >
                             <SubIcon size={16} />
@@ -419,7 +392,7 @@ export function App() {
                 aria-label={item.label}
                 aria-current={item.key === view ? "page" : undefined}
                 className={item.key === view ? "nav-item active" : "nav-item"}
-                onClick={() => navigateFromNav(item.key)}
+                onClick={() => navigateToView(item.key)}
                 type="button"
                 title={item.label}
               >
@@ -455,7 +428,7 @@ export function App() {
                 <button
                   className="profile-menu-item danger"
                   disabled={loggingOut}
-                  onClick={handleLogout}
+                  onClick={() => whenLeaveAllowed(canLeave(), () => void handleLogout())}
                   role="menuitem"
                   type="button"
                 >
@@ -545,8 +518,8 @@ export function App() {
         ) : readState === "unavailable" ? (
           <section className="view-stack permission-state" role="alert"><h1>Site data unavailable</h1><p>Required {failedDescription} data could not be loaded. Editors are paused until a successful read.</p><button className="secondary-button" onClick={() => refreshDashboard().catch(() => undefined)} type="button">Retry</button></section>
         ) : (
-          <>{readState === "stale" ? <div className="shell-stale-banner" role="status">Some site data is unavailable ({failedDescription}). Displayed information may be incomplete. <button className="secondary-button" onClick={() => refreshDashboard().catch(() => undefined)} type="button">Retry</button></div> : null}<ReadSignalsContext.Provider value={readSignals}><View
-            key={readSignals.accountKey}
+          <>{readState === "stale" ? <div className="shell-stale-banner" role="status">Some site data is unavailable ({failedDescription}). Displayed information may be incomplete. <button className="secondary-button" onClick={() => refreshDashboard().catch(() => undefined)} type="button">Retry</button></div> : null}<DraftsContext.Provider value={drafts}><ReadSignalsContext.Provider value={readSignals}><View
+            key={`${readSignals.accountKey}:${revision}`}
             view={view}
             locationSearch={locationSearch}
             search={routeSearch?.view === view ? routeSearch.value : ""}
@@ -561,7 +534,7 @@ export function App() {
               setAuthStatus((current) => current ? { ...current, user } : current)
             }
             onMaintenanceStatusChanged={setMaintenanceStatus}
-          /></ReadSignalsContext.Provider></>
+          /></ReadSignalsContext.Provider></DraftsContext.Provider></>
         )}
       </main>
       <SearchPalette

@@ -50,7 +50,7 @@ services:
     volumes:
       # Bind mounts only. These paths are intentionally visible on the host.
       - ./data/backend:/app/data
-      - ./:/workspace
+      - ./logs:/workspace/logs
       - ./logs/backend:/app/logs
       - ./backend/app:/app/app:ro
     depends_on:

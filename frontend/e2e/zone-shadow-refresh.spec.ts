@@ -3,7 +3,7 @@ import { expect, test, type Page } from "playwright/test";
 const now = "2026-10-20T12:00:00Z";
 const vehicle = { id: "vehicle", registration_number: "AB12 CDE", make: "Ford", model: "Original model", color: "Blue", description: "", is_active: true, person_id: null, person_ids: [], owners: [], owner: null, schedule_id: null, schedule: null, vehicle_photo_url: null };
 
-async function fixtures(page: Page) {
+async function fixtures(page: Page, mode: "shadow" | null = "shadow") {
   let revision = 1;
   let connected = false;
   let send: () => void = () => { throw new Error("Synthetic stream not connected"); };
@@ -21,7 +21,8 @@ async function fixtures(page: Page) {
     let body: unknown;
     switch (url.pathname) {
       case "/api/v1/auth/status": body = { setup_required: false, authenticated: true, user: { id: "fixture-admin", username: "admin", first_name: "Alex", last_name: "Operator", full_name: "Alex Operator", role: "admin", is_active: true, preferences: { sidebarCollapsed: false } } }; break;
-      case "/api/v1/settings": case "/api/v1/alerts": case "/api/v1/groups": case "/api/v1/schedules": body = []; break;
+      case "/api/v1/settings": body = mode ? [{ key: "lpr_zone_filter_mode", value: mode, category: "lpr" }] : []; break;
+      case "/api/v1/alerts": case "/api/v1/groups": case "/api/v1/schedules": body = []; break;
       case "/api/v1/maintenance/status": body = { is_active: false }; break;
       case "/api/v1/integrations/gate/status": body = { configured: false, connected: false, gate_entity_id: null, last_gate_state: "unknown", garage_door_entities: [] }; break;
       case "/api/v1/integrations/home-assistant/entities": body = { configured: false, connected: false, covers: [], input_booleans: [], mobile_app_notify_services: [] }; break;
@@ -111,13 +112,18 @@ test("zone observations refresh from committed hints and visible repair while un
 });
 
 
-test("zone observations render with the real browser clock", async ({ page }, testInfo) => {
+test("zone observations still render with an unavailable mode and the real browser clock", async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 1440, height: 900 });
-  const fixture = await fixtures(page);
+  const fixture = await fixtures(page, null);
   await page.goto("/settings/zones");
   await expect(page.getByText("SYN0001", { exact: true })).toBeVisible();
   await expect.poll(fixture.connected).toBe(true);
-  await expect(page.getByRole("button", { name: "Shadow", exact: true })).toHaveClass("active");
+  await expect(page.getByText("unknown", { exact: true }).first()).toBeVisible();
+  for (const name of ["Shadow", "Live"]) {
+    const control = page.getByRole("button", { name, exact: true });
+    await expect(control).toBeDisabled();
+    await expect(control).not.toHaveClass("active");
+  }
   await page.screenshot({ path: testInfo.outputPath("zone-shadow-real-clock.png"), fullPage: true, timeout: 10_000 });
   expect(fixture.unexpected).toEqual([]);
 });

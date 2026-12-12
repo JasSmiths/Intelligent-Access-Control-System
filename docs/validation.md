@@ -203,8 +203,9 @@ checks as well as full runs.
 [validate.py](../scripts/validation/validate.py) copies and hashes the current source,
 then executes against private resources. It does not isolate earlier edits to
 an operational bind mount: report a live-source constraint before editing mounted
-backend source; create isolation only when explicitly requested. Do not use
-`scripts/backend-pytest` for isolated regression; it can select the running Compose backend.
+backend source. Create isolation only when explicitly requested. The
+[access scenarios](../backend/test_support/access_scenarios.py) run in test
+support. Never use the running Compose backend for regression.
 
 Check `python3 --version` first. The host harness and source checks need Python
 3.12 or newer. If the default interpreter is older, use an existing compatible
@@ -234,8 +235,9 @@ earlier runs keeps its original names and contents.
 
 Run from the repository root after [storage admission](#disk-space-safety).
 Use a trusted evidence directory outside the repository and operational bind
-mounts. Look for a trusted run with `retained-preparation.json` and both dependency
-directories. Its `images.json` records the backend ID to use with
+mounts. Look for a trusted run with `retained-preparation.json` and the backend
+dependency directory. Focused Python tests skip Node and frontend preparation.
+Full validation also needs a matching frontend preparation. Its `images.json` records the backend ID to use with
 `IACS_VALIDATION_BACKEND_IMAGE`. The harness verifies locks and image identities
 on every run. Prefer reuse to repeating installations.
 
@@ -368,7 +370,9 @@ are cloned. Without it, `checks.json` records `database-restore` as not attempte
 and `manifest.json` records `database_restore: false`; no rehearsal databases or
 rehearsal dump are created. An opted-in run records `database_restore: true`.
 [recovery_checks.py](../scripts/validation/recovery_checks.py) owns the required
-inventory; new `scripts/validation/test_*.py` suites must be classified there.
+inventory. New `scripts/validation/test_*_persistence.py` and `test_*_upgrade.py`
+suites join the isolated database inventory automatically. Classify other
+suites explicitly. Unclassified tests fail validation.
 
 `--mode snapshot` captures source without Docker, installs or application tests.
 `--mode db-free` runs checks that need no database services or migrations.
@@ -741,11 +745,9 @@ while blocked on a lock. Linkers have no provider capability. Vehicle informatio
 is reserved in the owning transaction with original receipt provenance; the old
 enqueue bridge is retired. Complete integrated P6 validation remains a separate gate.
 
-The [chart coalescer suite](../scripts/validation/test_leaderboard_coalescer_persistence.py)
-checks progress during arrivals on every actual aggregation, silent/live trailing
-provenance, latest-generation crash reclaim, atomic leader/intent rollback, original
-expiry, a real blocked final-configuration clock boundary, legacy unattempted
-retirement and unchanged attempted UNKNOWN recovery. The [historical candidate
+The [chart retirement upgrade](../scripts/validation/test_top_charts_upgrade.py)
+checks disabled rules, preserved receipts and interrupted deliveries without sends.
+The [historical candidate
 suite](../scripts/validation/test_historical_candidates_persistence.py) covers
 concurrent startup/periodic discovery of one provider identity, immutable original
 facts, drain outside the discovery window or with discovery disabled, actual HA
@@ -955,7 +957,7 @@ one-statement counts/roster, C-collated name ties, recorded-before-current forec
 attribution, duplicate owner/assignment identity and DST/horizon boundaries. It
 asserts executed column projections and no entity hydration. The
 [browser fixture](../frontend/e2e/compact-presence.spec.ts) checks global/hidden
-counts, six-name order and recent-event Exited Today at phone, desktop and dark
+counts, six-name order and the independent Exited Today roster at phone, desktop and dark
 tablet sizes; it must run in both configured browsers on owned source assets.
 
 [Compact read measurements](../scripts/benchmarks/compact_reads.py) run the same
@@ -965,40 +967,26 @@ migrated disposable database/container; the script refuses other database/networ
 namespaces. Examples within that owned environment:
 
 ```sh
-python -m scripts.benchmarks.compact_reads --phase baseline --suite charts --events 10000 --output /evidence/chart-small.json
-python -m scripts.benchmarks.compact_reads --phase candidate --suite charts --events 1000000 --output /evidence/chart-target.json
 python -m scripts.benchmarks.compact_reads --phase candidate --suite presence --people 2000 --output /evidence/presence-target.json
 python -m scripts.benchmarks.compact_reads --phase candidate --suite forecast --people 2000 --density high --output /evidence/forecast-target-high.json
 ```
 
 Run **each** workload against **both** source snapshots, using the identical fixture
-body and all arguments except phase/output path. The full matrix is charts
-10,000/1,000,000 events; presence 20/2,000 people; forecast 20/2,000 people at low
+body and all arguments except phase/output path. Cover presence and forecast at both
+20 and 2,000 people. Compare forecasts at low
 (12 weekly days × two movements) and high (60 days × four movements) density.
 A separate small `--fat-unused` experiment transfers synthetic unused photo/raw
 strings on the baseline without making million-event blobs a forced OOM test.
 Each receipt retains fixed input cardinality, source/tool/lock identities, three
 query/time/Python-allocation samples, actual executed driver SQL/parameters and
-complete EXPLAIN ANALYZE plans, plus public output bytes/SHA and JSON. Chart
-`generated_at` alone is removed from equality; exact snapshot-time tie behavior
-has a separate documented fixture. Assert equivalent supported output before
+complete EXPLAIN ANALYZE plans, plus public output bytes/SHA and JSON.
+Assert equivalent supported output before
 interpreting cost changes. Python allocations are not process RSS; timings are
-synthetic, full-history aggregation remains, and forecast/public population reads
+synthetic, and forecast/public population reads
 are not constant-memory claims. Prepared fixtures and bounded progress checks do
 not substitute for the complete comparison matrix, full isolated harness and
 exact-candidate review. Retain the original failed attempts and map fixture-only
 repairs separately from changes to application behavior.
-
-
-On restart, preserve historical results but disclose absent raw evidence rather
-than treating the ledger as a current gate. The historical P7 comparison and
-required checks use the persistent evidence sibling at
-`/Users/jas/.codex/worktrees/iacs-maintainability-frontend/validation-evidence`.
-The comparison is recorded in `p7-compact-comparison/comparison.json` there.
-The complete 11-pair comparison retains equal public outputs and three samples
-per phase. Its target chart is slightly slower and selected unknown-snapshot
-bitmap scans remain material; lower Python allocation does not establish bounded
-scanned work, a general speedup, process RSS or PostgreSQL memory bounds.
 
 
 ### Composed core checkpoints

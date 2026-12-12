@@ -4,7 +4,7 @@ from dataclasses import replace
 
 import pytest
 
-import app.simulation.scenarios as scenarios
+import test_support.access_scenarios as scenarios
 
 
 def _isolated_snapshot(

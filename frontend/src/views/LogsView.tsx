@@ -1,12 +1,13 @@
-import "../styles/investigations.css";
+import "../features/investigations/investigations.css";
 import { LockKeyhole } from "lucide-react";
 import React from "react";
 import type { UserAccount } from "../api/types";
 import { InvestigationsWorkspace } from "../features/investigations/InvestigationsWorkspace";
 
 export function LogsView({
-  currentUser
+  currentUser, episodeId
 }: {
+  episodeId?: string | null;
   currentUser: UserAccount;
 }) {
   React.useEffect(() => {
@@ -25,5 +26,5 @@ export function LogsView({
       </section>
     );
   }
-  return <InvestigationsWorkspace />;
+  return <InvestigationsWorkspace key={episodeId} initialId={episodeId} />;
 }

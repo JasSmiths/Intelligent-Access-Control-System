@@ -65,6 +65,12 @@ must not be rebuilt from changed settings during dispatch. Provider discovery is
 not permission to make a discovered device commandable or an automatic admission
 target.
 
+The [device editor](../frontend/src/features/settings/accessDeviceSave.ts)
+sends only the provider connections edited by the operator. Each confirmed
+step rechecks Admin access and commits the change and its audit together in
+[AccessDeviceService](../backend/app/services/access_devices.py). If a later
+step fails, earlier receipts remain visible and unsaved changes stay editable.
+
 [Binding policies](../backend/app/modules/access_devices/binding_policies.py)
 validate provider configuration and supply identity/frozen-setting inputs without
 I/O. The runtime registry must cover exactly the same providers. Configuration
@@ -164,6 +170,37 @@ pair; otherwise fix forward. Preserve the backup until the operator accepts the
 new deployment. No production migration, deployment or live Apple test is part of
 local remediation.
 
+## Visitor admission
+
+A one-time pass can require an exact normalised registration or explicitly
+admit a visitor by time alone. Existing blank one-time passes retain that
+meaning. A malformed supplied registration is invalid. Duration passes require
+a plate on creation. A denied or ambiguous registered identity cannot take a
+visitor pass. A matching plate takes priority over a time-only pass. Multiple
+winners at that priority leave the arrival unresolved. Both endpoints of an
+explicit time window are required. It ends at the specified time, whereas the
+older window around an expected arrival includes its last instant. A partially
+stored window cannot authorise entry.
+
+The [visitor service](../backend/app/services/visitor_passes.py) selects by
+the capture time, reserves the pass for one journey and checks the live
+window, reservation and identity again before dispatch. A verified admission
+settles the reservation. Uncertain reservations remain held for review.
+An externally opened gate records a separate outcome.
+
+## Camera privacy
+
+Manual analysis uses the configured provider. Selecting Local prevents
+external camera analysis even when credentials and an earlier permission
+are present. Automatic direction and recorded-frame checks use OpenAI only
+when an Admin has separately confirmed `automatic_openai_analysis_enabled`
+and an OpenAI key is configured. The default is off. The editor explains
+what images and instructions leave the site. The [provider check](../backend/app/ai/providers.py)
+runs again after frame collection. Absence of camera evidence leaves phone
+and resident approval available where applicable. A closed gate can still
+support an otherwise authorised ordinary arrival. It cannot by itself satisfy
+missed-exit recovery.
+
 ## LPR ingress
 
 UniFi webhook input enters at `POST /api/v1/webhooks/ubiquiti/lpr`.
@@ -174,7 +211,7 @@ proxy. Missing security configuration fails closed.
 
 The [route](../backend/app/api/v1/webhooks.py) validates and normalizes input
 before durable access processing. A `202` response acknowledges intake, not an
-access grant or gate movement. Unknown plates never actuate hardware. Maintenance
+access grant or gate movement. An unmatched plate alone grants no access. Maintenance
 ignores incoming reads and clears queued work without creating access decisions,
 presence or commands from those reads. Suppressed reads outside that boundary
 remain durable and explainable.
@@ -204,6 +241,23 @@ Provider rejection is failure; accepted-but-unverified or uncertain outcomes
 remain reconcilable. Realtime state and logs are context, not audit history.
 Never repeat an accepted, pending or ambiguous command, bypass IACS through a
 vendor API, delete command/audit rows, or mark success without current evidence.
+
+### Needs attention
+
+Rejected commands and unexpected failures appear in the console. Accepted
+commands await physical evidence during their reconciliation window. Missing
+confirmation then needs review. A schedule that intentionally keeps a garage
+closed appears in Activity without a fault. Authoritative recovery closes
+the related issue and preserves its history.
+
+External delivery is off by default. An Admin can enable one Needs attention
+rule alongside the specific rules. Matching destinations receive a single
+notice for the same issue. Notification delivery failures stay in the
+console and cannot start a recursive failure notice.
+
+[Telemetry cleanup](../backend/app/services/telemetry_purge.py) commits the
+database change and its audit before touching files. Review the returned
+file counts and recorded outcome if cleanup is partial.
 
 ## Recovery boundaries
 
@@ -359,8 +413,8 @@ For a user-requested supervised hardware test:
    work. Closing hardware needs a separate request.
 
 Status/discovery requests may contact a configured provider. Use the
-[isolated harness](validation.md) for regression validation rather than live
-integration tests or simulation endpoints.
+[isolated harness](validation.md) for regression checks. HTTP simulation
+injection is retired. The old full-flow endpoint returns HTTP 410.
 
 ## Vehicle information and MOT History
 
@@ -406,8 +460,7 @@ requests coalesce, not-found results wait six hours, and failures back off for
 five-minute deadline. Cache entries expire within 24 hours. DVSA requests share a
 five-per-second, burst-five limit and honour `Retry-After`; manual refresh cannot
 bypass coordination. Redis failure defers lookups instead of sending without a
-limit. Saved registered-vehicle snapshots remain available. Top Charts reads
-this cache without starting provider requests.
+limit. Saved registered-vehicle snapshots remain available.
 
 `POST /api/v1/integrations/vehicles/lookup` is an Admin setup lookup;
 `POST /api/v1/vehicles/{id}/refresh-information` is a confirmed, audited Admin

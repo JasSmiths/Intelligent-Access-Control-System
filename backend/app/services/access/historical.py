@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import AccessEvent
 from app.models.enums import MovementSagaState
-from app.modules.dvla.vehicle_enquiry import normalize_registration_number
+from app.modules.lpr.base import normalize_registration_number
 from app.services.movement.admission import AdmissionResult, finalize_in_session
 from app.services.movement_ledger import get_movement_ledger_repository
 

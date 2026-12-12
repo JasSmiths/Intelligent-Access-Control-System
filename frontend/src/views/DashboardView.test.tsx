@@ -1,7 +1,4 @@
-const testReads = vi.hoisted(() => ({ presence: [] as Presence[], presenceCounts: { total: 0, present: 0, exited: 0, unknown: 0 }, insideHidden: 0, expectedPresence: null as ExpectedPresenceOverview | null, events: [] as AccessEvent[], people: [] as Person[], vehicles: [] as Vehicle[] }));
-vi.mock("../features/dashboard/reads", () => ({ useDashboardReads: () => ({ ...testReads, error: "", refresh: vi.fn().mockResolvedValue(undefined) }) }));
-vi.mock("../features/dashboard/useDashboardDirectory", () => ({ useDashboardDirectory: () => ({ people: testReads.people, vehicles: testReads.vehicles, activeVehicleCount: testReads.vehicles.length, error: "", refresh: vi.fn().mockResolvedValue(undefined) }) }));
-import * as directoryApi from "../api/directory";
+import { testReads } from "../test/dashboardReads";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ApiError } from "../api/client";
@@ -36,10 +33,6 @@ async function clickGate(name: string) {
   await act(async () => fireEvent.click(screen.getByRole("button", { name: `Open ${name}` })));
 }
 beforeEach(() => {
-  Object.assign(testReads, { presence: [], presenceCounts: { total: 0, present: 0, exited: 0, unknown: 0 }, insideHidden: 0, expectedPresence: null, events: [], people: [], vehicles: [] });
-  vi.spyOn(directoryApi, "listVehicles").mockResolvedValue({ items: [], total: 0, next_cursor: null });
-  vi.spyOn(directoryApi, "lookupVehicleRegistrations").mockResolvedValue([]);
-  vi.spyOn(directoryApi, "lookupPeople").mockResolvedValue([]);
   vi.useFakeTimers();
   sessionStorage.clear();
   props.refreshOverview.mockClear();
@@ -101,7 +94,7 @@ it("retains an intent after transport loss and a 404, then recovers after remoun
   vi.mocked(integrationsApi.getGateCommandByIntent).mockRejectedValue(new ApiError("Not found", 404, { detail: "Not found" }));
   const view = render(<Dashboard {...props} />);
   await clickGate("Entry gate");
-  expect(screen.getByText(/does not establish that it was not sent/)).toBeInTheDocument();
+  expect(screen.getByText(/Delivery is unknown/)).toBeInTheDocument();
   const row = screen.getByText("Entry gate", { selector: "strong" }).closest(".gate-row") as HTMLElement;
   expect(within(row).queryByRole("button")).not.toBeInTheDocument();
   view.unmount();
@@ -230,10 +223,10 @@ it("keeps an activated snapshot through viewport changes and supports keyboard a
   testReads.events = [{ ...event }];
   view.rerender(<Dashboard {...props} />);
   expect(row).toHaveAttribute("aria-expanded", "true");
-  expect(row.querySelector("img")).toHaveAttribute("src", "/test-snapshot.jpg");
+  expect(row.parentElement?.querySelector("img")).toHaveAttribute("src", "/test-snapshot.jpg");
   fireEvent.keyDown(row, { key: "Escape" });
   expect(row).toHaveAttribute("aria-expanded", "false");
-  fireEvent.keyDown(row, { key: "Enter" });
+  fireEvent.click(row);
   expect(row).toHaveAttribute("aria-expanded", "true");
   testReads.events = [];
   view.rerender(<Dashboard {...props} />);
@@ -303,9 +296,12 @@ it("lists the people inside now and who exited today in the presence hover popov
       typical_departure: null
     }]
   };
-  Object.assign(testReads, { events, expectedPresence, people, vehicles,
-    presence: presence.filter((person) => person.state === "present"),
-    presenceCounts: { total: 4, present: 3, exited: 1, unknown: 0 }, insideHidden: 0 });
+  Object.assign(testReads, { events, expectedPresence, people, vehicles });
+  testReads.summary = {
+    tracked: 205, counts: { total: 4, present: 3, exited: 1, unknown: 0 },
+    inside: { people: presence.filter((person) => person.state === "present"), hidden: 0 },
+    exited_today: { people: [presence[3]], hidden: 0 }
+  };
   render(<Dashboard {...props} />);
 
   const inside = screen.getByLabelText("People inside now");
@@ -322,20 +318,13 @@ it("lists the people inside now and who exited today in the presence hover popov
   expect(insideNames).toEqual(["Ada Lovelace", "Grace Hopper", "Sam Rivera"]);
 
   const exitedToday = screen.getByLabelText("People who exited today");
-  expect(within(exitedToday).getByText("5")).toBeInTheDocument();
-  expect(within(exitedToday).getByText("5 exits")).toBeInTheDocument();
-  expect(within(exitedToday).getByText("Alan Turing")).toBeInTheDocument();
-  expect(within(exitedToday).getByText(`Exited at ${formatTime(at(23, 13, 0))}`)).toBeInTheDocument();
-  expect(within(exitedToday).getByText("Joan Clarke, Margaret Hamilton")).toBeInTheDocument();
+  expect(within(exitedToday).getByText("1")).toBeInTheDocument();
+  expect(within(exitedToday).getByText("1 person")).toBeInTheDocument();
   expect(within(exitedToday).getByText("Katherine Johnson")).toBeInTheDocument();
-  expect(within(exitedToday).getByText("Unknown")).toBeInTheDocument();
-  expect(within(exitedToday).getByText(`UNK1 · ${formatTime(at(23, 10, 0))}`)).toBeInTheDocument();
-  expect(within(exitedToday).getByText("Fallback Owner")).toBeInTheDocument();
-  expect(within(exitedToday).queryByText("Old Exit")).not.toBeInTheDocument();
-  expect(within(exitedToday).queryByText("Ada Lovelace")).not.toBeInTheDocument();
+  expect(within(exitedToday).getByText(`Exited at ${formatTime(at(23, 11, 30))}`)).toBeInTheDocument();
+  expect(within(exitedToday).queryByText(/Unknown|Fallback Owner|Alan Turing|Joan Clarke/)).not.toBeInTheDocument();
   expect(exitedToday.querySelector("img")).toHaveAttribute("src", "/api/v1/people/katherine/photo?variant=thumb");
-  const exitedNames = within(exitedToday).getAllByText(/^(Alan Turing|Joan Clarke, Margaret Hamilton|Katherine Johnson|Unknown|Fallback Owner)$/).map((node) => node.textContent);
-  expect(exitedNames).toEqual(["Alan Turing", "Joan Clarke, Margaret Hamilton", "Katherine Johnson", "Unknown", "Fallback Owner"]);
+  expect(screen.getByText("205")).toBeInTheDocument();
 
   const expected = screen.getByLabelText("Expected arrivals today");
   expect(within(expected).getByText("Usually 08:15")).toBeInTheDocument();
@@ -360,8 +349,11 @@ it("keeps the inside popover to the first six people", () => {
     state: "present",
     last_changed_at: at(23, 8 + index, 0)
   }));
-  Object.assign(testReads, { people, presence: presence.slice().reverse().slice(0, 6),
-    presenceCounts: { total: 7, present: 7, exited: 0, unknown: 0 }, insideHidden: 1 });
+  testReads.people = people;
+  testReads.summary = {
+    tracked: 7, counts: { total: 7, present: 7, exited: 0, unknown: 0 },
+    inside: { people: presence.slice().reverse().slice(0, 6), hidden: 1 }, exited_today: { people: [], hidden: 0 }
+  };
   render(<Dashboard {...props} />);
   const inside = screen.getByLabelText("People inside now");
   expect(within(inside).getByText("7 people")).toBeInTheDocument();
@@ -376,4 +368,18 @@ it("keeps durable command history off the dashboard", () => {
   expect(screen.queryByRole("button", { name: "Command history" })).not.toBeInTheDocument();
   expect(screen.queryByRole("region", { name: "Command history" })).not.toBeInTheDocument();
   expect(list).not.toHaveBeenCalled();
+});
+
+it("checks the selected receipt without reading another saved command", async () => {
+  sessionStorage.setItem(storageKey, JSON.stringify(["entry", "secondary"].map((deviceKey) => ({
+    intentId: deviceKey, kind: "gate", deviceKey, action: "open"
+  }))));
+  await act(async () => { render(<Dashboard {...props} />); });
+  const get = vi.mocked(integrationsApi.getGateCommandByIntent);
+  expect(get).toHaveBeenCalledTimes(2);
+  get.mockClear();
+  const row = screen.getByRole("region", { name: "Open Secondary gate result" });
+  await act(async () => { fireEvent.click(within(row).getByRole("button", { name: "Check action result" })); });
+  expect(get).toHaveBeenCalledExactlyOnceWith("secondary", expect.objectContaining({ signal: expect.any(AbortSignal) }));
+  expect(integrationsApi.confirmGateOpen).not.toHaveBeenCalled();
 });

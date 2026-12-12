@@ -11,8 +11,9 @@ const cases = [
   { action: "schedule.create", run: () => schedulesApi.save(payload), method: "POST", path: "/api/v1/schedules", confirmationPayload: payload, mutationPayload: payload },
   { action: "schedule.update", run: () => schedulesApi.save(payload, schedule), method: "PATCH", path: "/api/v1/schedules/schedule-1", confirmationPayload: { ...payload, schedule_id: schedule.id }, mutationPayload: payload },
   { action: "schedule.delete", run: () => schedulesApi.delete(schedule), method: "DELETE", path: "/api/v1/schedules/schedule-1", confirmationPayload: { schedule_id: schedule.id }, mutationPayload: {} },
-  { action: "automation_rule.update", run: () => workflowApi.toggleAutomationRule(automation, true), method: "PATCH", path: "/api/v1/automations/rules/automation-1", confirmationPayload: { is_active: true }, mutationPayload: { is_active: true } },
-  { action: "notification_rule.test", run: () => workflowApi.testNotificationRule(notification, notification), method: "POST", path: "/api/v1/notifications/rules/test", confirmationPayload: { rule: notification }, mutationPayload: { rule: notification } },
+  { action: "automation_rule.update", run: () => workflowApi.toggleAutomationRule(automation, true), method: "PATCH", path: "/api/v1/automations/rules/automation-1", confirmationPayload: { rule_id: automation.id, is_active: true }, mutationPayload: { is_active: true } },
+  { action: "notification_rule.update", run: () => workflowApi.toggleNotificationRule(notification, true), method: "PATCH", path: "/api/v1/notifications/rules/notification-1", confirmationPayload: { rule_id: notification.id, is_active: true }, mutationPayload: { is_active: true } },
+  { action: "notification_rule.test", run: () => workflowApi.testNotificationRule(notification, notification, () => true), method: "POST", path: "/api/v1/notifications/rules/test", confirmationPayload: { rule: notification }, mutationPayload: { rule: notification } },
 ];
 afterEach(() => vi.unstubAllGlobals());
 describe.each(cases)("$action boundary", (testCase) => {

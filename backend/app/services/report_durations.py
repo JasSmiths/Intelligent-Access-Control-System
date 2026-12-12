@@ -6,7 +6,6 @@ or rendering effects.
 """
 from __future__ import annotations
 
-import re
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -15,6 +14,7 @@ from typing import Any, Protocol
 from zoneinfo import ZoneInfo
 
 from app.models.enums import AccessDecision, AccessDirection
+from app.modules.lpr.base import normalize_registration_number
 
 
 class MovementRecord(Protocol):
@@ -64,13 +64,13 @@ def build_duration_lookup(
         while position < len(history) and history[position].occurred_at < event.occurred_at:
             prior = history[position]
             global_state[prior.direction] = prior
-            plate_state.setdefault(normalize_plate(prior.registration_number), {})[prior.direction] = prior
+            plate_state.setdefault(normalize_registration_number(prior.registration_number), {})[prior.direction] = prior
             position += 1
         event_id = str(event.id)
         if not is_movement_event(event):
             durations[event_id] = {"label": "N/A", "tone": "muted"}
             continue
-        state = plate_state.get(normalize_plate(event.registration_number), {}) if event.direction == AccessDirection.ENTRY else global_state
+        state = plate_state.get(normalize_registration_number(event.registration_number), {}) if event.direction == AccessDirection.ENTRY else global_state
         arrival = state.get(AccessDirection.ENTRY)
         departure = state.get(AccessDirection.EXIT)
         if event.direction == AccessDirection.ENTRY:
@@ -123,10 +123,6 @@ def is_movement_event(event: MovementRecord) -> bool:
         AccessDirection.ENTRY,
         AccessDirection.EXIT,
     }
-
-
-def normalize_plate(value: str) -> str:
-    return re.sub(r"[^a-zA-Z0-9]", "", value).upper()
 
 
 def _format_reference_date(value: datetime, timezone: ZoneInfo) -> str:

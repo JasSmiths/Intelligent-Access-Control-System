@@ -5,8 +5,8 @@ import httpx
 import pytest
 from fastapi import FastAPI
 
-import app.simulation.router as simulation_router_module
-import app.simulation.scenarios as simulation_scenarios
+from app.api.router import api_router
+import test_support.access_scenarios as simulation_scenarios
 from app.api.dependencies import current_user
 from app.models import User
 from app.models.enums import UserRole
@@ -17,7 +17,7 @@ from app.services.access.reads import (
     GATE_OBSERVATION_PAYLOAD_KEY,
 )
 from app.services.access_events import AccessEventService
-from app.simulation.scenarios import (
+from test_support.access_scenarios import (
     SimulationRecorder,
     available_scenario_ids,
     recommended_fix_for_issue,
@@ -39,7 +39,7 @@ def user_with_role(role: UserRole) -> User:
 
 def app_for_user(user: User) -> FastAPI:
     app = FastAPI()
-    app.include_router(simulation_router_module.router, prefix="/api/v1/simulation")
+    app.include_router(api_router, prefix="/api/v1")
 
     async def override_current_user() -> User:
         return user
@@ -110,20 +110,13 @@ async def test_simulation_gate_observation_hook_uses_explicit_trusted_state(monk
 @pytest.mark.asyncio
 async def test_full_access_endpoint_is_retired_before_confirmation_or_runner(monkeypatch, role, body) -> None:
     runner_calls = 0
-    confirmation_calls = 0
 
     async def fail_runner(*_args, **_kwargs) -> None:
         nonlocal runner_calls
         runner_calls += 1
         raise AssertionError("The retired endpoint must not invoke the E2E simulation.")
 
-    async def fake_confirmation(_session, **_kwargs) -> None:
-        nonlocal confirmation_calls
-        confirmation_calls += 1
-        raise AssertionError("The retired endpoint must not consume a confirmation token.")
-
     monkeypatch.setattr(simulation_scenarios, "run_full_access_flow", fail_runner)
-    monkeypatch.setattr(simulation_router_module, "require_confirmed_action", fake_confirmation)
     app = app_for_user(user_with_role(role))
     transport = httpx.ASGITransport(app=app)
 
@@ -138,7 +131,6 @@ async def test_full_access_endpoint_is_retired_before_confirmation_or_runner(mon
         "Full access-flow simulation is available only through the isolated test harness."
     )
     assert runner_calls == 0
-    assert confirmation_calls == 0
 
 
 def test_recorder_counts_suppressed_reads() -> None:

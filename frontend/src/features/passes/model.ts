@@ -34,7 +34,7 @@ export function isVisitorPassRealtimeEvent(event: RealtimeMessage) {
   return event.type.startsWith("visitor_pass.");
 }
 
-function visitorPassIdFromRealtime(event: RealtimeMessage) {
+export function visitorPassIdFromRealtime(event: RealtimeMessage) {
   const candidate = event.payload.visitor_pass;
   return isRecord(candidate) ? stringPayload(candidate.id) : "";
 }

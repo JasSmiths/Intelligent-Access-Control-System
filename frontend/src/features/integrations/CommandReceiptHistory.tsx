@@ -6,15 +6,15 @@ import { formatDate } from "../../lib/format";
 import { Badge, EmptyState, ErrorState, LoadingState } from "../../ui/primitives";
 
 type Receipt = GateCommandReceipt | DeviceCommandReceipt;
-type Props = { targetId?: string | null; currentUser: UserAccount; renderReceipt: (receipt: Receipt) => React.ReactNode };
+type Props = { initialKind?: "gate" | "cover"; targetId?: string | null; currentUser: UserAccount; renderReceipt: (receipt: Receipt) => React.ReactNode };
 
 /** Durable discovery is read-only and independent of the browser's advisory intent index. */
 export function CommandReceiptHistory(props: Props) {
   return props.currentUser.role === "admin"
     ? <HistorySession key={`${props.currentUser.id}:${props.currentUser.role}`} {...props} /> : null;
 }
-function HistorySession({ renderReceipt, targetId }: Props) {
-  const [kind, setKind] = React.useState<"gate" | "cover">("gate");
+function HistorySession({ renderReceipt, targetId, initialKind = "gate" }: Props) {
+  const [kind, setKind] = React.useState<"gate" | "cover">(initialKind);
   return <section className="card command-history-card" aria-label="Command history">
     <div className="command-history-heading">
       <div><h2>Saved command receipts</h2><p>Inspect delivery and verification from the durable command record.</p></div>
@@ -23,7 +23,7 @@ function HistorySession({ renderReceipt, targetId }: Props) {
       </select></label>
     </div>
     <p className="command-history-note">Saved server receipts remain available after browser storage is cleared. Missing records do not prove that a command was not sent.</p>
-    <ReceiptList key={`${kind}:${targetId}`} targetId={kind === "gate" ? targetId : null} kind={kind} renderReceipt={renderReceipt} />
+    <ReceiptList key={`${kind}:${targetId}`} targetId={kind === initialKind ? targetId : null} kind={kind} renderReceipt={renderReceipt} />
   </section>;
 }
 function ReceiptList({ kind, renderReceipt, targetId }: { targetId?: string | null; kind: "gate" | "cover"; renderReceipt: Props["renderReceipt"] }) {

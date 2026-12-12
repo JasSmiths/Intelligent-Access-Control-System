@@ -22,7 +22,7 @@ from app.models import (
 )
 from app.models.enums import AccessDecision, AccessDirection
 from app.modules.gate.base import GateState
-from app.modules.lpr.base import PlateRead
+from app.modules.lpr.base import PlateRead, normalize_registration_number
 from app.services.access.observation_tokens import (
     matching_session_tokens_in_session,
     record_tokens_in_session,
@@ -96,10 +96,6 @@ def candidate_registration_numbers(read: PlateRead) -> tuple[str, ...]:
 def known_vehicle_plate_match_from_read(read: PlateRead) -> dict[str, Any] | None:
     match = (read.raw_payload or {}).get(KNOWN_VEHICLE_PLATE_MATCH_PAYLOAD_KEY)
     return match if isinstance(match, dict) else None
-
-
-def normalize_registration_number(registration_number: str) -> str:
-    return re.sub(r"[^A-Za-z0-9]", "", registration_number).upper()
 
 
 def plates_are_similar(left: str, right: str, threshold: float) -> bool:

@@ -25,6 +25,7 @@ DELIVERY_ARTIFACTS = {
 def excluded_path(relative: str) -> bool:
     path = Path(relative)
     return (relative in DELIVERY_ARTIFACTS
+            or (path.parent == Path("docs/archive") and path.name in DELIVERY_ARTIFACTS)
             or any(part in EXCLUDED_PARTS or part.startswith('.env') for part in path.parts)
             or path.name.startswith('auth-secret.key')
             or path.suffix.lower() in EXCLUDED_SUFFIXES)

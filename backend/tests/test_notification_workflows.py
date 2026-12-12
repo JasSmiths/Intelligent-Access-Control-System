@@ -174,11 +174,11 @@ def test_notification_span_records_access_trace(monkeypatch) -> None:
 def test_trigger_catalog_is_categorized_for_notification_builder() -> None:
     labels = [group["label"] for group in TRIGGER_CATALOG]
     assert labels == [
+        "System",
         "Compliance",
         "Gate Actions",
         "Gate Malfunctions",
         "Integrations",
-        "Leaderboard",
         "Maintenance Mode",
         "Vehicle Detections",
         "Visitor Pass",
@@ -202,6 +202,7 @@ def test_trigger_catalog_is_categorized_for_notification_builder() -> None:
         "integration_degraded",
         "maintenance_mode_disabled",
         "maintenance_mode_enabled",
+        "needs_attention",
         "outside_schedule",
         "unauthorized_plate",
         "visitor_pass_cancelled",
@@ -281,30 +282,6 @@ def test_context_variables_include_person_pronoun_fields() -> None:
     assert variables["ObjectPronoun"] == "her"
     assert variables["PossessiveDeterminer"] == "her"
     assert render_template("I've let @ObjectPronoun in.", variables) == "I've let her in."
-
-
-def test_leaderboard_overtake_trigger_and_variables_are_available() -> None:
-    events = [event for group in TRIGGER_CATALOG for event in group["events"]]
-    assert any(event["value"] == "leaderboard_overtake" for event in events)
-
-    variables = context_variables(
-        NotificationContext(
-            event_type="leaderboard_overtake",
-            subject="Steph took the lead",
-            severity="info",
-            facts={
-                "new_winner_name": "Steph Smith",
-                "overtaken_name": "Jason Smith",
-                "read_count": "42",
-                "vehicle_name": "Silver Ford Transit",
-            },
-        )
-    )
-
-    assert variables["NewWinnerName"] == "Steph Smith"
-    assert variables["OvertakenName"] == "Jason Smith"
-    assert variables["ReadCount"] == "42"
-    assert variables["VehicleName"] == "Silver Ford Transit"
 
 
 def test_dvla_compliance_triggers_and_variables_are_available() -> None:

@@ -16,7 +16,7 @@ describe("RouteErrorBoundary", () => {
   it("shows a route-local fallback and resets when the route changes", async () => {
     vi.spyOn(console, "error").mockImplementation(() => undefined);
     const { rerender } = render(
-      <RouteErrorBoundary view="events">
+      <RouteErrorBoundary view="activity">
         <BrokenView />
       </RouteErrorBoundary>
     );

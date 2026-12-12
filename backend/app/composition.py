@@ -43,10 +43,6 @@ async def _maintenance_state(active: bool) -> None:
                                reason="Synced from Home Assistant", sync_ha=False)
 
 
-async def _degraded_notification(context: NotificationContext) -> None:
-    await notifications.get_notification_service().enqueue_notification(context)
-
-
 async def _home_assistant_status(refresh: bool) -> dict[str, Any]:
     return await home_assistant.get_home_assistant_service().status(refresh=refresh)
 
@@ -54,7 +50,6 @@ async def _home_assistant_status(refresh: bool) -> dict[str, Any]:
 def wire_application() -> None:
     home_assistant.bind_home_assistant_effects(HomeAssistantEffects(
         mobile_action=_mobile_action, maintenance_state=_maintenance_state,
-        degraded_notification=_degraded_notification,
     ))
     maintenance.bind_notification_intake(MaintenanceNotificationIntake())
     access_devices.bind_home_assistant_status(_home_assistant_status)

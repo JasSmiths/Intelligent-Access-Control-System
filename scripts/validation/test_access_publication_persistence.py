@@ -12,6 +12,7 @@ import pytest
 import pytest_asyncio
 from sqlalchemy import event as sql_event,select,text
 from test_recovery_boundaries import DATABASE_NAME
+from test_support.users import synthetic_user
 
 from app.db.session import AsyncSessionLocal,engine
 from app.models import AccessEvent,AccessCompletionWork
@@ -377,7 +378,7 @@ async def test_actual_event_gets_and_publication_share_journal_snapshot_and_pers
     monkeypatch.setattr(events, "get_runtime_config", config)
     app = FastAPI()
     app.include_router(events.router, prefix="/api/v1")
-    app.dependency_overrides[current_user] = lambda: SimpleNamespace(id=uuid.uuid4())
+    app.dependency_overrides[current_user] = lambda: SimpleNamespace(id=uuid.uuid4(), role="standard")
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://synthetic") as client:
         detail = await client.get(f"/api/v1/events/{identity}")
         listed = await client.get("/api/v1/events?limit=40")
@@ -385,10 +386,11 @@ async def test_actual_event_gets_and_publication_share_journal_snapshot_and_pers
         missing = await client.get(f"/api/v1/events/{identity}/snapshot")
     assert detail.status_code == listed.status_code == history.status_code == 200
     payload = detail.json()
+    assert payload.pop("activity")["steps"]
     assert payload == listed.json()[0] == history.json()["items"][0]
     assert payload["resource_revision"] == 1
     assert payload["movement_saga"]["state"] == "failed"
-    assert payload["movement_saga"]["failure_detail"] == "Current journal failure"
+    assert payload["movement_saga"]["failure_detail"] is None
     assert payload["movement_saga"]["presence_committed"] is False
     assert set(payload["movement_saga"]) == {"id", "state", "reconciliation_required",
         "gate_command_required", "presence_committed", "failure_detail", "updated_at"}
@@ -418,8 +420,9 @@ async def test_conflicting_legacy_sagas_are_held_without_raw_fallback_or_repair_
     app = FastAPI()
     app.include_router(events.router, prefix="/api/v1")
     app.include_router(access.router, prefix="/api/v1/access")
-    app.dependency_overrides[current_user] = lambda: SimpleNamespace(id=uuid.uuid4())
-    app.dependency_overrides[admin_user] = lambda: SimpleNamespace(id=uuid.uuid4())
+    app.dependency_overrides[current_user] = lambda: SimpleNamespace(id=uuid.uuid4(), role="standard")
+    reviewer = await synthetic_user()
+    app.dependency_overrides[admin_user] = lambda: reviewer
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://synthetic") as client:
         detail = await client.get(f"/api/v1/events/{identity}")
         repair = await client.post(f"/api/v1/access/events/{identity}/movement-reconciliation", json={"reason": "review"})
@@ -482,21 +485,17 @@ async def test_two_concurrent_actual_repair_requests_commit_one_parent_and_one_a
     from fastapi import FastAPI
     from app.api.dependencies import admin_user
     from app.api.v1 import access
-    from app.models import AuditLog, MovementSagaRecord, User
-    from app.models.enums import UserRole
+    from app.models import AuditLog, MovementSagaRecord
+    from app.services.movement import review
     identity = await reserve()
-    actor = User(username=f"synthetic-repair-{uuid.uuid4()}", full_name="Repair Reviewer",
-                 password_hash="unused", role=UserRole.ADMIN, is_active=True)
-    async with AsyncSessionLocal() as session:
-        session.add(actor)
-        await session.commit()
+    actor = await synthetic_user()
     reached, release = asyncio.Event(), asyncio.Event()
-    original = access.write_audit_log
+    original = review.write_audit_log
     async def paused_audit(*args, **kwargs):
         reached.set()
         await release.wait()
         return await original(*args, **kwargs)
-    monkeypatch.setattr(access, "write_audit_log", paused_audit)
+    monkeypatch.setattr(review, "write_audit_log", paused_audit)
     app = FastAPI()
     app.include_router(access.router, prefix="/api/v1/access")
     app.dependency_overrides[admin_user] = lambda: actor
@@ -633,3 +632,51 @@ async def test_visitor_signal_retries_with_publication_and_later_media_revision_
     assert sent[-1][0] == 'access_event.updated'
     assert [event_type for event_type, _ in sent].count('visitor_pass.used') == 2
     assert (await work_value(event_id)).result['visitor_transition'] == 'visitor_pass.used'
+
+@pytest.mark.parametrize("state", ["completed", "suppressed", "failed"])
+async def test_movement_review_returns_committed_receipt_without_realtime_or_refresh(monkeypatch, state):
+    from unittest.mock import AsyncMock
+    from fastapi import FastAPI
+    from app.api.dependencies import admin_user
+    from app.api.v1 import access
+    from app.models import AuditLog, GateCommandRecord, MovementSagaRecord
+    from app.models.enums import MovementSagaState, UserRole
+    from app.services.movement import review
+
+    event_id = await reserve()
+    actor = await synthetic_user()
+    async with AsyncSessionLocal.begin() as session:
+        row = MovementSagaRecord(
+            id=uuid.uuid4(), idempotency_key=f"synthetic-{uuid.uuid4()}", source="synthetic",
+            occurred_at=NOW, access_event_id=event_id, state=MovementSagaState(state),
+            decision_payload={"suppression_reason": "vehicle_session_already_active"},
+        )
+        session.add(row)
+
+    publish = AsyncMock(side_effect=RuntimeError("offline"))
+    monkeypatch.setattr(review.event_bus, "publish", publish)
+    app = FastAPI()
+    app.include_router(access.router, prefix="/api/v1/access")
+    app.dependency_overrides[admin_user] = lambda: actor
+    path = f"/api/v1/access/movements/{row.id}/reconciliation-required"
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://synthetic") as client:
+        result = await client.post(path, json={"reason": "Review the recorded outcome"})
+        assert result.status_code == 200
+        receipt = result.json()
+        assert receipt["reconciliation_required"]
+        assert receipt["state"] == ("suppressed" if state == "suppressed" else "reconciliation_required")
+        assert receipt["gate_commands"] == []
+        async with AsyncSessionLocal.begin() as session:
+            current = await session.merge(actor)
+            current.role = UserRole.STANDARD
+        rejected = await client.post(path, json={"reason": "Already demoted"})
+        assert rejected.status_code == 403
+
+    publish.assert_awaited_once()
+    async with AsyncSessionLocal() as session:
+        stored = await session.get(MovementSagaRecord, row.id)
+        assert stored.updated_at.isoformat() == receipt["updated_at"]
+        assert (await session.get(AccessEvent, event_id)).resource_revision == 2
+        audits = list(await session.scalars(select(AuditLog).where(AuditLog.target_id == str(row.id))))
+        assert len(audits) == 1 and audits[0].action == "movement_saga.reconciliation_requested"
+        assert await session.scalar(select(GateCommandRecord.id).where(GateCommandRecord.movement_saga_id == row.id)) is None

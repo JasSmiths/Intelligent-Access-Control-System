@@ -7,7 +7,7 @@ from typing import Any, Protocol
 
 import httpx
 
-from app.services.settings import RuntimeConfig, get_runtime_config
+from app.services.settings import RuntimeConfig, get_fresh_runtime_config
 
 
 async def test_provider_connection(provider: str, config: RuntimeConfig) -> None:
@@ -50,11 +50,26 @@ class ImageAnalysisUnsupportedError(RuntimeError):
 
 
 
+def automatic_camera_allowed(config: RuntimeConfig) -> bool:
+    return (config.llm_provider.lower() != "local"
+            and config.automatic_openai_analysis_enabled is True and bool(config.openai_api_key))
+
+
+async def analyze_automatic_frames(
+    prompt: str, images: tuple[tuple[bytes, str], ...],
+) -> ImageAnalysisResult:
+    """Both automatic paths recheck the live opt-in after collecting frames."""
+    config = await get_fresh_runtime_config()
+    if not automatic_camera_allowed(config):
+        raise ImageAnalysisUnsupportedError("Automatic OpenAI analysis is disabled.")
+    return await OpenAIResponsesProvider(config).analyze_images(prompt, images)
+
+
 class BaseHttpProvider:
     name = "base"
 
-    def __init__(self, timeout: float | None = None) -> None:
-        self._timeout = timeout
+    def __init__(self, config: RuntimeConfig) -> None:
+        self.config = config
 
     async def _post(
         self,
@@ -63,9 +78,8 @@ class BaseHttpProvider:
         headers: dict[str, str] | None = None,
         json_body: dict[str, Any],
     ) -> dict[str, Any]:
-        runtime = await get_runtime_config()
         async with httpx.AsyncClient(
-            timeout=self._timeout or runtime.llm_timeout_seconds,
+            timeout=self.config.llm_timeout_seconds,
             trust_env=False,
         ) as client:
             response = await client.post(url, headers=headers, json=json_body)
@@ -82,7 +96,7 @@ class OpenAIResponsesProvider(BaseHttpProvider):
         return await self.analyze_images(prompt, ((image_bytes, mime_type),))
 
     async def analyze_images(self, prompt: str, images: tuple[tuple[bytes, str], ...]) -> ImageAnalysisResult:
-        config = await get_runtime_config()
+        config = self.config
         if not config.openai_api_key:
             raise ProviderNotConfiguredError("OpenAI API key is not configured.")
 
@@ -126,7 +140,7 @@ class GeminiProvider(BaseHttpProvider):
     name = "gemini"
 
     async def analyze_image(self, prompt: str, image_bytes: bytes, mime_type: str) -> ImageAnalysisResult:
-        config = await get_runtime_config()
+        config = self.config
         if not config.gemini_api_key:
             raise ProviderNotConfiguredError("Gemini API key is not configured.")
 
@@ -164,7 +178,7 @@ class ClaudeProvider(BaseHttpProvider):
     name = "claude"
 
     async def analyze_image(self, prompt: str, image_bytes: bytes, mime_type: str) -> ImageAnalysisResult:
-        config = await get_runtime_config()
+        config = self.config
         if not config.anthropic_api_key:
             raise ProviderNotConfiguredError("Anthropic API key is not configured.")
 
@@ -208,7 +222,7 @@ class OllamaProvider(BaseHttpProvider):
     name = "ollama"
 
     async def analyze_image(self, prompt: str, image_bytes: bytes, mime_type: str) -> ImageAnalysisResult:
-        config = await get_runtime_config()
+        config = self.config
         if not _looks_like_ollama_vision_model(config.ollama_model):
             raise ImageAnalysisUnsupportedError(
                 f"Ollama model '{config.ollama_model}' is not marked as vision-capable. "
@@ -248,7 +262,10 @@ async def analyze_image_with_provider(
     image_bytes: bytes,
     mime_type: str = "image/jpeg",
 ) -> ImageAnalysisResult:
-    provider = get_image_provider(provider_name)
+    config = await get_fresh_runtime_config()
+    if config.llm_provider != provider_name:
+        raise ImageAnalysisUnsupportedError("The selected camera provider changed. Try again.")
+    provider = get_image_provider(config)
     analyze = getattr(provider, "analyze_image", None)
     if not callable(analyze):
         raise ImageAnalysisUnsupportedError(f"{provider.name} does not support image analysis.")
@@ -281,15 +298,15 @@ def _looks_like_ollama_vision_model(model: str) -> bool:
     return any(marker in normalized for marker in markers)
 
 
-def get_image_provider(provider_name: str) -> ImageAnalysisProvider:
-    provider = provider_name.lower()
+def get_image_provider(config: RuntimeConfig) -> ImageAnalysisProvider:
+    provider = config.llm_provider.lower()
     providers: dict[str, ImageAnalysisProvider] = {
         "local": LocalImageProvider(),
-        "openai": OpenAIResponsesProvider(),
-        "gemini": GeminiProvider(),
-        "claude": ClaudeProvider(),
-        "anthropic": ClaudeProvider(),
-        "ollama": OllamaProvider(),
+        "openai": OpenAIResponsesProvider(config),
+        "gemini": GeminiProvider(config),
+        "claude": ClaudeProvider(config),
+        "anthropic": ClaudeProvider(config),
+        "ollama": OllamaProvider(config),
     }
     try:
         return providers[provider]

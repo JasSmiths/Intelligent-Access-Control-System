@@ -2,10 +2,10 @@ import asyncio
 import uuid
 from datetime import UTC, datetime, timedelta
 from functools import lru_cache
-from typing import Any
+from typing import Any, Literal
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, literal_column, or_, select
 from sqlalchemy import inspect as sqlalchemy_inspect
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -13,9 +13,11 @@ from sqlalchemy.orm import selectinload
 
 from app.core.logging import get_logger
 from app.db.session import AsyncSessionLocal
-from app.models import AccessEvent, User, VisitorPass, VisitorPassReservationRecord
+from app.models import AccessEvent, User, Vehicle, VisitorPass, VisitorPassReservationRecord
 from app.models.enums import VisitorPassStatus, VisitorPassType
-from app.modules.dvla.vehicle_enquiry import normalize_registration_number
+from app.models.visitor_timing import EXPIRY_SQL, START_SQL
+from app.modules.lpr.base import normalize_registration_number
+from app.services.access.plate_matching import normalized_vehicle_plate
 from app.services.domain_events import publish_visitor_pass_status_changed
 from app.services.durable_work import WorkReadiness, WorkTopic, notify_work, work_wake
 from app.services.event_bus import RealtimeEvent, event_bus
@@ -200,7 +202,7 @@ class VisitorPassService:
         name = _clean_visitor_name(visitor_name)
         normalized_pass_type = _visitor_pass_type(pass_type)
         normalized_phone = _normalize_phone_number(visitor_phone)
-        normalized_plate = normalize_registration_number(number_plate) if number_plate else None
+        normalized_plate = _supplied_plate(number_plate)
         window = _bounded_window_minutes(window_minutes)
         explicit_valid_from, explicit_valid_until = _valid_window(valid_from, valid_until)
         if normalized_pass_type == VisitorPassType.DURATION:
@@ -308,24 +310,11 @@ class VisitorPassService:
             )
             next_valid_from = valid_from if valid_from_was_provided else None
             next_valid_until = valid_until if valid_until_was_provided else None
-        next_valid_from, next_valid_until = _valid_window(
-            next_valid_from,
-            next_valid_until,
-            require_pair=next_pass_type == VisitorPassType.DURATION,
-        )
-        if (
-            next_pass_type == VisitorPassType.DURATION
-            and visitor_pass.pass_type != VisitorPassType.DURATION
-        ):
-            next_plate = (
-                normalize_registration_number(number_plate)
-                if number_plate_provided
-                else visitor_pass.number_plate
-            )
-            if not next_plate:
-                raise VisitorPassError(
-                    "Duration Visitor Passes require a valid vehicle registration."
-                )
+        next_valid_from, next_valid_until = _valid_window(next_valid_from, next_valid_until)
+        next_plate = _supplied_plate(number_plate) if number_plate_provided else visitor_pass.number_plate
+        if (next_pass_type == VisitorPassType.DURATION and not next_plate
+                and (number_plate_provided or visitor_pass.pass_type != VisitorPassType.DURATION)):
+            raise VisitorPassError("Duration Visitor Passes require a valid vehicle registration.")
         if next_pass_type == VisitorPassType.DURATION and (
             next_valid_from is None or next_valid_until is None
         ):
@@ -355,7 +344,7 @@ class VisitorPassService:
             await self.update_visitor_plate(
                 session,
                 visitor_pass,
-                new_plate=number_plate or "",
+                new_plate=next_plate,
                 actor=actor,
                 metadata={
                     "source": "ui",
@@ -474,7 +463,7 @@ class VisitorPassService:
     async def get_pass(self, session: AsyncSession, pass_id: uuid.UUID) -> VisitorPass | None:
         return await session.scalar(
             select(VisitorPass)
-            .options(selectinload(VisitorPass.created_by))
+            .options(selectinload(VisitorPass.created_by).load_only(User.full_name, User.username))
             .where(VisitorPass.id == pass_id)
         )
 
@@ -483,7 +472,7 @@ class VisitorPassService:
         session: AsyncSession,
         visitor_pass: VisitorPass,
         *,
-        new_plate: str,
+        new_plate: str | None,
         vehicle_make: str | None = None,
         vehicle_colour: str | None = None,
         actor: str = "System",
@@ -494,8 +483,8 @@ class VisitorPassService:
             raise VisitorPassError(
                 f"{visitor_pass.status.value.title()} visitor passes cannot be updated."
             )
-        plate = normalize_registration_number(new_plate)
-        if not plate:
+        plate = _supplied_plate(new_plate)
+        if not plate and visitor_pass.pass_type != VisitorPassType.ONE_TIME:
             raise VisitorPassError("A valid vehicle registration is required.")
         before = visitor_pass_audit_snapshot(visitor_pass)
         previous_plate = visitor_pass.number_plate
@@ -523,26 +512,52 @@ class VisitorPassService:
         return visitor_pass
 
     async def find_arrival_candidate(
-        self, session: AsyncSession, *, occurred_at: datetime, registration_number: str
+        self, session: AsyncSession, *, occurred_at: datetime, registration_number: str,
+        specific_only: bool = False,
     ) -> VisitorPass | None:
+        """Select at most two eligible passes. Never break a tie by creation time."""
         plate = normalize_registration_number(registration_number)
         if not plate:
             return None
-        rows = (
-            await session.scalars(
-                select(VisitorPass)
-                .where(
-                    VisitorPass.status.in_(VISITOR_PASS_ACTIVE_STATUSES),
-                    or_(
-                        VisitorPass.pass_type != VisitorPassType.DURATION,
-                        VisitorPass.number_plate == plate,
-                    ),
-                )
-                .order_by(VisitorPass.expected_time, VisitorPass.created_at)
-                .execution_options(populate_existing=True)
-            )
-        ).all()
-        return self.select_best_active_match(rows, occurred_at)
+        checked = _ensure_aware(occurred_at).astimezone(UTC).replace(tzinfo=None)
+        eligible = VisitorPass.number_plate == plate
+        if not specific_only:
+            eligible = or_(eligible, (VisitorPass.pass_type == VisitorPassType.ONE_TIME)
+                           & VisitorPass.number_plate.is_(None))
+        registered = select(Vehicle.id).where(normalized_vehicle_plate() == plate).exists()
+        rows = (await session.scalars(
+            select(VisitorPass).where(
+                VisitorPass.status.in_(VISITOR_PASS_ACTIVE_STATUSES), eligible, ~registered,
+                literal_column(START_SQL) <= checked, literal_column(EXPIRY_SQL) > checked,
+            ).order_by(VisitorPass.number_plate.is_(None), VisitorPass.id)
+            .limit(2).execution_options(populate_existing=True)
+        )).all()
+        if len(rows) == 2 and rows[0].number_plate == rows[1].number_plate:
+            raise VisitorPassReservationConflict("Multiple eligible visitor passes require review.")
+        if rows and (rows[0].valid_from is None) != (rows[0].valid_until is None):
+            raise VisitorPassReservationConflict("The visitor pass window is incomplete.")
+        return rows[0] if rows else None
+
+    async def has_specific_match(
+        self, session: AsyncSession, *, occurred_at: datetime, registration_number: str
+    ) -> bool:
+        try:
+            return bool(await self.find_arrival_candidate(
+                session, registration_number=registration_number, occurred_at=occurred_at, specific_only=True
+            ) or await self.find_departure_pass(
+                session, registration_number=registration_number, occurred_at=occurred_at, lock=False
+            ))
+        except VisitorPassReservationConflict:
+            return True
+
+    async def _require_candidate(
+        self, session: AsyncSession, visitor: VisitorPass, event: AccessEvent, checked_at: datetime
+    ) -> None:
+        selected = await self.find_arrival_candidate(
+            session, occurred_at=checked_at, registration_number=event.registration_number
+        )
+        if selected is None or selected.id != visitor.id:
+            raise VisitorPassReservationConflict("The selected visitor pass no longer permits this arrival.")
 
     async def reserve_arrival_in_session(
         self,
@@ -591,21 +606,10 @@ class VisitorPassService:
                         )
                     return existing
                 now = await session.scalar(select(func.clock_timestamp()))
-                if (
-                    visitor.status not in VISITOR_PASS_ACTIVE_STATUSES
-                    or not self.is_within_window(visitor, now)
-                    or now > dispatch_deadline
-                ):
-                    raise VisitorPassReservationConflict(
-                        "The selected visitor pass no longer permits this arrival."
-                    )
+                if now > dispatch_deadline:
+                    raise VisitorPassReservationConflict("The visitor dispatch deadline has expired.")
+                await self._require_candidate(session, visitor, event, now)
                 plate = normalize_registration_number(event.registration_number)
-                if not plate or (
-                    visitor.pass_type == VisitorPassType.DURATION and visitor.number_plate != plate
-                ):
-                    raise VisitorPassReservationConflict(
-                        "Visitor plate no longer matches this arrival."
-                    )
                 active = await session.scalar(
                     select(VisitorPassReservationRecord)
                     .where(
@@ -688,69 +692,35 @@ class VisitorPassService:
         occurred_at: datetime,
         registration_number: str,
     ) -> tuple[VisitorPass | None, str | None]:
-        """Match restart history without consuming, refreshing or binding a pass.
-
-        Preserve departure-first and plate-independent one-time matching.
-        Current terminal states remain terminal; scheduled/active candidates
-        are evaluated at the observation's historical time without mutation.
-        """
-        checked_at = _ensure_aware(occurred_at)
-        plate = normalize_registration_number(registration_number)
-        if not plate:
-            return None, None
-        departure = await session.scalar(
-            select(VisitorPass)
-            .where(
-                or_(
-                    VisitorPass.status == VisitorPassStatus.USED,
-                    (VisitorPass.pass_type == VisitorPassType.DURATION)
-                    & (VisitorPass.status == VisitorPassStatus.ACTIVE),
-                ),
-                VisitorPass.number_plate == plate,
-                VisitorPass.departure_time.is_(None),
-                VisitorPass.arrival_time.is_not(None),
-                VisitorPass.arrival_time <= checked_at,
-            )
-            .order_by(VisitorPass.arrival_time.desc(), VisitorPass.created_at.desc())
-            .limit(1)
+        """Read-only departure-first match at the historical observation time."""
+        departure = await self.find_departure_pass(
+            session, registration_number=registration_number, occurred_at=occurred_at, lock=False
         )
         if departure:
             return departure, "departure"
-        match = await self.find_arrival_candidate(
-            session, occurred_at=checked_at, registration_number=plate
-        )
+        try:
+            match = await self.find_arrival_candidate(
+                session, occurred_at=occurred_at, registration_number=registration_number
+            )
+        except VisitorPassReservationConflict:
+            return None, "ambiguous"
         return (match, "arrival") if match else (None, None)
 
     async def find_departure_pass(
-        self,
-        session: AsyncSession,
-        *,
-        occurred_at: datetime,
-        registration_number: str,
+        self, session: AsyncSession, *, occurred_at: datetime, registration_number: str,
+        lock: bool = True,
     ) -> VisitorPass | None:
         plate = normalize_registration_number(registration_number)
         if not plate:
             return None
-        checked_at = _ensure_aware(occurred_at)
-        return await session.scalar(
-            select(VisitorPass)
-            .where(
-                or_(
-                    VisitorPass.status == VisitorPassStatus.USED,
-                    (
-                        (VisitorPass.pass_type == VisitorPassType.DURATION)
-                        & (VisitorPass.status == VisitorPassStatus.ACTIVE)
-                    ),
-                ),
-                VisitorPass.number_plate == plate,
-                VisitorPass.departure_time.is_(None),
-                VisitorPass.arrival_time.is_not(None),
-                VisitorPass.arrival_time <= checked_at,
-            )
-            .order_by(VisitorPass.arrival_time.desc(), VisitorPass.created_at.desc())
-            .with_for_update()
-            .limit(1)
-        )
+        query = select(VisitorPass).where(
+            or_(VisitorPass.status == VisitorPassStatus.USED,
+                (VisitorPass.pass_type == VisitorPassType.DURATION)
+                & (VisitorPass.status == VisitorPassStatus.ACTIVE)),
+            VisitorPass.number_plate == plate, VisitorPass.departure_time.is_(None),
+            VisitorPass.arrival_time.is_not(None), VisitorPass.arrival_time <= _ensure_aware(occurred_at),
+        ).order_by(VisitorPass.arrival_time.desc(), VisitorPass.created_at.desc(), VisitorPass.id).limit(1)
+        return await session.scalar(query.with_for_update() if lock else query)
 
     async def assert_dispatch_validity(
         self,
@@ -780,7 +750,7 @@ class VisitorPassService:
         if (
             row is None
             or row.status not in VISITOR_PASS_ACTIVE_STATUSES
-            or not self.is_within_window(row, checked_at)
+            or _window_status(row, checked_at) != VisitorPassStatus.ACTIVE
         ):
             raise VisitorPassError("Visitor pass is no longer valid for dispatch.")
         if (
@@ -794,11 +764,7 @@ class VisitorPassService:
             or reservation.pass_type != row.pass_type.value
         ):
             raise VisitorPassError("No current reserved visitor arrival owns this dispatch.")
-        if (
-            row.pass_type == VisitorPassType.DURATION
-            and row.number_plate != reservation.normalized_plate
-        ):
-            raise VisitorPassError("Visitor plate no longer matches this arrival.")
+        await self._require_candidate(session, row, event, checked_at)
         return row.id
 
     async def assert_arrival_notification_validity(
@@ -820,7 +786,7 @@ class VisitorPassService:
         if (
             row is None
             or row.status in {VisitorPassStatus.CANCELLED, VisitorPassStatus.EXPIRED}
-            or not self.is_within_window(row, checked_at)
+            or _window_status(row, checked_at) != VisitorPassStatus.ACTIVE
         ):
             raise VisitorPassError("Visitor pass is no longer valid for this notification.")
         reservation = await session.scalar(
@@ -1117,58 +1083,10 @@ class VisitorPassService:
         )
         return visitor_pass
 
-    def window_start(self, visitor_pass: VisitorPass) -> datetime:
-        if visitor_pass.valid_from:
-            return _ensure_aware(visitor_pass.valid_from)
-        return _ensure_aware(visitor_pass.expected_time) - timedelta(
-            minutes=visitor_pass.window_minutes
-        )
-
-    def window_end(self, visitor_pass: VisitorPass) -> datetime:
-        if visitor_pass.valid_until:
-            return _ensure_aware(visitor_pass.valid_until)
-        return _ensure_aware(visitor_pass.expected_time) + timedelta(
-            minutes=visitor_pass.window_minutes
-        )
-
-    def is_within_window(self, visitor_pass: VisitorPass, checked_at: datetime) -> bool:
-        checked = _ensure_aware(checked_at)
-        if visitor_pass.valid_until:
-            return self.window_start(visitor_pass) <= checked < self.window_end(visitor_pass)
-        return self.window_start(visitor_pass) <= checked <= self.window_end(visitor_pass)
-
-    def select_best_active_match(
-        self,
-        candidates: list[VisitorPass],
-        checked_at: datetime,
-    ) -> VisitorPass | None:
-        checked = _ensure_aware(checked_at)
-        matches = [
-            visitor_pass
-            for visitor_pass in candidates
-            if visitor_pass.status in VISITOR_PASS_ACTIVE_STATUSES
-            and self.is_within_window(visitor_pass, checked)
-        ]
-        if not matches:
-            return None
-        return min(
-            matches,
-            key=lambda pass_: (
-                abs((_ensure_aware(pass_.expected_time) - checked).total_seconds()),
-                _ensure_aware(pass_.created_at),
-            ),
-        )
-
     def status_for(self, visitor_pass: VisitorPass, checked_at: datetime) -> VisitorPassStatus:
         if visitor_pass.status in VISITOR_PASS_LOCKED_STATUSES:
             return visitor_pass.status
-        return status_for_values(
-            visitor_pass.expected_time,
-            visitor_pass.window_minutes,
-            checked_at,
-            valid_from=visitor_pass.valid_from,
-            valid_until=visitor_pass.valid_until,
-        )
+        return _window_status(visitor_pass, checked_at)
 
     async def _audit_change(
         self,
@@ -1217,10 +1135,6 @@ class VisitorPassService:
         if not trigger_keys and notification_event is None:
             return
         await session.flush()
-        # UPDATE expires the server-generated timestamp even with
-        # expire_on_commit=False. Fetch it explicitly before synchronous payload
-        # projection; required delivery capture must never perform lazy async I/O.
-        await session.refresh(visitor_pass, attribute_names=["updated_at"])
         payload = {
             "visitor_pass": serialize_visitor_pass(visitor_pass),
             "occurred_at": audit.timestamp.isoformat(),
@@ -1269,6 +1183,23 @@ class VisitorPassService:
                 )
 
 
+def _window_bounds(
+    expected_time: datetime, window_minutes: int, valid_from: datetime | None, valid_until: datetime | None,
+) -> tuple[datetime, datetime]:
+    if valid_from is not None and valid_until is not None:
+        return _ensure_aware(valid_from), _ensure_aware(valid_until)
+    expected = _ensure_aware(expected_time)
+    window = timedelta(minutes=_bounded_window_minutes(window_minutes))
+    return expected - window, expected + window
+
+
+def _window_status(row: VisitorPass, checked_at: datetime) -> VisitorPassStatus:
+    # A consumed pass may still have an arrival notification in progress.
+    return status_for_values(
+        row.expected_time, row.window_minutes, checked_at, valid_from=row.valid_from, valid_until=row.valid_until
+    )
+
+
 def status_for_values(
     expected_time: datetime,
     window_minutes: int,
@@ -1277,23 +1208,16 @@ def status_for_values(
     valid_from: datetime | None = None,
     valid_until: datetime | None = None,
 ) -> VisitorPassStatus:
-    expected = _ensure_aware(expected_time)
+    start, end = _window_bounds(expected_time, window_minutes, valid_from, valid_until)
     checked = _ensure_aware(checked_at)
-    explicit_valid_from, explicit_valid_until = _valid_window(
-        valid_from, valid_until, require_pair=False
-    )
-    if explicit_valid_from and explicit_valid_until:
-        if checked >= explicit_valid_until:
-            return VisitorPassStatus.EXPIRED
-        if explicit_valid_from <= checked < explicit_valid_until:
-            return VisitorPassStatus.ACTIVE
+    if end <= start:
+        raise VisitorPassError("Visitor Pass valid_until must be after valid_from.")
+    if checked < start:
         return VisitorPassStatus.SCHEDULED
-    window = timedelta(minutes=_bounded_window_minutes(window_minutes))
-    if checked > expected + window:
+    # Explicit windows end at the boundary. Legacy windows include the last instant.
+    if checked > end or (checked == end and valid_from is not None and valid_until is not None):
         return VisitorPassStatus.EXPIRED
-    if expected - window <= checked <= expected + window:
-        return VisitorPassStatus.ACTIVE
-    return VisitorPassStatus.SCHEDULED
+    return VisitorPassStatus.ACTIVE
 
 
 def serialize_visitor_pass(
@@ -1304,8 +1228,9 @@ def serialize_visitor_pass(
 ) -> dict[str, Any]:
     timezone = _timezone(timezone_name)
     duration = visitor_pass.duration_on_site_seconds
-    window_start = _window_start_for_pass(visitor_pass)
-    window_end = _window_end_for_pass(visitor_pass)
+    window_start, window_end = _window_bounds(
+        visitor_pass.expected_time, visitor_pass.window_minutes, visitor_pass.valid_from, visitor_pass.valid_until,
+    )
     created_by = _loaded_relationship(visitor_pass, "created_by")
     return {
         "id": str(visitor_pass.id),
@@ -1440,36 +1365,14 @@ def _ensure_aware(value: datetime) -> datetime:
     return value.astimezone(UTC)
 
 
-def _window_start_for_pass(visitor_pass: VisitorPass) -> datetime:
-    if visitor_pass.valid_from:
-        return _ensure_aware(visitor_pass.valid_from)
-    return _ensure_aware(visitor_pass.expected_time) - timedelta(
-        minutes=visitor_pass.window_minutes
-    )
-
-
-def _window_end_for_pass(visitor_pass: VisitorPass) -> datetime:
-    if visitor_pass.valid_until:
-        return _ensure_aware(visitor_pass.valid_until)
-    return _ensure_aware(visitor_pass.expected_time) + timedelta(
-        minutes=visitor_pass.window_minutes
-    )
-
-
 def _valid_window(
     valid_from: datetime | None,
     valid_until: datetime | None,
-    *,
-    require_pair: bool = True,
 ) -> tuple[datetime | None, datetime | None]:
     if valid_from is None and valid_until is None:
         return None, None
     if valid_from is None or valid_until is None:
-        if require_pair:
-            raise VisitorPassError(
-                "Both valid_from and valid_until are required for explicit Visitor Pass windows."
-            )
-        return None, None
+        raise VisitorPassError("Both valid_from and valid_until are required for explicit Visitor Pass windows.")
     starts_at = _ensure_aware(valid_from)
     ends_at = _ensure_aware(valid_until)
     if ends_at <= starts_at:
@@ -1485,6 +1388,15 @@ def _visitor_pass_type(value: VisitorPassType | str | None) -> VisitorPassType:
         return VisitorPassType(normalized)
     except ValueError as exc:
         raise VisitorPassError("Visitor Pass type must be one-time or duration.") from exc
+
+
+def _supplied_plate(value: str | None) -> str | None:
+    if value is None:
+        return None
+    plate = normalize_registration_number(value)
+    if not plate or len(plate) > 32:
+        raise VisitorPassError("A valid vehicle registration is required.")
+    return plate
 
 
 def _normalize_phone_number(value: Any) -> str | None:
@@ -1537,6 +1449,19 @@ def _user_label(user: User) -> str:
 @lru_cache
 def get_visitor_pass_service() -> VisitorPassService:
     return VisitorPassService()
+
+
+async def commit_pass_change(
+    session: AsyncSession,
+    event_type: Literal["visitor_pass.created", "visitor_pass.updated", "visitor_pass.cancelled", "visitor_pass.deleted"],
+    change: VisitorPass | dict[str, Any],
+) -> dict[str, Any]:
+    """Capture the response before committing the change, audit and queued deliveries."""
+    await session.flush()
+    payload = serialize_visitor_pass(change) if isinstance(change, VisitorPass) else change
+    await session.commit()
+    await publish_pass_change(event_type, {"visitor_pass": payload})
+    return payload
 
 
 async def publish_pass_change(event_type: str, payload: dict[str, Any]) -> None:

@@ -23,6 +23,7 @@ export function useDiscardConfirmation() {
 }
 
 export function useEditorDismissGuard(dirty: boolean, busy: boolean, label = "changes") {
+  useDraftProtection(dirty, busy, label);
   const state = React.useRef({ dirty, busy, label }); state.current = { dirty, busy, label };
   const confirmDiscard = useDiscardConfirmation();
   return React.useCallback((): LeaveDecision => {
@@ -39,4 +40,35 @@ export function useEditorDismiss(onClose: () => void, dirty: boolean, saving: bo
   const close = React.useRef(onClose); close.current = onClose;
   const canLeave = useEditorDismissGuard(dirty, saving, label);
   return React.useCallback(() => { whenLeaveAllowed(canLeave(), () => close.current()); }, [canLeave]);
+}
+
+type Draft = { busy: boolean; label: string };
+export const DraftsContext = React.createContext<Set<Draft> | null>(null);
+
+/** Page forms and modal editors participate in the same route decision. */
+export function useDraftProtection(dirty: boolean, busy: boolean, label: string) {
+  const drafts = React.useContext(DraftsContext);
+  React.useLayoutEffect(() => {
+    if (!drafts || (!dirty && !busy)) return;
+    const draft = { busy, label };
+    drafts.add(draft);
+    const warn = (event: BeforeUnloadEvent) => event.preventDefault();
+    window.addEventListener("beforeunload", warn);
+    return () => { drafts.delete(draft); window.removeEventListener("beforeunload", warn); };
+  }, [drafts, dirty, busy, label]);
+}
+
+export function useDrafts(account: string) {
+  const drafts = React.useMemo(() => new Set<Draft>(), [account]);
+  const confirmDiscard = useDiscardConfirmation();
+  const canLeave = React.useCallback((): LeaveDecision => {
+    if (!drafts.size) return true;
+    const current = [...drafts];
+    if (current.some((draft) => draft.busy)) return false;
+    const decision = confirmDiscard(current.length === 1 ? current[0].label : "changes");
+    // A late answer belongs only to the drafts and account that prompted it.
+    return decision && decision.then((allowed) => allowed && current.length === drafts.size
+      && current.every((draft) => drafts.has(draft)));
+  }, [confirmDiscard, drafts]);
+  return { drafts, canLeave };
 }

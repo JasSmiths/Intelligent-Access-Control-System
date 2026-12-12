@@ -6,10 +6,11 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.confirmations import require_confirmed_action
 from app.api.dependencies import admin_user
 from app.db.session import get_db_session
 from app.models import AutomationRule, User
-from app.services.action_confirmations import ActionConfirmationError, consume_action_confirmation
+from app.services import automation_rules
 from app.services.automation_errors import AutomationError
 from app.services.automation_execution import AutomationRunStore
 from app.services.automation_rules import validated_actions
@@ -94,14 +95,14 @@ async def get_automation_run(run_id: uuid.UUID, user: Annotated[User, Depends(ad
 
 @router.get("/rules")
 async def list_automation_rules(_: Annotated[User, Depends(admin_user)], session: Annotated[AsyncSession, Depends(get_db_session)]) -> list[dict[str, Any]]:
-    rules = await get_automation_service().list_rules(session)
+    rules = await automation_rules.list_rules(session)
     return [serialize_rule(rule) for rule in rules]
 
 
 @router.post("/rules", status_code=status.HTTP_201_CREATED)
 async def create_automation_rule(request: AutomationRuleRequest, user: Annotated[User, Depends(admin_user)], session: Annotated[AsyncSession, Depends(get_db_session)]) -> dict[str, Any]:
     confirmation_payload = request.model_dump(exclude={"confirmation_token"}, exclude_none=True)
-    await require_confirmation(
+    await require_confirmed_action(
         session,
         user=user,
         action="automation_rule.create",
@@ -109,7 +110,7 @@ async def create_automation_rule(request: AutomationRuleRequest, user: Annotated
         confirmation_token=request.confirmation_token,
     )
     try:
-        rule = await get_automation_service().create_rule(
+        rule = await automation_rules.create_rule(
             session,
             name=request.name,
             description=request.description,
@@ -119,8 +120,6 @@ async def create_automation_rule(request: AutomationRuleRequest, user: Annotated
             is_active=request.is_active,
             created_by=user,
         )
-        await session.commit()
-        await session.refresh(rule)
         return serialize_rule(rule)
     except (AutomationError, MutationError) as exc:
         await session.rollback()
@@ -135,16 +134,16 @@ async def get_automation_rule(rule_id: uuid.UUID, _: Annotated[User, Depends(adm
 @router.patch("/rules/{rule_id}")
 async def update_automation_rule(rule_id: uuid.UUID, request: AutomationRuleUpdateRequest, user: Annotated[User, Depends(admin_user)], session: Annotated[AsyncSession, Depends(get_db_session)]) -> dict[str, Any]:
     confirmation_payload = request.model_dump(exclude={"confirmation_token"}, exclude_none=True)
-    await require_confirmation(
+    await require_confirmed_action(
         session,
         user=user,
         action="automation_rule.update",
-        payload=confirmation_payload,
+        payload={**confirmation_payload, "rule_id": str(rule_id)},
         confirmation_token=request.confirmation_token,
     )
     rule = await get_rule_or_404(session, rule_id)
     try:
-        await get_automation_service().update_rule(
+        await automation_rules.update_rule(
             session,
             rule,
             actor=user,
@@ -155,8 +154,6 @@ async def update_automation_rule(rule_id: uuid.UUID, request: AutomationRuleUpda
             actions=request.actions if "actions" in request.model_fields_set else None,
             is_active=request.is_active,
         )
-        await session.commit()
-        await session.refresh(rule)
         return serialize_rule(rule)
     except (AutomationError, MutationError) as exc:
         await session.rollback()
@@ -165,7 +162,7 @@ async def update_automation_rule(rule_id: uuid.UUID, request: AutomationRuleUpda
 
 @router.delete("/rules/{rule_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_automation_rule(rule_id: uuid.UUID, user: Annotated[User, Depends(admin_user)], session: Annotated[AsyncSession, Depends(get_db_session)], request: AutomationRuleDeleteRequest | None=None) -> None:
-    await require_confirmation(
+    await require_confirmed_action(
         session,
         user=user,
         action="automation_rule.delete",
@@ -173,8 +170,7 @@ async def delete_automation_rule(rule_id: uuid.UUID, user: Annotated[User, Depen
         confirmation_token=request.confirmation_token if request else None,
     )
     rule = await get_rule_or_404(session, rule_id)
-    await get_automation_service().delete_rule(session, rule, actor=user)
-    await session.commit()
+    await automation_rules.delete_rule(session, rule, actor=user)
 
 
 @router.post("/rules/{rule_id}/dry-run")
@@ -248,23 +244,3 @@ async def get_rule_or_404(session: AsyncSession, rule_id: uuid.UUID) -> Automati
     if not rule:
         raise HTTPException(status_code=404, detail="Automation rule not found.")
     return rule
-
-
-async def require_confirmation(
-    session: AsyncSession,
-    *,
-    user: User,
-    action: str,
-    payload: dict[str, Any],
-    confirmation_token: str | None,
-) -> None:
-    try:
-        await consume_action_confirmation(
-            session,
-            user=user,
-            action=action,
-            payload=payload,
-            confirmation_token=confirmation_token,
-        )
-    except ActionConfirmationError as exc:
-        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc

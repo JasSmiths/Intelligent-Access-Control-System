@@ -44,3 +44,9 @@ def test_supported_conversions_and_unset_optional_values():
     assert config.auth_cookie_secure is True
     assert config.lpr_similarity_threshold == .8
     assert config.gate_admission_device_key is None
+
+
+def test_automatic_openai_requires_an_explicit_boolean():
+    assert runtime_config_from_values(candidate()).automatic_openai_analysis_enabled is False
+    with pytest.raises(ValueError):
+        runtime_config_from_values(candidate(automatic_openai_analysis_enabled="true"))

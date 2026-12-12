@@ -1,9 +1,11 @@
+import { useDraftProtection } from "../../ui/useEditorDismiss";
 import { useCoordinatedRead } from "../../lib/useCoordinatedRead";
 import { settingsEventMatches } from "./invalidation";
 import { Key, Loader2, RefreshCw, ShieldCheck } from "lucide-react";
 import React from "react";
 
-import { api, createActionConfirmation } from "../../api/client";
+import { api } from "../../api/client";
+import { confirmedPost } from "../../api/confirmed";
 import { Badge, CardHeader } from "../../ui/primitives";
 import { SettingRow } from "./SettingRow";
 
@@ -27,6 +29,7 @@ export function AuthSecretSecurityPanel() {
   const [confirmed, setConfirmed] = React.useState(false);
   const [loading, setLoading] = React.useState(true);
   const [saving, setSaving] = React.useState(false);
+  useDraftProtection(Boolean(customSecret || confirmed), saving, "security changes");
   const [error, setError] = React.useState("");
   const [saved, setSaved] = React.useState("");
 
@@ -44,7 +47,7 @@ export function AuthSecretSecurityPanel() {
     }
   }, []);
 
-  const load = useCoordinatedRead(read, settingsEventMatches);
+  useCoordinatedRead(read, settingsEventMatches);
 
   const rotate = async () => {
     if (!confirmed || saving) return;
@@ -53,20 +56,12 @@ export function AuthSecretSecurityPanel() {
     setError("");
     try {
       const newSecret = customSecret.trim() || undefined;
-      const confirmation = await createActionConfirmation(
-        "auth_secret.rotate",
-        { new_secret_provided: Boolean(newSecret) },
-        {
+      const next = await confirmedPost<AuthSecretStatus>("/api/v1/settings/security/auth-secret/rotate",
+        "auth_secret.rotate", { new_secret_provided: Boolean(newSecret) }, {
           target_entity: "AuthSecret",
           target_label: "Authentication root secret",
           reason: "Rotate auth root secret"
-        }
-      );
-      const payload = {
-        confirmation_token: confirmation.confirmation_token,
-        new_secret: newSecret
-      };
-      const next = await api.post<AuthSecretStatus>("/api/v1/settings/security/auth-secret/rotate", payload);
+        }, { new_secret: newSecret });
       setStatus(next);
       setCustomSecret("");
       setConfirmed(false);

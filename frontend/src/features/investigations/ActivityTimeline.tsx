@@ -69,7 +69,7 @@ function EvidenceStep({ evidence, episodeId, focused, timezone }: { evidence: In
           {evidence.source ? <><dt>Source</dt><dd>{evidence.source}</dd></> : null}
           {evidence.reason_code ? <><dt>Reason code</dt><dd><code>{evidence.reason_code}</code></dd></> : null}
           {evidence.command_sent != null ? <><dt>Command sent</dt><dd>{evidence.command_sent ? "Yes" : "No"}</dd></> : null}
-          {evidence.event_id ? <><dt>Event</dt><dd><a href={`/events?event=${encodeURIComponent(evidence.event_id)}`} aria-label={`View event ${evidence.event_id}`}><code>{evidence.event_id}</code></a></dd></> : null}
+          {evidence.event_id ? <><dt>Event</dt><dd><a href={`/activity?event=${encodeURIComponent(evidence.event_id)}`} aria-label={`View event ${evidence.event_id}`}><code>{evidence.event_id}</code></a></dd></> : null}
         </dl>
         {evidence.raw != null ? <RawEvidence value={evidence.raw} /> : null}
       </div>

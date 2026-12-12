@@ -2,7 +2,7 @@
 
 import asyncio
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from fastapi import FastAPI
@@ -15,7 +15,7 @@ from app.api.v1 import health
 SERVICE_NAMES = (
     "notification", "automation", "visitor_pass",
     "access_device", "vehicle_information", "access_event", "movement_reconciliation", "home_assistant",
-    "gate_malfunction", "unifi_protect", "leaderboard",
+    "gate_malfunction", "unifi_protect",
 )
 
 
@@ -44,7 +44,9 @@ def owned_resources(monkeypatch):
     monkeypatch.setattr(main, "engine", SimpleNamespace(dispose=service("database").stop))
     monkeypatch.setattr(main, "get_home_assistant_client",
         lambda: SimpleNamespace(close=service("home_assistant_client").stop))
-    monkeypatch.setattr(main, "event_bus", service("realtime"))
+    bus = service("realtime")
+    bus.subscribe = Mock()
+    monkeypatch.setattr(main, "event_bus", bus)
     monkeypatch.setattr(main, "telemetry", service("telemetry"))
     monkeypatch.setattr(main, "report_exports", service("reports"))
     monkeypatch.setattr(main, "AccessCompletionOwner", lambda *args: service("access_completion"))
@@ -106,6 +108,7 @@ async def test_normal_shutdown_drains_owned_tasks_before_services_and_database(o
     async with main.lifespan(app):
         await asyncio.sleep(0)
         assert app.state.startup_complete
+        main.event_bus.subscribe.assert_called_once_with(main.record_connection_status, event_types=main.STATUS_EVENTS)
         assert events.count(("task", "started")) == 4
     assert not app.state.startup_complete
     assert events.count(("task", "stopped")) == 4
@@ -130,6 +133,7 @@ async def test_database_initialization_failure_disposes_pool(owned_resources, mo
     with pytest.raises(RuntimeError, match="synthetic database failure"):
         async with main.lifespan(FastAPI()):
             pytest.fail("Database initialization failed")
+    main.event_bus.subscribe.assert_not_called()
     assert events == [("stop", "home_assistant_client"), ("stop", "database")]
 
 

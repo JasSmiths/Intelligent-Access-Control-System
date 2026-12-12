@@ -12,10 +12,12 @@ from app.models import Person
 from app.modules.home_assistant.client import HomeAssistantClient
 from app.modules.notifications.apprise_urls import normalize_apprise_url, split_apprise_urls
 from app.modules.notifications.base import NotificationDeliveryError
+from app.services.integration_settings import apprise_revision
 from app.services.notification_recipient_binding import recipient_binding_error
 from app.services.settings import RuntimeConfig
 from app.services.workflow_session import SessionFactory
 from app.services.workflows.context import normalize_string_list
+from app.services.workflows.execution_contracts import NotificationPlanItem
 
 logger = get_logger(__name__)
 
@@ -26,6 +28,49 @@ class NotificationRecipients:
     ) -> None:
         self.sessions = sessions
         self.clients = clients
+
+    async def remove_overlapping_destinations(
+        self, plan: list[NotificationPlanItem], config: RuntimeConfig, *, covered_mobile: str | None = None,
+    ) -> None:
+        """Specific rules come first. Expand an all-target action only for a partial overlap."""
+        seen = {"home_assistant_mobile:" + covered_mobile} if covered_mobile else set()
+        covered: set[str] = set()
+        for item in plan:
+            action = item.get("action")
+            if item["state"] != "pending" or not action:
+                continue
+            channel = action["type"]
+            all_targets = action["target_mode"] == "all"
+            if channel in covered:
+                item["state"], item["reason"] = "skipped", "destination_already_covered"
+                continue
+            if all_targets:
+                covered.add(channel)
+                if channel == "in_app":
+                    continue
+                prefixes = ("home_assistant_tts:",) if channel == "voice" else ("home_assistant_mobile:", "apprise:")
+                if not any(target.startswith(prefixes) for target in seen):
+                    continue
+                if channel == "voice":
+                    targets = ["home_assistant_tts:" + target for target in await self.select_voice_targets(config, action)]
+                else:
+                    targets = [f"apprise:{index}" for index, _ in self.select_apprise_targets(config.apprise_urls, action)]
+                    targets.extend("home_assistant_mobile:" + target for target in await self.select_home_assistant_mobile_targets(config, action))
+                    if any(target.startswith("apprise:") for target in targets):
+                        action["apprise_revision"] = apprise_revision(config.apprise_urls)
+            else:
+                targets = action["target_ids"]
+            remaining = []
+            for target in targets:
+                key = ("home_assistant_tts:" + (config.home_assistant_default_media_player or "default")
+                       if target == "home_assistant_tts:default" else target)
+                if key not in seen:
+                    seen.add(key)
+                    remaining.append(target)
+            if remaining:
+                action.update(target_mode="selected", target_ids=remaining)
+            else:
+                item["state"], item["reason"] = "skipped", "destination_already_covered"
 
     def select_apprise_targets(self, configured: str, action: dict[str, Any]) -> list[tuple[int, str]]:
         if reason := recipient_binding_error(action, configured):
@@ -122,7 +167,8 @@ class NotificationRecipients:
     async def home_assistant_mobile_endpoint_catalog(
         self, config: RuntimeConfig
     ) -> list[dict[str, Any]]:
-        targets = await self.all_home_assistant_mobile_targets(config)
+        person_labels = await self.home_assistant_mobile_person_labels()
+        targets = await self._mobile_targets(config, list(person_labels))
         if not targets:
             return []
 
@@ -134,7 +180,6 @@ class NotificationRecipients:
                 "detail": f"{len(targets)} notify.mobile_app services",
             }
         ]
-        person_labels = await self.home_assistant_mobile_person_labels()
         for target in targets:
             endpoints.append(
                 {
@@ -148,22 +193,16 @@ class NotificationRecipients:
         return endpoints
 
     async def home_assistant_mobile_person_labels(self) -> dict[str, str]:
+        target = Person.home_assistant_mobile_app_notify_service
         async with self.sessions() as session:
-            people = (
-                await session.scalars(
-                    select(Person).where(
-                        Person.home_assistant_mobile_app_notify_service.is_not(None)
-                    )
-                )
-            ).all()
-        return {
-            str(person.home_assistant_mobile_app_notify_service): person.display_name
-            for person in people
-            if person.home_assistant_mobile_app_notify_service
-        }
+            rows = await session.execute(select(target, Person.display_name)
+                .where(target.is_not(None)).order_by(target, Person.id))
+            return {service: label for service, label in rows if service}
 
     async def all_home_assistant_mobile_targets(self, config: RuntimeConfig) -> list[str]:
-        configured_targets = await self.configured_home_assistant_mobile_targets()
+        return await self._mobile_targets(config, list(await self.home_assistant_mobile_person_labels()))
+
+    async def _mobile_targets(self, config: RuntimeConfig, configured_targets: list[str]) -> list[str]:
         if not (config.home_assistant_url and config.home_assistant_token):
             return configured_targets
         try:
@@ -177,23 +216,6 @@ class NotificationRecipients:
             if service.service_id.startswith("notify.mobile_app_")
         )
         return list(dict.fromkeys([*configured_targets, *discovered_targets]))
-
-    async def configured_home_assistant_mobile_targets(self) -> list[str]:
-        async with self.sessions() as session:
-            people = (
-                await session.scalars(
-                    select(Person).where(
-                        Person.home_assistant_mobile_app_notify_service.is_not(None)
-                    )
-                )
-            ).all()
-        return list(
-            dict.fromkeys(
-                str(person.home_assistant_mobile_app_notify_service)
-                for person in people
-                if person.home_assistant_mobile_app_notify_service
-            )
-        )
 
     async def all_media_player_targets(self, config: RuntimeConfig) -> list[str]:
         if not (config.home_assistant_url and config.home_assistant_token):

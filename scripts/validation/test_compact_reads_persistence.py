@@ -1,9 +1,8 @@
-"""Compact chart/presence/forecast parity on disposable PostgreSQL only."""
+"""Compact presence/forecast parity on disposable PostgreSQL only."""
 
-import asyncio
 import uuid
+from zoneinfo import ZoneInfo
 from datetime import UTC, datetime, timedelta
-from unittest.mock import AsyncMock
 
 import pytest
 import pytest_asyncio
@@ -12,18 +11,12 @@ from sqlalchemy import event, insert
 from app.db.session import AsyncSessionLocal, engine
 from app.models import AccessEvent, Person, Presence, Vehicle, VehiclePersonAssignment
 from app.models.enums import AccessDecision, AccessDirection, PresenceState
-from app.services import leaderboard, leaderboard_reads
 from app.services.expected_presence import (
     HistoricalPresenceEvent,
     build_expected_presence_payload,
     expected_presence_summary_today,
     expected_presence_today,
     historical_presence_events_in_session,
-)
-from app.services.leaderboard_reads import (
-    known_leader_from_state_in_session,
-    known_leaders_in_session,
-    unknown_leaders_in_session,
 )
 from app.services.presence_reads import (
     list_presence_in_session,
@@ -65,123 +58,6 @@ def capture_sql():
     return statements, before
 
 
-async def test_known_chart_preserves_rank_group_identity_and_photo_reference_only():
-    person = Person(id=uuid.uuid4(), first_name="Synthetic", last_name="Winner", display_name="Synthetic Winner",
-                    profile_photo_data_url="data:image/png;base64," + "A" * 1024 * 1024, updated_at=NOW)
-    other = Person(id=uuid.uuid4(), first_name="External", display_name="External Photo",
-                   profile_photo_data_url="https://example.invalid/photo.png", updated_at=NOW)
-    vehicle = Vehicle(id=uuid.uuid4(), registration_number="KNOWN", make=None, model="Model", color="Blue",
-                      description=None, vehicle_photo_data_url="data:image/png;base64," + "B" * 1024 * 1024,
-                      information_outcome={"unused": "C" * 1024 * 1024}, updated_at=NOW)
-    rows = [observation(index, vehicle_id=vehicle.id, person_id=person.id, plate="KNOWN") for index in range(1, 4)]
-    rows += [observation(4, vehicle_id=vehicle.id, person_id=other.id, plate="KNOWN"),
-             observation(5, vehicle_id=vehicle.id, person_id=None, plate="KNOWN", direction=AccessDirection.EXIT)]
-    await save(person, other, vehicle, observations=rows)
-    statements, listener = capture_sql()
-    hydrated = []
-    try:
-        async with AsyncSessionLocal() as session:
-            event.listen(session.sync_session, "loaded_as_persistent", lambda _session, row: hydrated.append(row))
-            result = await known_leaders_in_session(session, 25)
-    finally:
-        event.remove(engine.sync_engine, "before_cursor_execute", listener)
-    assert not hydrated and len(statements) == 1
-    assert [item["read_count"] for item in result] == [3, 1]
-    first, second = result
-    assert first["person_id"] == str(person.id) and first["vehicle_id"] == str(vehicle.id)
-    assert first["person"]["profile_photo_data_url"] is None
-    assert first["person"]["profile_photo_url"] == f"/api/v1/people/{person.id}/photo?v={int(NOW.timestamp())}"
-    assert first["vehicle"]["vehicle_photo_url"] == f"/api/v1/vehicles/{vehicle.id}/photo?v={int(NOW.timestamp())}"
-    assert first["vehicle"]["make"] is None and first["vehicle_name"] == "Blue Model"
-    assert second["person"]["profile_photo_url"] == "https://example.invalid/photo.png"
-    sql = statements[0][0].lower()
-    assert "case when" in sql and "raw_payload" not in sql and "information_outcome" not in sql
-    assert "garage_door_entity_ids" not in sql and "mot_status" not in sql
-
-
-async def test_prior_winner_hydrates_exact_ids_counts_and_missing_relationship_shape():
-    person = Person(id=uuid.uuid4(), first_name="Prior", display_name="Prior Winner")
-    vehicle = Vehicle(id=uuid.uuid4(), registration_number="NEWPLATE", description="Named Vehicle")
-    await save(person, vehicle)
-    async with AsyncSessionLocal() as session:
-        prior = await known_leader_from_state_in_session(session, registration_number="OLDPLATE",
-            vehicle_id=vehicle.id, person_id=person.id, read_count=91)
-        missing_id = uuid.uuid4()
-        missing = await known_leader_from_state_in_session(session, registration_number="REMOVED",
-            vehicle_id=missing_id, person_id=None, read_count=17)
-    assert prior["registration_number"] == "OLDPLATE" and prior["vehicle"]["registration_number"] == "NEWPLATE"
-    assert prior["read_count"] == 91 and prior["rank"] == 1 and prior["last_seen_at"] is None
-    assert missing["vehicle_id"] == str(missing_id) and missing["person"]["id"] is None
-    assert missing["display_name"] == missing["vehicle_name"] == "REMOVED"
-    assert missing["vehicle"]["make"] == "" and missing["person"]["profile_photo_url"] is None
-
-
-async def test_unknown_rank_then_selected_snapshot_preserves_null_bytes_and_missing_latest(monkeypatch):
-    rows = []
-    for index, plate in enumerate(("TOP", "SECOND", "UNSELECTED"), start=1):
-        rows += [observation(index * 100 + offset, plate=plate, decision=AccessDecision.DENIED)
-                 for offset in range(5 - index)]
-    rows += [observation(110, plate="TOP", decision=AccessDecision.DENIED, at=NOW - timedelta(days=1),
-                         snapshot_path="old-exists", snapshot_bytes=10),
-             observation(111, plate="TOP", decision=AccessDecision.DENIED, snapshot_path="latest-missing"),
-             observation(210, plate="SECOND", decision=AccessDecision.DENIED,
-                         snapshot_path="null-byte-exists", snapshot_bytes=None)]
-    await save(observations=rows)
-    paths = []
-    def exists(path):
-        paths.append(path)
-        return path == "null-byte-exists"
-    monkeypatch.setattr(leaderboard_reads, "snapshot_path_available", exists)
-    statements, listener = capture_sql()
-    try:
-        async with AsyncSessionLocal() as session:
-            result = await unknown_leaders_in_session(session, 2)
-    finally:
-        event.remove(engine.sync_engine, "before_cursor_execute", listener)
-    assert [item["registration_number"] for item in result] == ["TOP", "SECOND"]
-    assert result[0]["latest_snapshot"] is None
-    assert result[1]["latest_snapshot"]["event_id"] == str(uuid.UUID(int=210))
-    assert result[1]["latest_snapshot"]["bytes"] is None
-    assert paths == ["latest-missing", "null-byte-exists"]
-    sql = statements[0][0].lower()
-    assert "lateral" in sql and "row_number" not in sql and "raw_payload" not in sql
-    assert len(statements) == 1
-
-
-async def test_public_chart_keeps_present_latest_snapshot_contract(tmp_path, monkeypatch):
-    event_id = uuid.UUID(int=301)
-    relative_path = "snapshots/public-chart.jpg"
-    snapshot_file = tmp_path / relative_path
-    snapshot_file.parent.mkdir(parents=True)
-    snapshot_file.write_bytes(b"synthetic-existing-snapshot")
-    monkeypatch.setattr("app.services.snapshots.settings.data_dir", tmp_path)
-    await save(observations=[observation(301, plate="PUBLIC", decision=AccessDecision.DENIED,
-               snapshot_path=relative_path, snapshot_bytes=None, snapshot_captured_at=NOW,
-               snapshot_width=320, snapshot_height=180, snapshot_camera="camera.synthetic")])
-
-    result = await leaderboard.LeaderboardService().get_leaderboard(enrich_unknowns=False)
-
-    assert set(result) == {"known", "unknown", "top_known", "generated_at"}
-    assert result["known"] == [] and result["top_known"] is None
-    assert result["unknown"] == [{
-        "rank": 1, "registration_number": "PUBLIC", "read_count": 1,
-        "first_seen_at": NOW.isoformat(), "last_seen_at": NOW.isoformat(),
-        "latest_snapshot": {"event_id": str(event_id),
-            "url": f"/api/v1/events/{event_id}/snapshot", "captured_at": NOW.isoformat(),
-            "bytes": None, "width": 320, "height": 180, "camera": "camera.synthetic"},
-        "vehicle_information": {"status": "skipped", "information": None, "label": ""},
-    }]
-
-
-async def test_unknown_exact_timestamp_tie_uses_documented_id_order(monkeypatch):
-    await save(observations=[observation(index, plate="TIE", decision=AccessDecision.DENIED,
-                           snapshot_path=f"path-{index}") for index in (1, 2)])
-    monkeypatch.setattr(leaderboard_reads, "snapshot_path_available", lambda _path: True)
-    async with AsyncSessionLocal() as session:
-        result = await unknown_leaders_in_session(session, 1)
-    assert result[0]["latest_snapshot"]["event_id"] == str(uuid.UUID(int=2))
-
-
 async def test_presence_public_population_order_and_internal_global_counts_one_snapshot():
     names = ["Éva", "Zed", "alpha", "😀 Person", "Alpha", "Ána", "beta", "éva", "Omega"]
     people = [Person(id=uuid.UUID(int=100 + index), display_name=name,
@@ -196,7 +72,7 @@ async def test_presence_public_population_order_and_internal_global_counts_one_s
         async with AsyncSessionLocal() as session:
             public = await list_presence_in_session(session)
             statements.clear()
-            summary = await presence_summary_in_session(session)
+            summary = await presence_summary_in_session(session, timezone=ZoneInfo("Europe/London"), now=NOW)
     finally:
         event.remove(engine.sync_engine, "before_cursor_execute", listener)
     assert [row["person_id"] for row in public] == [str(person.id) for person in reversed(people)]
@@ -210,14 +86,15 @@ async def test_presence_public_population_order_and_internal_global_counts_one_s
 
 async def test_presence_empty_and_equal_name_timestamp_ties():
     async with AsyncSessionLocal() as session:
-        empty = await presence_summary_in_session(session)
-    assert empty == {"counts": {"total": 0, "present": 0, "exited": 0, "unknown": 0}, "inside": {"people": [], "hidden": 0}}
+        empty = await presence_summary_in_session(session, timezone=ZoneInfo("Europe/London"), now=NOW)
+    assert empty == {"counts": {"total": 0, "present": 0, "exited": 0, "unknown": 0}, "tracked": 0,
+                     "inside": {"people": [], "hidden": 0}, "exited_today": {"people": [], "hidden": 0}}
     people = [Person(id=uuid.UUID(int=index), display_name="Same") for index in (1, 2, 3)]
     rows = [Presence(person_id=person.id, state=PresenceState.PRESENT, last_changed_at=None,
                      updated_at=NOW + timedelta(seconds=(index == 2))) for index, person in enumerate(people)]
     await save(*people, *rows)
     async with AsyncSessionLocal() as session:
-        summary = await presence_summary_in_session(session)
+        summary = await presence_summary_in_session(session, timezone=ZoneInfo("Europe/London"), now=NOW)
     assert [item["person_id"] for item in summary["inside"]["people"]] == [str(people[2].id), str(people[0].id), str(people[1].id)]
 
 
@@ -257,7 +134,6 @@ async def test_forecast_recorded_identity_precedes_deduplicated_single_active_fa
                                       ("America/New_York", datetime(2026, 11, 2, 9, tzinfo=UTC))])
 async def test_forecast_horizon_dst_and_internal_summary_preserve_predictor(zone, now):
     from datetime import time
-    from zoneinfo import ZoneInfo
     local = now.astimezone(ZoneInfo(zone))
     window = datetime.combine(local.date() - timedelta(weeks=12), time.min, tzinfo=ZoneInfo(zone)).astimezone(UTC)
     people = [Person(id=uuid.uuid4(), display_name=f"Synthetic {index}") for index in range(7)]
@@ -277,23 +153,32 @@ async def test_forecast_horizon_dst_and_internal_summary_preserve_predictor(zone
     assert len(summary["people"]) == 6 and summary["count"] == 7 and summary["hidden"] == 1
 
 
-async def test_public_chart_close_remains_owned_during_caller_cancellation(monkeypatch):
-    entered, release = asyncio.Event(), asyncio.Event()
-    session = AsyncSessionLocal()
-    original_close = session.close
-    async def close():
-        entered.set()
-        await release.wait()
-        await original_close()
-    monkeypatch.setattr(session, "close", close)
-    monkeypatch.setattr(leaderboard, "AsyncSessionLocal", lambda: session)
-    monkeypatch.setattr(leaderboard, "known_leaders_in_session", AsyncMock(return_value=[]))
-    monkeypatch.setattr(leaderboard, "unknown_leaders_in_session", AsyncMock(return_value=[]))
-    task = asyncio.create_task(leaderboard.LeaderboardService().get_leaderboard())
-    await entered.wait()
-    task.cancel()
-    await asyncio.sleep(0)
-    assert not task.done()
-    release.set()
-    with pytest.raises(asyncio.CancelledError):
-        await task
+@pytest.mark.parametrize(("start", "hours"), [
+    (datetime(2026, 3, 29, 0, tzinfo=UTC), 23),
+    (datetime(2026, 10, 24, 23, tzinfo=UTC), 25),
+])
+async def test_directory_population_and_unique_identified_exits_in_site_day(start, hours):
+    people = [Person(id=uuid.UUID(int=100 + i), display_name=f"Person {i}") for i in range(10)]
+    end = start + timedelta(hours=hours)
+
+    def trip(i, who, when):
+        return observation(i + 200, person_id=people[who].id if who is not None else None,
+                           at=when) | {"direction": AccessDirection.EXIT}
+
+    # 60 more trips by one person must not push the other people off the dashboard.
+    trips = [trip(i, i, start + timedelta(seconds=i)) for i in range(7)]
+    trips += [trip(i, 0, start + timedelta(minutes=i)) for i in range(10, 70)]
+    trips += [trip(90, 7, start - timedelta(seconds=1)), trip(91, 8, end),
+              trip(92, 9, start) | {"decision": AccessDecision.DENIED},
+              trip(93, None, start), trip(94, 0, end - timedelta(minutes=1)),
+              observation(295, person_id=people[0].id, at=end - timedelta(seconds=1))]
+    await save(*people, Presence(person_id=people[0].id, state=PresenceState.PRESENT), observations=trips)
+    async with AsyncSessionLocal() as session:
+        summary = await presence_summary_in_session(
+            session, timezone=ZoneInfo("Europe/London"), now=end - timedelta(seconds=1))
+    assert summary["tracked"] == 10 and summary["counts"]["total"] == 1
+    assert summary["inside"]["people"][0]["person_id"] == str(people[0].id)
+    exits = summary["exited_today"]
+    assert exits["hidden"] == 1
+    assert [item["display_name"] for item in exits["people"]] == [f"Person {i}" for i in (0, 6, 5, 4, 3, 2)]
+    assert datetime.fromisoformat(exits["people"][0]["last_changed_at"]) == end - timedelta(minutes=1)

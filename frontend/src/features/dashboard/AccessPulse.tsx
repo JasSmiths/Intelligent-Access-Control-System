@@ -124,7 +124,7 @@ export function AccessPulse({ events, now, onOpenEvents }: { events: AccessEvent
       </div>
       <p>{latest ? <>Latest: <b>{latest.registration_number}</b> · {labels[pulseKind(latest)]} · {time(Date.parse(latest.occurred_at))}</> : chosen ? "No events in this slice of the loaded feed." : "No events in this time window of the loaded feed."}</p>
     </div>
-    <footer className="access-pulse-footer"><p>Recent feed only · local times<br />Events do not confirm physical passage.</p><button type="button" onClick={onOpenEvents}>Events <ChevronRight size={14} aria-hidden="true" /></button></footer>
+    <footer className="access-pulse-footer"><p>Recent feed only · local times<br />Events do not confirm physical passage.</p><button type="button" onClick={onOpenEvents}>Activity <ChevronRight size={14} aria-hidden="true" /></button></footer>
     </div>
     </div>
   </section>;

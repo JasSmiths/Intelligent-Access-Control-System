@@ -130,8 +130,9 @@ def test_retained_notification_and_camera_provider_interfaces_remain_available()
     assert callable(AppriseNotificationSender.send)
     assert callable(HomeAssistantMobileAppNotifier.send)
     assert callable(HomeAssistantTtsAnnouncer.announce)
+    from types import SimpleNamespace
     for name in ("local", "openai", "gemini", "claude", "ollama"):
-        provider = get_image_provider(name)
+        provider = get_image_provider(SimpleNamespace(llm_provider=name))
         assert provider.name == name
         assert callable(provider.analyze_image)
 

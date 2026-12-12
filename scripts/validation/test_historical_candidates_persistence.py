@@ -15,7 +15,7 @@ from PIL import Image
 from sqlalchemy import func, select, text, update
 
 from app.db.session import AsyncSessionLocal, engine
-from app.models import (AccessChartDirtyState, AccessCompletionWork, AccessEvent, Anomaly, AuditLog,
+from app.models import (AccessCompletionWork, AccessEvent, Anomaly, AuditLog,
     GateCommandRecord, GateStateObservation, HaPresenceDesired, HistoricalAccessCandidate,
     MovementSagaRecord, MovementSessionRecord, Person, Presence, Vehicle)
 from app.models.enums import AccessDecision, AccessDirection, PresenceState
@@ -23,7 +23,6 @@ from app.services import restart_backfill as owner
 from app.services.auth_root import AUTH_ROOT_LOCK_KEY
 from app.services.ha_presence_contracts import HaCoordinationBusy
 from app.services.historical_candidates import HistoricalCandidateStore, HistoricalClaimLost
-from app.services.leaderboard import LeaderboardService
 from app.services.restart_backfill import (MISSED_EVENT_BACKFILL_SOURCE, MISSED_EVENT_RECONCILIATION_SOURCE,
     MissedAccessEventBackfillResult, MissedAccessEventBackfillService, ProtectBackfillCandidate)
 from app.services.settings import get_runtime_config
@@ -36,7 +35,7 @@ pytestmark = pytest.mark.asyncio
 @pytest_asyncio.fixture(autouse=True)
 async def historical_resources(isolated_resources, monkeypatch, tmp_path):
     async with AsyncSessionLocal() as session:
-        await session.execute(text('TRUNCATE historical_access_candidates,access_chart_dirty_state,access_completion_work,ha_presence_desired,ha_presence_targets,ha_presence_coordinator CASCADE'))
+        await session.execute(text('TRUNCATE historical_access_candidates,access_completion_work,ha_presence_desired,ha_presence_targets,ha_presence_coordinator CASCADE'))
         await session.commit()
     from app.modules.unifi_protect.client import ProtectRecoveryPage, protect_connection_key
     from app.services.unifi_protect import UnifiProtectIntegrationService
@@ -59,9 +58,7 @@ async def historical_resources(isolated_resources, monkeypatch, tmp_path):
     protect.event_lpr_track = AsyncMock(side_effect=AssertionError('Original candidate was fetched again'))
     protect.event_thumbnail = AsyncMock(side_effect=thumbnail)
     monkeypatch.setattr(owner, 'get_unifi_protect_service', lambda: protect)
-    charts = LeaderboardService(); monkeypatch.setattr(charts, 'wake', Mock())
-    monkeypatch.setattr(owner, 'get_leaderboard_service', lambda: charts)
-    fixture.protect, fixture.root, fixture.charts = protect, tmp_path, charts
+    fixture.protect, fixture.root = protect, tmp_path
     yield fixture
 
 
@@ -131,8 +128,6 @@ async def test_old_startup_candidate_drains_when_discovery_disabled_and_outside_
     assert event.snapshot_path and (historical_resources.root/event.snapshot_path).is_file()
     work, = await rows(AccessCompletionWork)
     assert work.stage == 'publication' and work.expected_revision == event.resource_revision == 1
-    dirty, = await rows(AccessChartDirtyState)
-    assert dirty.requested_generation == 1 and dirty.live_origin_at is None
     desired, = await rows(HaPresenceDesired)
     assert desired.event_id == event.id and not desired.eligible and desired.outcome == 'historical_invalidation'
     assert not await rows(GateCommandRecord)
@@ -161,7 +156,7 @@ async def test_actual_auth_root_busy_rolls_back_whole_historical_transaction_the
         assert await service._drain_candidates(result, limit=1) == 1
         assert result.errors == 1
         for model in (AccessEvent, MovementSagaRecord, MovementSessionRecord, AuditLog, Anomaly,
-                AccessCompletionWork, AccessChartDirtyState, HaPresenceDesired):
+                AccessCompletionWork, HaPresenceDesired):
             assert not await rows(model), model.__name__
         async with AsyncSessionLocal() as session:
             assert (await session.get(Presence, person_id)).state == PresenceState.EXITED

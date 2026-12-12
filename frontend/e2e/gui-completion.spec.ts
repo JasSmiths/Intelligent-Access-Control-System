@@ -24,11 +24,29 @@ async function installFixtures(page: Page, role: "admin" | "standard" = "admin",
     let body: unknown;
     switch (path) {
       case "/api/v1/auth/status": body = { setup_required: false, authenticated: true, user: account(role) }; break;
-      case "/api/v1/presence/summary": body = { counts: { total: 0, present: 0, exited: 0, unknown: 0 }, inside: { people: [], hidden: 0 } }; break;
+      case "/api/v1/presence/summary": body = { counts: { total: 0, present: 0, exited: 0, unknown: 0 }, tracked: 0, inside: { people: [], hidden: 0 }, exited_today: { people: [], hidden: 0 } }; break;
       case "/api/v1/presence/expected-today/summary": body = { date: "2026-09-23", timezone: "Europe/London", generated_at: now, count: 0, hidden: 0, learning: false, coverage: { regular_candidates: 0, learned_candidates: 0, learning_population: 0, ratio: 0 }, people: [] }; break;
       case "/api/v1/events": body = [event]; break;
       case "/api/v1/events/history": body = history([event]); break;
-      case "/api/v1/events/event-1": body = event; break;
+      case "/api/v1/events/event-1": body = {
+        ...event, snapshot_url: "/api/v1/events/event-1/snapshot",
+        activity: {
+          title: "Ada Resident arrived", steps: [
+            { kind: "recognition", tone: "confirmed", text: "The camera recognised the vehicle." },
+            { kind: "recovery", tone: "information", text: "An earlier departure was missing from the records." },
+            { kind: "recovery", tone: "confirmed", text: role === "admin" ? "Phone location confirmed the return." : "The return was confirmed." },
+            { kind: "access", tone: "confirmed", text: "Entry was authorised." },
+            { kind: "gate", tone: "confirmed", text: "Main gate was confirmed open or opening." },
+            { kind: "garage", tone: "information", text: "Garage opening was prevented by its schedule." },
+            { kind: "presence", tone: "confirmed", text: "Presence was updated to inside." },
+          ]
+        },
+        ...(role === "admin" ? { evidence: [
+          { kind: "movement", id: movement.id, label: "Movement", value: "verified" },
+          { kind: "garage", id: "garage-123", label: "Garage", value: "outside schedule" },
+          { kind: "audit", id: "audit-123", label: "movement.admission.finalized", value: "success" }
+        ] } : {})
+      }; break;
       case "/api/v1/access/movements/history": {
         const { intent_payload, decision_payload, state_history, ...summary } = movement;
         body = history([summary]); break;
@@ -61,7 +79,6 @@ async function installFixtures(page: Page, role: "admin" | "standard" = "admin",
       case "/api/v1/settings/security/auth-secret": body = { source: "generated", environment: "test", file_path: "", rotation_required: false, ui_rotation_available: false, detail: "Managed in fixture" }; break;
       case "/api/v1/diagnostics/lpr-zone-shadow": body = { observations: [] }; break;
       case "/api/v1/reports/context": body = { site_timezone: "Europe/London", now }; break;
-      case "/api/v1/leaderboard": body = { known: [], unknown: [], top_known: null, generated_at: now }; break;
       case "/api/v1/users": body = [account("admin")]; break;
       case "/api/v1/automations/catalog": body = { triggers: [], conditions: [], actions: [], variables: [], users: [], garage_doors: [], notification_rules: [], mock_context: {} }; break;
       case "/api/v1/automations/rules": body = []; break;
@@ -191,7 +208,7 @@ test(`removes a dashboard-linked group from ${alertCount} open alerts after reso
 test("opens all route families with isolated loaded fixtures across viewport sizes", async ({ page }, testInfo) => {
   test.setTimeout(300_000);
   const unexpected = await installFixtures(page);
-  const routes = ["/", "/events", "/movements", "/alerts", "/people", "/groups", "/vehicles", "/schedules", "/passes", "/reports", "/top-charts", "/logs", "/settings", "/settings/general", "/settings/gates", "/settings/garage-doors", "/settings/command-history", "/settings/missed-exit-recovery", "/settings/auth-security", "/integrations", "/settings/automations", "/settings/notifications", "/settings/lpr-tuning", "/settings/zones", "/settings/users"];
+  const routes = ["/", "/activity", "/events", "/movements", "/alerts", "/people", "/groups", "/vehicles", "/schedules", "/passes", "/reports", "/logs", "/settings", "/settings/general", "/settings/gates", "/settings/garage-doors", "/settings/command-history", "/settings/missed-exit-recovery", "/settings/auth-security", "/integrations", "/settings/automations", "/settings/notifications", "/settings/lpr-tuning", "/settings/zones", "/settings/users"];
   const viewports = [{ name: "desktop", width: 1440, height: 1000 }, { name: "tablet", width: 900, height: 1000 }, { name: "mobile", width: 390, height: 844 }, { name: "mobile-short", width: 390, height: 600 }];
   for (const viewport of viewports) {
     await page.setViewportSize({ width: viewport.width, height: viewport.height });
@@ -416,6 +433,45 @@ test("keeps Notification Save, Test, Cancel and preview reachable on mobile", as
   expect(unexpected).toEqual([]);
 });
 
+test("saves only the selected provider and explicitly clears it without touching an empty connection", async ({ page }) => {
+  const unexpected = await installFixtures(page);
+  const device = { id: "side_gate", key: "side_gate", name: "Side gate", kind: "gate", sort_order: 1, enabled: true, open_for_access: true, schedule_id: null };
+  const confirmations: string[] = [];
+  const writes: string[] = [];
+  let selected = "";
+  const saved = () => ({ ...device, bindings: selected ? [{ provider: "home_assistant", external_id: selected, enabled: true, config: {} }] : [] });
+  await page.route("**/api/v1/access-devices?*", route => route.fulfill({ json: [saved()] }));
+  await page.route("**/api/v1/action-confirmations", async route => {
+    confirmations.push(route.request().postDataJSON().action);
+    await route.fulfill({ json: { confirmation_token: "fixture-token" } });
+  });
+  await page.route("**/api/v1/access-devices/side_gate", async route => {
+    expect(route.request().method()).toBe("PATCH");
+    await route.fulfill({ json: saved() });
+  });
+  await page.route("**/api/v1/access-devices/side_gate/bindings/home_assistant", async route => {
+    const data = route.request().postDataJSON();
+    expect(route.request().method()).toBe("PUT");
+    expect(data.confirmation_token).toBe("fixture-token");
+    selected = data.external_id;
+    writes.push(selected);
+    await route.fulfill({ json: saved() });
+  });
+  await page.goto("/settings/gates");
+  const field = page.getByLabel(/Home Assistant cover/);
+  for (const value of ["cover.side_gate", ""]) {
+    await field.fill(value);
+    const refresh = page.waitForResponse(response => response.url().includes("/api/v1/access-devices?"));
+    await page.getByRole("button", { name: "Save Device" }).click();
+    await refresh;
+    await expect(page.getByText("Device saved.", { exact: true })).toBeVisible();
+    await expect(field).toHaveValue(value);
+  }
+  expect(writes).toEqual(["cover.side_gate", ""]);
+  expect(confirmations).toEqual(["access_device.update", "access_device.binding.update", "access_device.update", "access_device.binding.update"]);
+  expect(unexpected).toEqual([]);
+});
+
 test("does not send hidden General edits when saving Auth settings", async ({ page }) => {
   const unexpected = await installFixtures(page);
   const submitted: Record<string, unknown>[] = [];
@@ -441,7 +497,13 @@ test("does not send hidden General edits when saving Auth settings", async ({ pa
   });
   await page.goto("/settings/general");
   await page.getByLabel("App name").fill("Unsaved name");
-  await page.getByRole("button", { name: "Auth & Security" }).first().click();
+  const authLink = page.getByRole("button", { name: "Auth & Security" }).first();
+  await authLink.click();
+  const discard = page.getByRole("alertdialog", { name: "Discard unsaved settings changes?" });
+  await discard.getByRole("button", { name: "Keep editing" }).click();
+  await expect(page.getByLabel("App name")).toHaveValue("Unsaved name");
+  await authLink.click();
+  await discard.getByRole("button", { name: "Discard", exact: true }).click();
   await expect(page.getByLabel("Cookie name")).toHaveValue("iacs_session");
   await page.getByLabel("Cookie name").fill("new_session");
   await page.getByRole("button", { name: "Save Settings" }).click();
@@ -491,7 +553,7 @@ test("keeps a dirty editor open during a pending save and sends one mutation", a
   await expect.poll(() => confirmations).toBe(1);
   await editor.dispatchEvent("submit");
   await page.keyboard.press("Escape");
-  await editor.getByRole("button", { name: "Cancel" }).click();
+  await expect(editor.getByRole("button", { name: "Cancel" })).toBeDisabled();
   await page.locator(".modal-backdrop").dispatchEvent("mousedown");
   await expect(editor).toBeVisible();
   expect(confirmations).toBe(1);
@@ -578,38 +640,76 @@ test("retains older investigation activity across updates and retries failed evi
   expect(unexpected).toEqual([]);
 });
 
-test("shows movement detail without clipping on desktop and mobile", async ({ page }, testInfo) => {
+test("Activity keeps movement evidence, filters and history on desktop and mobile", async ({ page }, testInfo) => {
   const unexpected = await installFixtures(page);
-  await page.setViewportSize({ width: 1440, height: 1000 });
-  let detailReads = 0;
-  page.on("request", request => {
-    if (new URL(request.url()).pathname === "/api/v1/access/movements/movement-1") detailReads++;
-  });
+  const seen: string[] = [];
+  page.on("request", request => seen.push(new URL(request.url()).pathname));
   await page.goto("/movements");
-  await page.getByRole("button", { name: /View movement AB12 CDE/ }).click();
-  await expect(page.getByText("A gate command was required, but no command record is available.").first()).toBeVisible();
-  const detail = page.locator(".movement-detail-panel");
-  await expect(detail.getByText("Synthetic recorded observation")).toBeVisible();
-  expect(detailReads).toBe(1);
-  const bounds = await detail.boundingBox();
-  expect(bounds).not.toBeNull();
-  expect(bounds!.x).toBeGreaterThanOrEqual(0);
-  expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(1441);
-  await page.screenshot({ path: testInfo.outputPath("movement-detail-desktop-after.png"), fullPage: false });
-  await detail.locator(".movement-detail-section").last().scrollIntoViewIfNeeded();
-  await expect(detail.locator(".movement-detail-section").last()).toBeInViewport({ ratio: 0.1 });
-  await page.screenshot({ path: testInfo.outputPath("movement-detail-desktop-lower-after.png"), fullPage: false });
-  await page.setViewportSize({ width: 390, height: 844 });
-  const mobileBounds = await detail.boundingBox();
-  expect(mobileBounds).not.toBeNull();
-  expect(mobileBounds!.x).toBeGreaterThanOrEqual(0);
-  expect(mobileBounds!.x + mobileBounds!.width).toBeLessThanOrEqual(391);
-  await page.screenshot({ path: testInfo.outputPath("movement-detail-mobile-after.png"), fullPage: false });
-  await detail.locator(".movement-detail-section").last().scrollIntoViewIfNeeded();
-  await expect(detail.locator(".movement-detail-section").last()).toBeInViewport({ ratio: 0.1 });
-  await page.screenshot({ path: testInfo.outputPath("movement-detail-mobile-lower-after.png"), fullPage: false });
-  const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
-  expect(overflow).toBeLessThanOrEqual(1);
+  await expect(page.getByRole("button", { name: "All movements" })).toHaveAttribute("aria-pressed", "true");
+  await page.getByLabel("Search activity").fill("AB12");
+  await expect.poll(() => seen.filter(path => path.endsWith("movements/history")).length).toBeGreaterThan(1);
+  const row = page.locator(".activity-row").first();
+  await row.focus();
+  await row.press("Enter");
+  const detail = page.getByRole("dialog", { name: "Ada Resident arrived" });
+  await expect(detail.getByText("Phone location confirmed the return.")).toBeVisible();
+  expect(seen.filter(path => path.endsWith("movements/movement-1"))).toHaveLength(1);
+  await detail.getByText("Technical evidence").click();
+  await expect(detail.getByText(/Synthetic recorded observation/)).toBeVisible();
+  await expect(detail.getByText("Open receipt")).toHaveAttribute("href", "/settings/command-history?kind=cover&command=garage-123");
+  await expect(detail.getByText("Open audit record")).toHaveAttribute("href", "/logs?episode=audit:audit-123");
+  for (const [width, height] of [[1440, 960], [840, 800], [390, 600], [740, 340]]) {
+    await page.setViewportSize({ width, height });
+    await detail.getByText("Flag for review").scrollIntoViewIfNeeded();
+    await expect(detail.getByText("Flag for review")).toBeInViewport();
+    await expect(detail.getByRole("button", { name: "Close activity details" })).toBeInViewport({ ratio: 1 });
+    await expect(detail.getByRole("heading", { name: "Ada Resident arrived" })).toBeInViewport();
+    const body = detail.getByRole("region", { name: "Activity details" });
+    expect(await body.evaluate(node => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);
+    expect(await detail.evaluate(node => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);
+    await page.screenshot({ animations: "disabled", path: testInfo.outputPath(`activity-admin-${width}.png`) });
+  }
+  await page.keyboard.press("Escape");
+  await expect(detail).toHaveCount(0);
+  await expect(page.getByLabel("Search activity")).toHaveValue("AB12");
+  await expect(row).toBeFocused();
+  expect(unexpected).toEqual([]);
+});
+
+test("Activity opens a family visit from Dashboard and keeps camera reads on demand", async ({ page }, testInfo) => {
+  const unexpected = await installFixtures(page, "standard");
+  let images = 0;
+  await page.route("**/api/v1/events/event-1/snapshot", route => {
+    images++;
+    return route.fulfill({ contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"><rect width="200" height="100" fill="#746e56"/></svg>' });
+  });
+  await page.goto("/");
+  await page.locator(".event-feed-row").first().click();
+  await expect(page).toHaveURL(/activity\?event=event-1/);
+  const detail = page.getByRole("dialog", { name: "Ada Resident arrived" });
+  await expect(detail.getByText(/Main gate was confirmed/)).toBeVisible();
+  await expect(detail.getByText(/prevented by its schedule/)).toBeVisible();
+  await expect(detail.getByText("The return was confirmed.")).toBeVisible();
+  await expect(detail).not.toContainText(/Phone|Technical evidence|review|receipt/);
+  await expect(page.getByText("Recovery attempts")).toHaveCount(0);
+  expect(images).toBe(0);
+  for (const [width, height] of [[1440, 950], [768, 1024], [390, 600]]) {
+    await page.setViewportSize({ width, height });
+    expect(await detail.evaluate(node => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);
+    await page.screenshot({ animations: "disabled", path: testInfo.outputPath(`activity-family-${width}.png`) });
+  }
+  await detail.getByText("View snapshot").click();
+  await expect(detail.getByRole("img", { name: /Snapshot for/ })).toBeVisible();
+  expect(images).toBe(1);
+  await page.goBack();
+  await expect(page.locator(".event-feed-row").first()).toBeVisible();
+  await page.goto("/events");
+  await page.getByRole("combobox", { name: "Activity view" }).selectOption("departures");
+  await page.locator(".activity-row").first().click();
+  await expect(detail).toBeVisible();
+  await page.goBack();
+  await expect(detail).toHaveCount(0);
+  await expect(page.getByRole("combobox", { name: "Activity view" })).toHaveValue("departures");
   expect(unexpected).toEqual([]);
 });
 
@@ -733,6 +833,15 @@ test("creates manual duration passes with a normalized plate and optional phone 
     await page.setViewportSize({ width, height });
     await page.getByRole("button", { name: "Visitor Pass", exact: true }).click();
     const editor = page.getByRole("dialog", { name: "Visitor pass", exact: true });
+    await expect(editor.getByRole("button", { name: "Specific vehicle" })).toHaveAttribute("aria-pressed", "true");
+    await editor.getByRole("button", { name: "Time-only visitor" }).click();
+    await editor.getByLabel("Visitor name").fill("Fixture time visitor");
+    await page.screenshot({ path: testInfo.outputPath(`time-pass-${width}x${height}.png`), animations: "disabled" });
+    await editor.getByRole("button", { name: "Create Pass", exact: true }).click();
+    await page.getByRole("alertdialog").getByRole("button", { name: "Allow time-only access" }).click();
+    await expect(editor).toHaveCount(0);
+    expect(created.at(-1)).toMatchObject({ pass_type: "one-time", number_plate: null });
+    await page.getByRole("button", { name: "Visitor Pass", exact: true }).click();
     await editor.getByRole("button", { name: "Duration", exact: true }).click();
     await expect(editor.getByRole("textbox", { name: "Number plate", exact: true })).toHaveJSProperty("required", true);
     await expect(editor.getByRole("textbox", { name: "Visitor phone", exact: true })).toHaveJSProperty("required", false);
@@ -935,13 +1044,117 @@ test("shows the resident’s approval device, expiry and GPS cutoff across scree
     await expect(detail.getByText("notify.mobile_app_resident")).toBeVisible();
     await expect(detail.getByText("405", { exact: true })).toBeVisible();
     await expect(detail.getByText("300", { exact: true })).toBeVisible();
-    await expect(page.getByLabel(/Notify when this resident/)).toBeVisible();
+    await expect(page.getByLabel(/Notify when this resident/)).toHaveCount(0);
     expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(1);
     await detail.getByText("notify.mobile_app_resident").scrollIntoViewIfNeeded();
     await page.screenshot({ path: testInfo.outputPath(`recovery-${width}x${height}.png`), animations: "disabled" });
   }
   expect(trackerReads).toEqual([]);
+  await page.goto("/settings/missed-exit-recovery");
+  await expect(page.getByLabel(/Notify when this resident/)).toBeVisible();
   await page.getByRole("combobox", { name: "Configure owner" }).selectOption(person.id);
   await expect.poll(() => trackerReads).toEqual([person.id]);
+  expect(unexpected).toEqual([]);
+});
+
+test("Activity keeps the older page, search and scroll when returning from a visit", async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 390, height: 600 });
+  await page.emulateMedia({ reducedMotion: "reduce", colorScheme: "dark" });
+  const unexpected = await installFixtures(page, "standard");
+  const older: string[] = [];
+  await page.route("**/api/v1/events/history?**", route => {
+    const params = new URL(route.request().url()).searchParams;
+    const cursor = params.get("cursor");
+    if (cursor) older.push(params.get("q") ?? "");
+    const items = Array.from({ length: 50 }, (_, index) =>
+      ({ ...event, id: index === 30 && cursor ? event.id : `fixture-${cursor ?? "new"}-${index}` }));
+    return route.fulfill({ json: { ...history(items), next_cursor: cursor ? null : "earlier" } });
+  });
+  await page.goto("/activity");
+  await page.getByLabel("Search activity").fill("AB12");
+  await page.getByRole("button", { name: "Next page" }).click();
+  await expect(page.getByText("Page 2", { exact: true })).toBeVisible();
+  const row = page.locator(".activity-row").nth(30);
+  await row.scrollIntoViewIfNeeded();
+  const top = await row.evaluate(node => node.getBoundingClientRect().top);
+  await row.click();
+  const detail = page.getByRole("dialog", { name: "Ada Resident arrived" });
+  await expect(detail).toHaveCount(1);
+  await expect(detail.getByRole("button", { name: "Refresh details" })).toBeInViewport();
+  await page.screenshot({ animations: "disabled", path: testInfo.outputPath("activity-family-dark.png") });
+  await page.goBack();
+  await expect(detail).toHaveCount(0);
+  await expect(page.getByText("Page 2", { exact: true })).toBeVisible();
+  await expect(page.getByLabel("Search activity")).toHaveValue("AB12");
+  await expect.poll(async () => Math.abs(await row.evaluate(node => node.getBoundingClientRect().top) - top)).toBeLessThan(3);
+  expect(older).toEqual(["AB12"]);
+  expect(unexpected).toEqual([]);
+});
+
+
+for (const role of ["admin", "standard"] as const) {
+  test(`reviews Needs attention from the dashboard as ${role}`, async ({ page }, testInfo) => {
+    const unexpected = await installFixtures(page, role);
+    if (role === "standard") await page.setViewportSize({ width: 390, height: 844 });
+    const issue = {
+      id: "incident-1", alert_ids: ["incident-1"], grouped: false, type: "operational",
+      severity: "critical", status: "open", message: "The gate controller rejected the opening request.",
+      event_id: event.id, registration_number: "SYN123", count: 1, local_date: null,
+      created_at: now, first_seen_at: now, last_seen_at: now, resolved_at: null, snapshot_url: null,
+    };
+    let filtered = false;
+    await page.route("**/api/v1/alerts**", async (route) => {
+      const url = new URL(route.request().url());
+      if (url.pathname === "/api/v1/alerts/history") {
+        filtered = url.searchParams.get("type") === "operational";
+        return route.fulfill({ json: history([issue]) });
+      }
+      if (url.pathname === "/api/v1/alerts") return route.fulfill({ json: [issue] });
+      return route.fallback();
+    });
+    await page.goto("/");
+    await expect(page.locator(".anomaly-feed-row").first()).toContainText("Needs attention");
+    await page.getByRole("button", { name: "Review issues" }).click();
+    await expect(page.getByLabel("Filter by alert type")).toHaveValue("operational");
+    await expect(page.locator(".alert-review-row")).toContainText(issue.message);
+    await expect(page.getByRole("button", { name: "Resolve", exact: true })).toHaveCount(role === "admin" ? 1 : 0);
+    expect(filtered).toBeTruthy();
+    await page.screenshot({ path: testInfo.outputPath(`attention-${role}.png`), animations: "disabled" });
+    await expect(page.getByRole("link", { name: "View activity" })).toHaveAttribute("href", "/activity?event=event-1");
+    expect(unexpected).toEqual([]);
+  });
+}
+
+test("cancelled Back restores a dirty editor and search waits for discard", async ({ page }) => {
+  const unexpected = await installFixtures(page);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/people");
+  await page.getByRole("navigation", { name: "Main navigation" }).getByRole("button", { name: "Groups", exact: true }).click();
+  await page.getByRole("button", { name: "Add Group" }).click();
+  const editor = page.getByRole("dialog", { name: "Group" });
+  await editor.getByLabel("Group name").fill("Draft group");
+  const discard = page.getByRole("alertdialog", { name: "Discard unsaved group changes?" });
+  await page.goBack();
+  await discard.getByRole("button", { name: "Keep editing" }).click();
+  await expect(discard).toHaveCount(0);
+  await expect(page).toHaveURL(/\/groups$/);
+  await expect(editor.getByLabel("Group name")).toHaveValue("Draft group");
+  await page.keyboard.press("Control+k");
+  const search = page.getByRole("dialog", { name: "Global search" });
+  await search.getByRole("combobox").fill("Ada");
+  await expect(search.getByRole("option", { name: /Ada Resident/ })).toBeVisible();
+  await search.getByRole("combobox").press("Control+Enter");
+  await discard.getByRole("button", { name: "Keep editing" }).click();
+  await expect(discard).toHaveCount(0);
+  await expect(editor.getByLabel("Group name")).toHaveValue("Draft group");
+  await expect(page).toHaveURL(/\/groups$/);
+  await expect(page.getByLabel("Page filter")).toHaveCount(0);
+  await page.goBack();
+  await discard.getByRole("button", { name: "Discard", exact: true }).click();
+  await expect(page).toHaveURL(/\/people$/);
+  await expect(editor).toHaveCount(0);
+  await page.goForward();
+  await expect(page).toHaveURL(/\/groups$/);
+  await expect(page.getByRole("button", { name: "Add Group" })).toBeVisible();
   expect(unexpected).toEqual([]);
 });

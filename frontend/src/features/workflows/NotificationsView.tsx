@@ -1,3 +1,4 @@
+import { useEditorLifetime } from "../../ui/useEditorLifetime";
 import { useSchedules } from "../schedules/reads";
 import { useModalClose } from "../../ui/useModalClose";
 import { useModalFocus } from "../../ui/useModalFocus";
@@ -6,7 +7,7 @@ import { useConfirm } from "../../ui/useConfirm";
 import { Bell, Plus, Split, X } from "lucide-react";
 import React from "react";
 import { NotificationRunHistory } from "./NotificationRunHistory";
-import type { Person, Schedule, UserAccount } from "../../api/types";
+import type { UserAccount } from "../../api/types";
 import type { NotificationRule, NotificationTriggerGroup } from "../../api/workflows";
 import { workflowApi } from "../../api/workflows";
 import { notificationEventLabel } from "../../lib/format";
@@ -31,7 +32,9 @@ export function NotificationsView({ currentUser }: { currentUser: UserAccount })
   const [selectorDirty, setSelectorDirty] = React.useState(false);
   const modalRef = React.useRef<HTMLDivElement>(null);
   const baseline = React.useRef("");
-  const closeDraft = useModalClose(modalRef, () => { setDraft(null); setModal(null); });
+  const lifetime = useEditorLifetime(draft?.id);
+  const finishClose = useModalClose(modalRef, () => { setDraft(null); setModal(null); });
+  const closeDraft = () => { lifetime.dispose(); setTesting(false); return finishClose(); };
   const dismissDraft = useEditorDismiss(closeDraft, Boolean(draft) && JSON.stringify(draft) !== baseline.current, saving, "notification changes");
   const askConfirm = useConfirm();
   const confirmDiscard = useDiscardConfirmation();
@@ -64,7 +67,10 @@ export function NotificationsView({ currentUser }: { currentUser: UserAccount })
     action.type === "mobile" || action.type === "in_app"
   )));
   const workflowModalMode: "editor" | "trigger" | "action" = modal === "trigger" || modal === "action" ? modal : "editor";
-  const previewContext = catalog?.mock_context ?? {};
+  const attention = activeDraft?.trigger_event === "needs_attention";
+  const previewContext = attention
+    ? { ...catalog?.mock_context, Subject: "Needs attention", Message: "The gate controller rejected the opening request." }
+    : catalog?.mock_context ?? {};
   const previewActions = activeDraft
     ? renderWorkflowPreview(activeDraft.actions, previewContext, activeDraft.trigger_event, gateMalfunctionStageOptions)
     : [];
@@ -156,6 +162,10 @@ export function NotificationsView({ currentUser }: { currentUser: UserAccount })
       setFeedback({ tone: "error", text: "Add a trigger before saving this workflow." });
       return;
     }
+    if (attention && rules.some((rule) => rule.trigger_event === "needs_attention" && rule.id !== activeDraft.id)) {
+      setFeedback({ tone: "error", text: "A Needs attention rule already exists. Edit it to change who receives these alerts." });
+      return;
+    }
     if (!activeDraft.actions.length) {
       setFeedback({ tone: "error", text: "Add at least one action before saving this workflow." });
       return;
@@ -193,12 +203,14 @@ export function NotificationsView({ currentUser }: { currentUser: UserAccount })
     setTesting(true);
     setFeedback({ tone: "info", text: "Sending workflow test through the configured providers." });
     try {
-      await workflowApi.testNotificationRule(activeDraft, workflowRulePayload(activeDraft));
+      await workflowApi.testNotificationRule(activeDraft, workflowRulePayload(activeDraft), lifetime.isCurrent);
+      if (!lifetime.isCurrent()) return;
       setFeedback({ tone: "success", text: "Workflow test accepted by the configured providers." });
     } catch (testError) {
+      if (!lifetime.isCurrent()) return;
       setFeedback({ tone: "error", text: testError instanceof Error ? testError.message : "Notification workflow test failed." });
     } finally {
-      setTesting(false);
+      if (lifetime.isCurrent()) setTesting(false);
     }
   };
 
@@ -288,7 +300,10 @@ export function NotificationsView({ currentUser }: { currentUser: UserAccount })
                     onClose={() => setModal(null)}
                     onDirtyChange={setSelectorDirty}
                     onSelect={(action) => {
-                      updateDraft((rule) => ({ ...rule, actions: [...rule.actions, action] }));
+                      const next = attention ? {
+                        ...action, title_template: action.type === "voice" ? "" : "Needs attention", message_template: "@Message",
+                      } : action;
+                      updateDraft((rule) => ({ ...rule, actions: [...rule.actions, next] }));
                       setModal(null);
                     }}
                   />

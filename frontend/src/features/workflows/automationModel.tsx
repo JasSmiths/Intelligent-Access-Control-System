@@ -1,5 +1,5 @@
 import { ACTION_METADATA, defaultActionConfig, isAutomationActionType } from "../../api/generated/workflows";
-import { Bell, Car, Clock3, Construction, DoorOpen, GitBranch, MessageCircle, PlugZap, UserPlus, UserRound, Warehouse } from "lucide-react";
+import { Bell, Car, Clock3, Construction, DoorOpen, GitBranch, PlugZap, UserPlus, UserRound, Warehouse } from "lucide-react";
 import React from "react";
 import type { AutomationAction, AutomationCatalogGroup, AutomationCatalogItem, AutomationNode, AutomationRule, AutomationVariableGroup } from "../../api/workflows";
 import type { WorkflowTriggerCategory } from "./model";

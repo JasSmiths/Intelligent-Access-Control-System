@@ -1,5 +1,4 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import React from "react";
 import { api } from "../../api/client";
 import { createReadSignals, ReadSignalsContext } from "../../lib/readSignals";
 import { beforeEach, afterEach, expect, it, vi } from "vitest";

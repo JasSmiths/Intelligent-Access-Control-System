@@ -8,7 +8,6 @@ from app.api.confirmations import require_confirmed_action
 from app.api.dependencies import admin_user, current_user
 from app.db.session import get_db_session
 from app.models import User
-from app.services.action_confirmations import ActionConfirmationError, consume_action_confirmation
 from app.services.auth_secret_management import (
     AuthSecretRotationError,
     auth_secret_security_status,
@@ -161,16 +160,10 @@ async def test_connection(
     integration = request.integration.lower()
     values = request.values
     confirmation_payload = request.model_dump(exclude={"confirmation_token"}, exclude_none=True)
-    try:
-        await consume_action_confirmation(
-            session,
-            user=user,
-            action="integration.test",
-            payload=confirmation_payload,
-            confirmation_token=request.confirmation_token,
-        )
-    except ActionConfirmationError as exc:
-        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    await require_confirmed_action(
+        session, user=user, action="integration.test", payload=confirmation_payload,
+        confirmation_token=request.confirmation_token,
+    )
     try:
         await test_integration_connection(integration, values)
     except Exception as exc:

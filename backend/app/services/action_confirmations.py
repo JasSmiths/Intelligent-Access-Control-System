@@ -57,9 +57,14 @@ class ActionConfirmationError(Exception):
         self.rejection = rejection
 
 
-def confirmation_payload_hash(payload: dict[str, Any]) -> str:
+def confirmation_payload_hash(payload: dict[str, Any], *, action: str = "") -> str:
+    canonical = _canonical_payload(payload)
+    if action == "visitor_pass.update":
+        # PATCH distinguishes an omitted plate from explicitly permitting a
+        # time-only arrival. Keep the exact field set, including clears.
+        canonical = [sorted(payload.keys() - {"confirmation_token"}), canonical]
     serialized = json.dumps(
-        _canonical_payload(payload),
+        canonical,
         sort_keys=True,
         separators=(",", ":"),
         default=str,
@@ -82,7 +87,7 @@ async def create_action_confirmation(
     normalized_action = _normalize_action(action)
     token = secrets.token_urlsafe(32)
     now = datetime.now(tz=UTC)
-    payload_hash = confirmation_payload_hash(payload)
+    payload_hash = confirmation_payload_hash(payload, action=normalized_action)
     row = ActionConfirmation(
         id=uuid.uuid4(),
         token_hash=confirmation_token_hash(token),
@@ -149,7 +154,7 @@ async def consume_action_confirmation(
         )
     token_hash = confirmation_token_hash(confirmation_token)
     row = await find_action_confirmation(session, token_hash)
-    expected_payload_hash = confirmation_payload_hash(payload)
+    expected_payload_hash = confirmation_payload_hash(payload, action=action)
     if row is None:
         rejection = _confirmation_rejection(
             user, action=action, payload_hash=expected_payload_hash, reason="not_found",

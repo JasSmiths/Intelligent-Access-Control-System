@@ -54,6 +54,7 @@ class SourceSnapshotTests(unittest.TestCase):
                     '.venv/bin/python', '__pycache__/module.pyc', '.pytest_cache/state',
                     'auth-secret.key', 'auth-secret.key.previous', 'credentials.pem',
                     'build/generated.py', 'nested/.env/token',
+                    'docs/archive/IACS_QUERY_CI_EVIDENCE.json', 'docs/archive/IACS_REMEDIATION_HANDOVER.md',
                     'IACS_REMEDIATION_REVIEW_BUNDLE.zip',
                     'IACS_REMEDIATION_HANDOVER.md', 'IACS_REMEDIATION_EVIDENCE.json',
                     'IACS_SECURITY_RELIABILITY_REVIEW_BUNDLE.zip',

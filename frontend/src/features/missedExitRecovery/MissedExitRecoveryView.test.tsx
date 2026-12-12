@@ -6,7 +6,8 @@ import { missedExitRecoveryApi, type RecoveryAttempt } from "../../api/missedExi
 import * as directory from "../../api/directory";
 import * as client from "../../api/client";
 import type { Person, UserAccount } from "../../api/types";
-import { MissedExitRecoveryView, RecoveryAttemptDetails } from "./MissedExitRecoveryView";
+import { MissedExitRecoveryView } from "./MissedExitRecoveryView";
+import { RecoveryAttempts, RecoveryAttemptDetails } from "./RecoveryAttempts";
 import { safeDiagnosticRows } from "./model";
 const settings = vi.hoisted(() => ({ values: { missed_exit_recovery_enabled: false, missed_exit_recovery_gate_latitude: null, missed_exit_recovery_gate_longitude: null }, save: vi.fn() }));
 vi.mock("../../lib/settings", async () => ({ ...await vi.importActual("../../lib/settings"), useSettings: () => ({ ...settings, loading: false, error: "" }) }));
@@ -46,8 +47,7 @@ it("saves global coordinates and enabled state through the existing confirmation
   fireEvent.change(screen.getByRole("combobox", { name: "Global recovery" }), { target: { value: "true" } });
   await act(async () => fireEvent.click(screen.getByRole("button", { name: "Save global configuration" })));
   const values = { missed_exit_recovery_enabled: true, missed_exit_recovery_gate_latitude: 51.5, missed_exit_recovery_gate_longitude: -0.1 };
-  expect(client.createActionConfirmation).toHaveBeenCalledWith("settings.update", { values }, expect.objectContaining({ target_entity: "SystemSetting" }));
-  expect(settings.save).toHaveBeenCalledWith(values, { confirmationToken: "token-1" });
+  expect(settings.save).toHaveBeenCalledWith(values, expect.objectContaining({ target_entity: "SystemSetting" }));
 });
 it("reports rejected settings without displaying a success", async () => {
   settings.save.mockRejectedValue(new Error("Configuration rejected"));
@@ -66,7 +66,7 @@ it("saves the explicit owner and tracker association", async () => {
   expect(missedExitRecoveryApi.saveOwner).toHaveBeenCalledWith(person, { missed_exit_recovery_expiry_notify_service: "notify.mobile_app_observer", missed_exit_recovery_enabled: true, missed_exit_recovery_tracker_entity_id: "device_tracker.synthetic" });
 });
 it("pages on the server and resets the offset when filters are applied", async () => {
-  await act(async () => render(<MissedExitRecoveryView {...props} />));
+  await act(async () => render(<RecoveryAttempts {...props} />));
   await act(async () => fireEvent.click(screen.getByRole("button", { name: "Next" })));
   expect(missedExitRecoveryApi.attempts).toHaveBeenLastCalledWith({ offset: 25, limit: 25 }, expect.anything());
   fireEvent.change(screen.getByRole("textbox", { name: "Plate filter" }), { target: { value: "SYNTH01" } });
@@ -75,13 +75,13 @@ it("pages on the server and resets the offset when filters are applied", async (
   expect(missedExitRecoveryApi.attempts).toHaveBeenLastCalledWith(expect.objectContaining({ registration_number: "SYNTH01", method: "resident_confirmation", offset: 0, limit: 25 }), expect.anything());
 });
 it("loads durable detail on demand and keeps command verification distinct from decision", async () => {
-  await act(async () => render(<MissedExitRecoveryView {...props} />));
+  await act(async () => render(<RecoveryAttempts {...props} />));
   expect(missedExitRecoveryApi.attempt).not.toHaveBeenCalled();
   await act(async () => fireEvent.click(screen.getByRole("button", { name: "View recovery attempt SYNTH01 attempt-1" })));
   expect(missedExitRecoveryApi.attempt).toHaveBeenCalledWith("attempt-1", expect.anything());
   expect(screen.getByText("Access Decision")).toBeInTheDocument();
   expect(screen.getByText("Command Verification")).toBeInTheDocument();
-  expect(screen.getByRole("link", { name: "denied-event" })).toHaveAttribute("href", "/events?event=denied-event");
+  expect(screen.getByRole("link", { name: "denied-event" })).toHaveAttribute("href", "/activity?event=denied-event");
   expect(screen.getByRole("link", { name: "command-1" })).toHaveAttribute("href", "/settings/command-history?command=command-1");
   expect(screen.getByText("Not recorded")).toBeInTheDocument();
 });
@@ -99,7 +99,7 @@ it("aborts and ignores a late attempt list when the administrator changes filter
   let resolve!: (value: { items: RecoveryAttempt[]; total: number; offset: number; limit: number }) => void;
   const pending = new Promise<{ items: RecoveryAttempt[]; total: number; offset: number; limit: number }>((done) => { resolve = done; });
   vi.mocked(missedExitRecoveryApi.attempts).mockReturnValueOnce(pending).mockResolvedValueOnce({ items: [], total: 0, offset: 0, limit: 25 });
-  render(<MissedExitRecoveryView {...props} />);
+  render(<RecoveryAttempts {...props} />);
   const signal = vi.mocked(missedExitRecoveryApi.attempts).mock.calls[0][1]!.signal!;
   fireEvent.change(screen.getByRole("combobox", { name: "Outcome filter" }), { target: { value: "denied" } });
   await act(async () => fireEvent.click(screen.getByRole("button", { name: "Apply filters" })));
@@ -117,7 +117,7 @@ it("shows coalesced canonical authority and keeps notification acceptance separa
     apology_delivery_status: "pending", apology_delivered_count: 0,
     action_at: null,
   } }} />);
-  expect(screen.getByRole("link", { name: "canonical attempt canonical-1" })).toHaveAttribute("href", "/settings/missed-exit-recovery?attempt=canonical-1");
+  expect(screen.getByRole("link", { name: "canonical attempt canonical-1" })).toHaveAttribute("href", "/activity?filter=recovery&attempt=canonical-1");
   expect(screen.getByText(/resident_approval_expired/)).toBeInTheDocument();
   expect(screen.getByText("Approval Delivered Count")).toBeInTheDocument();
   expect(screen.getByText("Apology Delivery Status")).toBeInTheDocument();
@@ -129,13 +129,13 @@ it("renders denied attempts with empty notification metadata", () => {
   expect(screen.getByText("Not Requested")).toBeInTheDocument();
 });
 it("loads a linked canonical attempt without requiring a list-row click", async () => {
-  await act(async () => render(<MissedExitRecoveryView {...props} targetId="canonical-1" />));
+  await act(async () => render(<RecoveryAttempts {...props} targetId="canonical-1" />));
   expect(missedExitRecoveryApi.attempt).toHaveBeenCalledWith("canonical-1", expect.anything());
 });
 
 it("keeps the displayed evidence while refreshing and ignores normal traffic", async () => {
   const signals = createReadSignals("recovery-test");
-  await act(async () => render(<ReadSignalsContext.Provider value={signals}><MissedExitRecoveryView {...props} targetId={attempt.id} /></ReadSignalsContext.Provider>));
+  await act(async () => render(<ReadSignalsContext.Provider value={signals}><RecoveryAttempts {...props} targetId={attempt.id} /></ReadSignalsContext.Provider>));
   expect(screen.getByText("Command Verification")).toBeVisible();
   vi.spyOn(Date, "now").mockReturnValue(Date.now() + 6000);
   await act(async () => signals.publish({ type: "realtime", message: { type: "access_event.updated", payload: { person_id: person.id } } }));
@@ -160,7 +160,7 @@ it("refreshes the pending page and open attempt at expiry without traffic or rep
     vi.mocked(missedExitRecoveryApi.attempt)
       .mockResolvedValueOnce({ ...attempt, next_expiry_in_ms: 1000 })
       .mockResolvedValue({ ...attempt, outcome: "expired", reason: "Approval timed out" });
-    await act(async () => render(<MissedExitRecoveryView {...props} targetId={attempt.id} />));
+    await act(async () => render(<RecoveryAttempts {...props} targetId={attempt.id} />));
     await act(async () => { await vi.advanceTimersByTimeAsync(999); });
     expect(missedExitRecoveryApi.attempts).toHaveBeenCalledTimes(1);
     expect(missedExitRecoveryApi.attempt).toHaveBeenCalledTimes(1);

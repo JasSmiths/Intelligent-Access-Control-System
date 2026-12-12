@@ -6,12 +6,12 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from app.ai.providers import OpenAIResponsesProvider
+from app.ai.providers import analyze_automatic_frames, automatic_camera_allowed
 from app.core.task_lifecycle import drain_owned
-from app.modules.lpr.base import PlateRead
+from app.modules.lpr.base import PlateRead, normalize_registration_number
 from app.modules.unifi_protect.client import DirectionFrameError
 from app.services.access.reads import GATE_CAMERA_IDENTIFIER
-from app.services.movement.sessions import normalize_registration_number
+from app.services.settings import get_fresh_runtime_config
 from app.services.telemetry import TELEMETRY_CATEGORY_LPR, telemetry
 from app.services.unifi_protect import get_unifi_protect_service
 
@@ -73,6 +73,10 @@ async def recovery_camera(read: PlateRead, trace: Any) -> dict[str, Any]:
     stage = "recording_provider_unavailable"
     retried = False
     try:
+        if not automatic_camera_allowed(await get_fresh_runtime_config()):
+            if span:
+                span.finish(output_payload={"direction": "unknown", "reason": "automatic_analysis_disabled"})
+            return {"direction": "unknown", "reason": "automatic_analysis_disabled"}
         protect = get_unifi_protect_service()
         try:
             first, last = await protect.direction_frames(GATE_CAMERA_IDENTIFIER, read.captured_at)
@@ -96,7 +100,7 @@ async def recovery_camera(read: PlateRead, trace: Any) -> dict[str, Any]:
                         metadata={"camera": GATE_CAMERA_IDENTIFIER, "frame_index": len(artifacts)},
                     )))
             stage = "recording_analysis_failed"
-            analysis = await OpenAIResponsesProvider().analyze_images(
+            analysis = await analyze_automatic_frames(
                 PROMPT, ((first.content, first.content_type), (last.content, last.content_type)))
             result = motion_result(analysis.text, read.registration_number)
     except asyncio.CancelledError:

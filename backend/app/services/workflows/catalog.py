@@ -6,6 +6,7 @@ from typing import Any
 from app.services.workflows.action_definitions import ACTION_DEFINITIONS
 
 GATE_MALFUNCTION_EVENT_TYPE = "gate_malfunction"
+ATTENTION_TRIGGER = "needs_attention"
 INTEGRATION_DEGRADED_EVENT_TYPE = "integration_degraded"
 
 
@@ -92,14 +93,14 @@ VARIABLE_DEFINITIONS: tuple[WorkflowVariableDefinition, ...] = (
     V("MalfunctionResolutionTime", "Resolution time", "Malfunction"),
     V("MalfunctionStage", "Malfunction stage", "Malfunction"),
     V("LastKnownVehicle", "Last known vehicle", "Malfunction"),
-    V("NewWinnerName", "New winner", "Leaderboard"),
-    V("OvertakenName", "Overtaken person", "Leaderboard"),
-    V("ReadCount", "Read count", "Leaderboard"),
     V("WebhookKey", "Webhook key", None, "webhook"),
     V("WebhookSenderIp", "Webhook sender IP", None, "webhook"),
 )
 
 NOTIFICATION_TRIGGER_DEFINITIONS = (
+    ("system", "System", (
+        (ATTENTION_TRIGGER, "Needs attention", "warning", "An access, recovery or integration problem needs review. Specific rules take priority for shared recipients."),
+    )),
     ("compliance", "Compliance", (
         ("expired_mot_detected", "Expired MOT Detected", "warning", "Fresh vehicle information reports an expired MOT or overdue first test on arrival."),
         ("expired_tax_detected", "Expired Tax Detected", "warning", "DVLA reports a vehicle tax status other than Taxed or SORN on arrival."),
@@ -113,9 +114,6 @@ NOTIFICATION_TRIGGER_DEFINITIONS = (
     )),
     ("integrations", "Integrations", (
         (INTEGRATION_DEGRADED_EVENT_TYPE, "Integration Degraded", "warning", "A configured integration moved into a degraded or unreachable state."),
-    )),
-    ("leaderboard", "Leaderboard", (
-        ("leaderboard_overtake", "Leaderboard Overtake", "info", "A known vehicle takes the top spot on Top Charts."),
     )),
     ("maintenance_mode", "Maintenance Mode", (
         ("maintenance_mode_disabled", "Maintenance Mode Disabled", "info", "The global automation kill-switch was disabled."),
@@ -136,6 +134,10 @@ NOTIFICATION_TRIGGER_DEFINITIONS = (
         ("visitor_pass_expired", "Visitor Pass Expired", "warning", "A Visitor Pass window elapsed without being used."),
         ("visitor_pass_used", "Visitor Pass Used", "info", "A Visitor Pass was matched to an arriving vehicle."),
     )),
+)
+
+NOTIFICATION_TRIGGERS = frozenset(
+    key for _, _, events in NOTIFICATION_TRIGGER_DEFINITIONS for key, *_ in events
 )
 
 AUTOMATION_TRIGGER_DEFINITIONS = (

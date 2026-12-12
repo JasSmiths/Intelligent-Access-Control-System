@@ -1,4 +1,4 @@
-"""0007 compatibility proofs in separately owned scratch PostgreSQL databases.
+"""Delivery migrations and current recovery checks in separately owned scratch PostgreSQL databases.
 
 No application imports occur before preflight. Run serially through the isolated
 validation namespace; each test owns, migrates and drops its own database. The base
@@ -56,13 +56,17 @@ async def execute(name, statement, *values):
         await client.close()
 
 
+async def command_rows(client):
+    return [dict(row) for row in await client.fetch("SELECT * FROM access_device_command_records ORDER BY id")]
+
+
 async def current_rows(name):
     client = await connection(name)
     try:
         return {
             "revision": await client.fetchval("SELECT version_num FROM alembic_version"),
             "messages": [dict(row) for row in await client.fetch("SELECT * FROM processed_messaging_messages ORDER BY id")],
-            "commands": [dict(row) for row in await client.fetch("SELECT * FROM access_device_command_records ORDER BY id")],
+            "commands": await command_rows(client),
         }
     finally:
         await client.close()
@@ -114,7 +118,7 @@ async def insert_old_command(name):
 
 
 @pytest.mark.asyncio
-async def test_historical_null_rows_remain_inert_after_upgrade_and_garage_projection(scratch):
+async def test_delivery_revision_preserves_historical_rows_through_upgrade_and_downgrade(scratch):
     item = scratch
     migrate(item, "upgrade", BEFORE, "old-upgrade")
     await insert_old_message(item.name)
@@ -129,15 +133,34 @@ async def test_historical_null_rows_remain_inert_after_upgrade_and_garage_projec
     assert command["origin_context"] is None and command["outcome_recorded_at"] is None
     assert all(message[key] == value for key, value in old["messages"][0].items())
     assert all(command[key] == value for key, value in old["commands"][0].items())
-    result = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--historical-worker"],
-        cwd=schema.ROOT / "backend", env=dict(os.environ, IACS_DATABASE_URL=schema.scratch_url(item.name),
-        PYTHONDONTWRITEBYTECODE="1"), capture_output=True, text=True, timeout=60, check=False)
-    (item.output / "historical-worker.log").write_text(schema.safe_error(result.stdout + result.stderr))
-    assert result.returncode == 0, schema.safe_error(result.stdout + result.stderr)
-    assert await current_rows(item.name) == before
     # A schema-only downgrade is permitted when the new fields are still NULL.
     migrate(item, "downgrade", BEFORE, "historical-null-downgrade")
     assert await current_rows(item.name) == old
+
+
+@pytest.mark.asyncio
+async def test_current_recovery_leaves_historical_garage_command_untouched(scratch):
+    migrate(scratch, "upgrade", BEFORE, "old-upgrade")
+    await insert_old_command(scratch.name)
+    old = (await current_rows(scratch.name))["commands"][0]
+    # The current worker requires the current schema. Messaging was retired after 0007.
+    migrate(scratch, "upgrade", "head", "current-upgrade")
+    client = await connection(scratch.name)
+    try:
+        (command,) = await command_rows(client)
+        assert all(command[key] == value for key, value in old.items())
+        assert all(command[key] is None for key in ("origin_context", "outcome_recorded_at", "reason_code"))
+        result = subprocess.run(
+            [sys.executable, str(Path(__file__).resolve()), "--historical-worker"],
+            cwd=schema.ROOT / "backend",
+            env=dict(os.environ, IACS_DATABASE_URL=schema.scratch_url(scratch.name), PYTHONDONTWRITEBYTECODE="1"),
+            capture_output=True, text=True, timeout=60, check=False,
+        )
+        (scratch.output / "historical-worker.log").write_text(schema.safe_error(result.stdout + result.stderr))
+        assert result.returncode == 0, schema.safe_error(result.stdout + result.stderr)
+        assert await command_rows(client) == [command]
+    finally:
+        await client.close()
 
 
 @pytest.mark.asyncio
@@ -240,19 +263,23 @@ async def historical_worker():
     forbidden = AsyncMock(side_effect=AssertionError("Historical NULL records produced a durable output"))
     delivery.write_audit_log = forbidden
     delivery.NotificationRunStore.enqueue_in_session = forbidden
+    # Migration 0016 audits calendar retirement even on an empty database.
+    audit_history = select(AuditLog.__table__).order_by(AuditLog.id)
     try:
         async with AsyncSessionLocal() as session:
+            before = (await session.execute(audit_history)).all()
             assert await delivery.reserve_garage_outcome_outputs(session, command_id=COMMAND_ID) is False
             await session.commit()
         assert await delivery.recover_garage_outcome_outputs() == 0
         async with AsyncSessionLocal() as session:
-            for model in (AuditLog, AutomationRun, NotificationRun):
+            assert (await session.execute(audit_history)).all() == before
+            for model in (AutomationRun, NotificationRun):
                 assert await session.scalar(select(func.count()).select_from(model)) == 0
         forbidden.assert_not_awaited()
     finally:
         await engine.dispose()
         socket.socket.connect = original_connect
-    print("PASS: historical inbox rows and unattributed garage recovery remained inert")
+    print("PASS: unattributed historical garage recovery remained inert")
 
 
 if __name__ == "__main__":

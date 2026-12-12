@@ -9,9 +9,10 @@ import statistics
 import time
 import tracemalloc
 import uuid
+from zoneinfo import ZoneInfo
 
 import pytest
-from sqlalchemy import event as sql_event, literal
+from sqlalchemy import event as sql_event, literal, select
 
 from app.db.session import AsyncSessionLocal, engine
 from app.models import AccessEvent, Person, Presence, User, Vehicle
@@ -91,7 +92,7 @@ async def plans(statements):
     retained = []
     async with engine.connect() as connection:
         for index, (sql, parameters) in enumerate(statements):
-            if not sql.lstrip().upper().startswith("SELECT"):
+            if not sql.lstrip().lstrip("(").lstrip().upper().startswith("SELECT"):
                 continue
             actual = await connection.exec_driver_sql("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + sql, parameters)
             name = f"iacs_efficiency_{uuid.uuid4().hex}"
@@ -271,3 +272,287 @@ async def test_pending_admission_seeks_partial_index_through_completed_history(i
     artifact = Path(tmp_path) / "pending-admission-index.json"
     write_evidence(artifact, {"completed": 10000, "pending": 1, "query_plans": measured})
     print("ACCESS_EFFICIENCY_ARTIFACT", artifact)
+
+
+@pytest.mark.parametrize("size", [16, 2000])
+async def test_visitor_lookup_workload(isolated_resources, tmp_path, size):
+    from app.models import VisitorPass
+    from app.models.enums import VisitorPassStatus, VisitorPassType
+    from app.services.visitor_passes import get_visitor_pass_service
+
+    async with AsyncSessionLocal() as session:
+        session.add_all(VisitorPass(
+            id=uuid.UUID(int=i+1), visitor_name="Synthetic visitor",
+            pass_type=VisitorPassType.ONE_TIME, status=VisitorPassStatus.SCHEDULED,
+            expected_time=NOW+timedelta(hours=i), window_minutes=30,
+            number_plate=f"VP{i:06}",
+        ) for i in range(size))
+        await session.commit()
+
+    async def lookup():
+        async with AsyncSessionLocal() as session:
+            match = await get_visitor_pass_service().find_arrival_candidate(
+                session, occurred_at=NOW, registration_number="VP000000")
+            return str(match.id) if match else None
+
+    measurements, queries = await measure(lookup)
+    assert measurements["output"] == str(uuid.UUID(int=1))
+    write_evidence(tmp_path / f"visitor-lookup-{size}.json", {
+        "dataset": {"passes": size}, "measurements": measurements, "query_plans": await plans(queries),
+    })
+
+
+@pytest.mark.parametrize("size", [16, 10000])
+async def test_completion_reservation_workload(isolated_resources, tmp_path, size):
+    from app.models import AccessCompletionWork
+    from app.services.access.completion_contracts import ExternalCompletionOrigin
+    from app.services.access.completion_store import reserve_external_completion_in_session
+
+    identity = uuid.UUID(int=1)
+    async with engine.begin() as connection:
+        await connection.exec_driver_sql("""
+            INSERT INTO access_events(id,registration_number,direction,decision,confidence,source,occurred_at,timing_classification)
+            SELECT md5('terminal-'||g)::uuid,'SYN'||g,'ENTRY','GRANTED',1,'synthetic',now(),'UNKNOWN'
+            FROM generate_series(1,$1::integer) g
+        """, (size,))
+        await connection.exec_driver_sql("""
+            INSERT INTO access_completion_work(id,event_id,stage,origin,readiness,state,due_at,attempt_count,result)
+            SELECT gen_random_uuid(),id,'snapshot','{}','committed_decision','succeeded',now(),1,'{}'
+            FROM access_events
+        """)
+        await connection.exec_driver_sql("ANALYZE access_completion_work")
+    async with AsyncSessionLocal() as session:
+        session.add(AccessEvent(id=identity, registration_number="SYNTH", direction=AccessDirection.ENTRY,
+            decision=AccessDecision.GRANTED, confidence=1, source="synthetic", occurred_at=NOW, raw_payload={}))
+        await session.commit()
+
+    async def reserve():
+        async with AsyncSessionLocal() as session:
+            await reserve_external_completion_in_session(session, event_id=identity,
+                origin=ExternalCompletionOrigin(observation_id=uuid.UUID(int=2), observed_at=NOW))
+            rows = await session.execute(select(AccessCompletionWork.stage, AccessCompletionWork.state,
+                AccessCompletionWork.readiness, AccessCompletionWork.outcome, AccessCompletionWork.result)
+                .where(AccessCompletionWork.event_id == identity).order_by(AccessCompletionWork.stage))
+            return [list(row) for row in rows]
+
+    measurements, queries = await measure(reserve)
+    assert len(measurements["output"]) == 4
+    # Re-run only these fixture inserts inside a transaction rolled back on close.
+    inserts = [(sql, parameters) for sql, parameters in queries
+               if sql.startswith("INSERT INTO access_completion_work")]
+    assert len(inserts) == 1
+    write_plans = []
+    async with engine.connect() as connection:
+        for sql, parameters in inserts:
+            result = await connection.exec_driver_sql("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + sql, parameters)
+            write_plans.append({"sql": sql, "plan": result.scalar_one()})
+    write_evidence(tmp_path / f"completion-{size}.json", {
+        "dataset": {"completed": size}, "measurements": measurements, "inserts": len(inserts),
+        "insert_plans": write_plans, "query_plans": await plans(queries),
+    })
+
+
+@pytest.mark.parametrize("size", [16, 10000])
+async def test_selected_garage_workload(isolated_resources, tmp_path, size):
+    from app.services.access.event_reads import automatic_garages
+    identity = uuid.UUID(int=12)
+    async with engine.begin() as connection:
+        await connection.exec_driver_sql("""
+            INSERT INTO access_device_command_records
+                (id,target_device_id,device_key,action,intent_id,idempotency_key,state,binding_snapshot,
+                 binding_fingerprint,origin_context,accepted,created_at,updated_at)
+            SELECT md5('garage-'||g)::uuid,md5('target-'||g)::uuid,'garage','open',g::text,'intent-'||g,
+                   'verified','{}','synthetic',jsonb_build_object('kind','automatic_access_garage',
+                    'access_event_id',CASE WHEN g<=2 THEN $1::text ELSE md5('event-'||g)::uuid::text END,
+                    'target_label','Garage '||g),true,now()+g*interval '1 second',now()
+            FROM generate_series(1,$2::integer) g
+        """, (str(identity), size))
+        await connection.exec_driver_sql("ANALYZE access_device_command_records")
+
+    async def lookup():
+        async with AsyncSessionLocal() as session:
+            return [(str(r.id), r.label, r.state) for r in await session.execute(automatic_garages(identity))]
+
+    measurements, queries = await measure(lookup)
+    assert [r[1] for r in measurements["output"]] == ["Garage 1", "Garage 2"]
+    query_plans = await plans(queries)
+    if size == 10000:
+        for kind in ("actual_plan", "generic_plan"):
+            seeks = [n for n in nodes(query_plans[0][kind]) if n.get("Index Name") == "ix_device_command_access_event"]
+            assert len(seeks) == 1 and seeks[0]["Actual Rows"] == 2
+    write_evidence(tmp_path / f"activity-garages-{size}.json", {
+        "dataset": {"commands": size}, "measurements": measurements, "query_plans": query_plans,
+    })
+
+
+async def seed_incidents(size):
+    async with engine.begin() as connection:
+        await connection.exec_driver_sql("""
+            INSERT INTO access_events
+              (id,registration_number,direction,decision,confidence,source,occurred_at,timing_classification,raw_payload,created_at,updated_at)
+            SELECT md5('access'||g)::uuid, 'SYN'||g,'ENTRY','DENIED',1,'synthetic',
+                   '2026-10-01 12:00+00'::timestamptz + g*interval '1 second','UNKNOWN',
+                   jsonb_build_object('unused',repeat('x',8192)),now(),now() FROM generate_series(1,$1::integer) g
+        """, (size,))
+        await connection.exec_driver_sql("""
+            INSERT INTO anomalies (id,event_id,anomaly_type,severity,message,created_at,updated_at)
+            SELECT md5('incident'||g)::uuid,md5('access'||g)::uuid,'DUPLICATE_ENTRY','WARNING','Test alert',
+                   '2026-10-01 12:00+00'::timestamptz + g*interval '1 second',now() FROM generate_series(1,$1::integer) g
+        """, (size,))
+    # Simulate established history after the bulk insert, including deferred index entries.
+    async with engine.connect() as connection:
+        await connection.execution_options(isolation_level="AUTOCOMMIT")
+        await connection.exec_driver_sql("VACUUM ANALYZE anomalies")
+        await connection.exec_driver_sql("VACUUM ANALYZE access_events")
+
+
+@pytest.mark.parametrize("size", [16, 10000])
+async def test_dashboard_incident_workload(isolated_resources, tmp_path, size, monkeypatch):
+    from unittest.mock import AsyncMock
+    from app.api.v1 import events
+
+    runtime = runtime_config_from_values({key: default for key, (_, default, _) in DEFAULT_DYNAMIC_SETTINGS.items()})
+    monkeypatch.setattr(events, "get_runtime_config", AsyncMock(return_value=runtime))
+    await seed_incidents(size)
+
+    async def dashboard():
+        async with AsyncSessionLocal() as session:
+            return await events.list_alerts(None, session, limit=100)
+
+    measurements, queries = await measure(dashboard)
+    assert len(measurements["output"]) == min(size, 100)
+    assert measurements["output"][0]["registration_number"] == f"SYN{size}"
+    query_plans = await plans(queries)
+    assert len(query_plans) == len(queries) == 2
+    if size == 10000:
+        for kind in ("actual_plan", "generic_plan"):
+            scans = [n for n in nodes(query_plans[0][kind]) if n.get("Relation Name") == "anomalies"]
+            assert len(scans) == 2
+            assert all(n["Actual Rows"] + n.get("Rows Removed by Filter", 0) <= 501 for n in scans)
+    assert all("raw_payload" not in sql and "profile_photo_data_url" not in sql for sql, _ in queries)
+    write_evidence(tmp_path / f"dashboard-incidents-{size}.json", {
+        "dataset": {"alerts": size}, "measurements": measurements, "query_plans": query_plans,
+    })
+
+
+@pytest.mark.parametrize("size", [16, 2000])
+async def test_console_workload(isolated_resources, tmp_path, size):
+    from app.api.v1.search import global_search
+    from app.services.notifications import NotificationService
+    from app.services.presence_reads import presence_summary_in_session
+
+    runtime = runtime_config_from_values({key: default for key, (_, default, _) in DEFAULT_DYNAMIC_SETTINGS.items()})
+    people = [Person(id=uuid.UUID(int=1000+i), first_name="Resident", last_name=f"{i:04d}",
+                     display_name=f"Resident {i:04d}", profile_photo_data_url=BLOB,
+                     home_assistant_mobile_app_notify_service=f"notify.mobile_app_synthetic_{i:04d}") for i in range(size)]
+    async with AsyncSessionLocal() as session:
+        session.add_all(people)
+        await session.flush()
+        session.add_all(Presence(person_id=p.id, state=PresenceState.EXITED, last_changed_at=NOW) for p in people)
+        session.add_all(AccessEvent(id=uuid.UUID(int=i+100000), person_id=p.id,
+            registration_number=f"AA{i:04}Z", direction=AccessDirection.EXIT, decision=AccessDecision.GRANTED,
+            confidence=1, source="synthetic-live", occurred_at=NOW-timedelta(seconds=i+1),
+            raw_payload={"unused": "x"*8192}) for i, p in enumerate(people))
+        await session.commit()
+
+    service = NotificationService()
+    async def mobile():
+        catalog = await service.recipients.home_assistant_mobile_endpoint_catalog(runtime)
+        return sorted(catalog, key=lambda item: item["id"])
+
+    async def directory():
+        async with AsyncSessionLocal() as session:
+            matches = await global_search(User(role=UserRole.STANDARD), session, q="Resident", limit=12)
+            return [item.model_dump(exclude_none=True) for item in matches]
+
+    async def dashboard():
+        async with AsyncSessionLocal() as session:
+            return await presence_summary_in_session(session, timezone=ZoneInfo("Europe/London"), now=NOW)
+
+    for name, lookup in (("recipients", mobile), ("search", directory), ("presence", dashboard)):
+        measurements, queries = await measure(lookup)
+        result = measurements["output"]
+        if name == "recipients":
+            assert len(result) == size+1
+            assert len(queries) == 1 and "profile_photo_data_url" not in queries[0][0]
+        elif name == "search":
+            assert [r["label"] for r in result] == [p.display_name for p in people[:12]]
+        else:
+            assert result["tracked"] == result["counts"]["exited"] == size
+            assert result["exited_today"]["hidden"] == size - 6
+            assert [p["person_id"] for p in result["exited_today"]["people"]] == [str(p.id) for p in people[:6]]
+            assert len(queries) == 1 and "profile_photo_data_url" not in queries[0][0]
+        write_evidence(tmp_path / f"console-{name}-{size}.json", {
+            "dataset": {"people": size}, "measurements": measurements, "query_plans": await plans(queries),
+        })
+
+
+@pytest.mark.parametrize("size", [16, 10000])
+async def test_search_history_workload(isolated_resources, tmp_path, size):
+    from app.api.v1.search import global_search
+
+    await seed_incidents(size)
+
+    async def visit():
+        async with AsyncSessionLocal() as session:
+            matches = await global_search(User(role=UserRole.STANDARD), session, q=f"syn {size}", limit=12)
+            return [item.model_dump(exclude_none=True) for item in matches]
+
+    measurements, queries = await measure(visit)
+    assert [item["type"] for item in measurements["output"]] == ["access_event", "alert"]
+    query_plans = await plans(queries)
+    assert len(queries) == len(query_plans) == 3
+    write_evidence(tmp_path / f"search-visits-{size}.json", {
+        "dataset": {"alerts": size, "events": size}, "measurements": measurements, "query_plans": query_plans,
+    })
+    if size == 10000:
+        for kind in ("actual_plan", "generic_plan"):
+            data = list(nodes(query_plans[0][kind]))
+            assert {"ix_anomalies_search", "ix_access_events_search", "ix_anomalies_event_id"} <= {
+                row.get("Index Name") for row in data}
+            for row in data:
+                if row.get("Relation Name") in {"access_events", "anomalies"} and row["Actual Loops"]:
+                    assert row["Actual Rows"] + row.get("Rows Removed by Filter", 0) < 20
+
+
+@pytest.mark.parametrize("size", [16, 10000])
+async def test_activity_detail_workload(isolated_resources, tmp_path, size):
+    """Compare one visit with the previous detail projection on the same history."""
+    from fastapi.encoders import jsonable_encoder
+
+    from app.services.access.activity import activity_detail
+    from app.services.access.event_reads import public_event_payload, public_event_query
+
+    await seed_incidents(size)
+    async with engine.connect() as connection:
+        visit_id = await connection.scalar(select(AccessEvent.id).where(
+            AccessEvent.registration_number == f"SYN{size}"
+        ))
+
+    async def visit(role):
+        async with AsyncSessionLocal() as session:
+            if role == "event":
+                row = (await session.execute(public_event_query().where(AccessEvent.id == visit_id))).mappings().one()
+                return jsonable_encoder(public_event_payload(row))
+            return jsonable_encoder(await activity_detail(session, visit_id, admin=role == "admin"))
+
+    expected = None
+    evidence = {}
+    for role in ("event", "standard", "admin"):
+        metrics, queries = await measure(lambda: visit(role))
+        response = metrics["output"]
+        if role == "event":
+            expected = response
+        else:
+            assert {k: v for k, v in response.items() if k not in ("activity", "evidence")} == expected
+            assert response["activity"]["steps"]
+            assert ("evidence" in response) == (role == "admin")
+        assert "unused" not in json.dumps(response)
+        query_plans = await plans(queries)
+        assert 0 < len(queries) == len(query_plans) <= 8
+        evidence[role] = {"measurements": metrics, "query_plans": query_plans}
+    write_evidence(tmp_path / f"activity-detail-{size}.json", {"events": size, "alerts": size, **evidence})
+    if size == 10000:
+        for row in nodes(evidence):
+            if row.get("Relation Name") in {"access_events", "anomalies"} and row["Actual Loops"]:
+                assert row["Actual Rows"] + row.get("Rows Removed by Filter", 0) < 20

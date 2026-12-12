@@ -1,6 +1,6 @@
 import { useModalClose } from "../../ui/useModalClose";
 import { useEditorDismiss } from "../../ui/useEditorDismiss";
-import "../../styles/workflows.css";
+import "./workflows.css";
 import { ArrowLeft, Bell, ChevronDown, ChevronRight, Copy, GitBranch, MoreHorizontal, Pencil, Search, Trash2, X } from "lucide-react";
 import React from "react";
 import { createPortal } from "react-dom";

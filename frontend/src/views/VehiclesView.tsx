@@ -5,13 +5,13 @@ import { useSchedules } from "../features/schedules/reads";
 import { useDirectoryIdentities, useDirectoryPage } from "../features/directory/reads";
 import { DirectoryPagination } from "../features/directory/DirectoryPagination";
 
-import { api, createActionConfirmation } from "../api/client";
+import { confirmedDelete } from "../api/confirmed";
 import { useScheduleDefaultPolicyOptionLabel } from "../lib/format";
 import { Badge, EmptyState, ErrorState, LoadingState } from "../ui/primitives";
 import { useConfirm } from "../ui/useConfirm";
 import type { Vehicle } from "../api/types";
 
-import { directoryGroupDefaultOpen, indexPeopleByVehicleId, ownerPeopleForVehicle, vehicleOwnerLabel, groupVehiclesByDirectoryGroup, vehicleTitle } from "../features/directory/model";
+import { directoryGroupDefaultOpen, indexPeopleByVehicleId, vehicleOwnerLabel, groupVehiclesByDirectoryGroup, vehicleTitle } from "../features/directory/model";
 import { useDirectoryGroupOpenState } from "../features/directory/hooks";
 import { DirectoryGroupAccordion, VehiclePhoto } from "../features/directory/components";
 import { VehicleModal } from "../features/directory/VehicleEditor";
@@ -70,14 +70,11 @@ export function VehiclesView({ canRefreshInformation, query }: { canRefreshInfor
       setError("");
       try {
         const confirmationPayload = { vehicle_id: vehicle.id };
-        const confirmation = await createActionConfirmation("vehicle.delete", confirmationPayload, {
+        await confirmedDelete(`/api/v1/vehicles/${vehicle.id}`, "vehicle.delete", confirmationPayload, {
           target_entity: "Vehicle",
           target_id: vehicle.id,
           target_label: vehicle.registration_number,
           reason: "Delete directory vehicle"
-        });
-        await api.delete(`/api/v1/vehicles/${vehicle.id}`, {
-          confirmation_token: confirmation.confirmation_token
         });
       } catch (deleteError) {
         setError(deleteError instanceof Error ? deleteError.message : "Unable to delete vehicle");

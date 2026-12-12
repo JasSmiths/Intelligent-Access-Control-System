@@ -1,4 +1,5 @@
-import { api, createActionConfirmation, type ApiRequestOptions } from "./client";
+import { api, type ApiRequestOptions } from "./client";
+import { confirmedPatch } from "./confirmed";
 import type { Person } from "./types";
 
 export type RecoveryMethod = "phone_automatic" | "camera_automatic" | "resident_confirmation" | "none";
@@ -53,9 +54,8 @@ export const missedExitRecoveryApi = {
     return api.get<RecoveryAttempt>(`/api/v1/missed-exit-recovery/attempts/${encodeURIComponent(id)}`, options);
   },
   async saveOwner(person: Person, payload: RecoveryOwnerSettings) {
-    const confirmation = await createActionConfirmation("person.update", { person_id: person.id, ...payload }, {
+    return confirmedPatch<Person>(`/api/v1/people/${encodeURIComponent(person.id)}`, "person.update", { person_id: person.id, ...payload }, {
       target_entity: "Person", target_id: person.id, target_label: person.display_name, reason: "Update missed exit recovery owner settings"
-    });
-    return api.patch<Person>(`/api/v1/people/${encodeURIComponent(person.id)}`, { ...payload, confirmation_token: confirmation.confirmation_token });
+    }, payload);
   }
 };

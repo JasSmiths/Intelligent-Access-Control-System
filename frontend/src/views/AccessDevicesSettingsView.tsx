@@ -1,3 +1,4 @@
+import { useDraftProtection } from "../ui/useEditorDismiss";
 import { useCoordinatedRead } from "../lib/useCoordinatedRead";
 import { auditResource } from "../lib/realtime";
 import type { RealtimeMessage } from "../api/types";
@@ -6,7 +7,7 @@ import { useSchedules } from "../features/schedules/reads";
 import { CircleDot, Plus, SlidersHorizontal } from "lucide-react";
 import React from "react";
 
-import { api, createActionConfirmation } from "../api/client";
+import { confirmedDelete, confirmedPost, isMutationNotStarted } from "../api/confirmed";
 import { integrationsApi } from "../api/integrations";
 import { stringifySetting, useSettings } from "../lib/settings";
 import { Badge } from "../ui/primitives";
@@ -45,7 +46,14 @@ export function AccessDevicesSettingsView({
   const bindings = useAccessDeviceBindings(kind, devicesEventMatches, identity);
   const lifetime = bindings.lifetime;
   const accessSettings = useSettings("access", devicesEventMatches);
-  const dirtyDeviceIds = React.useRef(new Set<string>());
+  // Each edited device tracks only the connections explicitly changed in its form.
+  const dirtyDevices = React.useRef(new Map<string, Set<string>>());
+  function markDirty(deviceId: string, provider?: string) {
+    const edited = dirtyDevices.current.get(deviceId) ?? new Set<string>();
+    if (provider) edited.add(provider);
+    dirtyDevices.current.set(deviceId, edited);
+  }
+  useDraftProtection(dirtyDevices.current.size > 0, Boolean(savingKey || providerSavingKey || creating), "device changes");
   const savingKeyRef = React.useRef("");
   const creatingRef = React.useRef(false);
   const providerPendingRef = React.useRef(false);
@@ -57,7 +65,7 @@ export function AccessDevicesSettingsView({
     try {
       const saved = await integrationsApi.getAccessDevices(kind, { signal });
       if (signal.aborted) return;
-      setDevices((current) => saved.map((device) => dirtyDeviceIds.current.has(device.id) ? current.find((item) => item.id === device.id) ?? device : device));
+      setDevices((current) => saved.map((device) => dirtyDevices.current.has(device.id) ? current.find((item) => item.id === device.id) ?? device : device));
       // Choices are server-validated saved devices, independent of unsaved editor drafts.
       setAdmissionChoices(saved.filter((device) => device.admission_eligible === true).map(({ key, name }) => ({ key, name })));
     } catch (loadError) {
@@ -70,7 +78,7 @@ export function AccessDevicesSettingsView({
 
   const loadDevices = useCoordinatedRead(readDevices, devicesEventMatches);
   React.useLayoutEffect(() => {
-    savingKeyRef.current = ""; creatingRef.current = false; providerPendingRef.current = false; dirtyDeviceIds.current.clear();
+    savingKeyRef.current = ""; creatingRef.current = false; providerPendingRef.current = false; dirtyDevices.current.clear();
     setSavingKey(""); setRemovingKey(""); setCreating(false); setProviderSavingKey(""); setDevices([]); setMessage(""); setError("");
   }, [lifetime]);
 
@@ -86,13 +94,13 @@ export function AccessDevicesSettingsView({
 
   const updateDevice = (deviceId: string, patch: Partial<AccessDevice>) => {
     if (savingKeyRef.current === deviceId) return;
-    dirtyDeviceIds.current.add(deviceId);
+    markDirty(deviceId);
     setDevices((current) => current.map((device) => device.id === deviceId ? { ...device, ...patch } : device));
   };
 
   const updateBinding = (deviceId: string, providerKey: string, selection: string) => {
     if (savingKeyRef.current === deviceId) return;
-    dirtyDeviceIds.current.add(deviceId);
+    markDirty(deviceId, providerKey);
     setDevices((current) => current.map((device) => device.id === deviceId ? bindings.update(device, providerKey, selection) : device));
   };
 
@@ -116,18 +124,13 @@ export function AccessDevicesSettingsView({
       sort_order: devices.length
     };
     try {
-      const confirmation = await createActionConfirmation("access_device.create", payload, {
+      const created = await confirmedPost<AccessDevice>("/api/v1/access-devices", "access_device.create", payload, {
         target_entity: "AccessDevice",
         target_id: baseKey,
         target_label: payload.name,
         reason: "Create access device"
-      });
-      if (!lifetime.isCurrent()) return;
-      const created = await api.post<AccessDevice>("/api/v1/access-devices", {
-        ...payload,
-        confirmation_token: confirmation.confirmation_token
-      });
-      if (!lifetime.isCurrent()) return;
+      }, payload, lifetime.isCurrent);
+      if (isMutationNotStarted(created) || !lifetime.isCurrent()) return;
       setDevices((current) => [...current, created]);
       setMessage("Device added.");
       try { await loadDevices(); } catch { if (lifetime.isCurrent()) setError("Device added, but device data could not be refreshed. Refresh to retry the read."); }
@@ -148,7 +151,9 @@ export function AccessDevicesSettingsView({
     setMessage("");
     setError("");
     try {
-      const receipt = await bindings.save(device, (accepted) => {
+      const edited = dirtyDevices.current.get(device.id);
+      const changes = device.bindings.filter((binding) => edited?.has(binding.provider));
+      const receipt = await bindings.save({ ...device, bindings: changes }, (accepted) => {
         setDevices((current) => current.map((item) => item.id === accepted.id ? { ...accepted, bindings: item.bindings } : item));
       });
       if (!lifetime.isCurrent()) return;
@@ -160,7 +165,7 @@ export function AccessDevicesSettingsView({
       if (receipt.stopped || !receipt.saved) return;
       const saved = receipt.saved;
       setDevices((current) => current.map((item) => item.id === saved.id ? saved : item));
-      dirtyDeviceIds.current.delete(saved.id);
+      dirtyDevices.current.delete(saved.id);
       setMessage("Device saved.");
       try { await loadDevices(); } catch { if (lifetime.isCurrent()) setError(`Device saved, but device data could not be refreshed. Refresh to retry the read. Accepted: ${receipt.accepted.join("; ")}.`); }
     } finally {
@@ -181,14 +186,12 @@ export function AccessDevicesSettingsView({
     setMessage("");
     try {
       const updates = { [key]: value };
-      const confirmation = await createActionConfirmation("settings.update", { values: updates }, {
+      await accessSettings.save(updates, {
         target_entity: "SystemSetting",
         target_id: key,
         target_label: isAdmissionSelection ? admissionChoices.find((device) => device.key === value)?.name || "No entry gate selected" : accessDeviceProviderLabel(value),
         reason: isAdmissionSelection ? "Designate the automatic-admission entry gate" : "Update access-device provider preference"
       });
-      if (!lifetime.isCurrent()) return;
-      await accessSettings.save(updates, { confirmationToken: confirmation.confirmation_token });
       if (!lifetime.isCurrent()) return;
       setMessage(isAdmissionSelection ? "Entry gate selection saved." : "Provider preference saved.");
     } catch (providerError) {
@@ -218,19 +221,15 @@ export function AccessDevicesSettingsView({
     setError(""); setMessage("");
     try {
       const payload = { device_id: device.id };
-      const confirmation = await createActionConfirmation("access_device.delete", payload, {
+      await confirmedDelete(`/api/v1/access-devices/${encodeURIComponent(device.id)}`, "access_device.delete", payload, {
         target_entity: "AccessDevice",
         target_id: device.id,
         target_label: device.name,
         reason: "Remove access device"
-      });
-      if (!lifetime.isCurrent()) return;
-      await api.delete(`/api/v1/access-devices/${encodeURIComponent(device.id)}`, {
-        confirmation_token: confirmation.confirmation_token
-      });
+      }, {}, lifetime.isCurrent);
       if (!lifetime.isCurrent()) return;
       setDevices((current) => current.filter((item) => item.id !== device.id));
-      dirtyDeviceIds.current.delete(device.id);
+      dirtyDevices.current.delete(device.id);
       setAdmissionChoices((current) => current.filter((item) => item.key !== device.key));
       setMessage("Device removed.");
       try { await loadDevices(); } catch { if (lifetime.isCurrent()) setError("Device removed, but device data could not be refreshed. Refresh to retry the read."); }

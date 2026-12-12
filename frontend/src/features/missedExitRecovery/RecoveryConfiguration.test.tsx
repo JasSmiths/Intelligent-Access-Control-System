@@ -1,4 +1,3 @@
-import React from "react";
 import { createReadSignals, ReadSignalsContext } from "../../lib/readSignals";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -59,8 +58,7 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
 it("preserves global drafts through identical realtime settings responses", async () => {
-  let view!: ReturnType<typeof render>;
-  await act(async () => { view = render(configuration()); });
+  await act(async () => render(configuration()));
   editGlobal();
   await act(async () => invalidate());
   expect(globalToggle()).toHaveValue("true"); expect(latitude()).toHaveValue(51.5); expect(longitude()).toHaveValue(-0.1);
@@ -68,8 +66,7 @@ it("preserves global drafts through identical realtime settings responses", asyn
 });
 
 it("keeps editing usable while a background reload is in flight and retains drafts on reload failure", async () => {
-  let view!: ReturnType<typeof render>;
-  await act(async () => { view = render(configuration()); });
+  await act(async () => render(configuration()));
   const pending = deferred<SystemSetting[]>(); vi.mocked(client.api.get).mockReturnValueOnce(pending.promise);
   await act(async () => invalidate());
   expect(latitude()).not.toBeDisabled();
@@ -83,8 +80,7 @@ it("keeps editing usable while a background reload is in flight and retains draf
 
 it("loads initial and clean changed configuration from the server", async () => {
   vi.mocked(client.api.get).mockResolvedValueOnce(rows(true, 51, -1));
-  let view!: ReturnType<typeof render>;
-  await act(async () => { view = render(configuration()); });
+  await act(async () => render(configuration()));
   expect(globalToggle()).toHaveValue("true"); expect(latitude()).toHaveValue(51);
   vi.mocked(client.api.get).mockResolvedValueOnce(rows(false, 52, -2));
   await act(async () => invalidate());
@@ -92,8 +88,7 @@ it("loads initial and clean changed configuration from the server", async () => 
 });
 
 it("preserves drafts during save and fences a stale read after successful save", async () => {
-  let view!: ReturnType<typeof render>;
-  await act(async () => { view = render(configuration()); });
+  await act(async () => render(configuration()));
   editGlobal();
   const saved = deferred<SettingsSaveReceipt>(); vi.mocked(client.api.patch).mockReturnValueOnce(saved.promise);
   await act(async () => fireEvent.click(screen.getByRole("button", { name: "Save global configuration" })));
@@ -110,8 +105,7 @@ it("preserves drafts during save and fences a stale read after successful save",
 });
 
 it("keeps a rejected global save editable across later refreshes", async () => {
-  let view!: ReturnType<typeof render>;
-  await act(async () => { view = render(configuration()); });
+  await act(async () => render(configuration()));
   editGlobal(); vi.mocked(client.api.patch).mockRejectedValueOnce(new Error("Save rejected"));
   await act(async () => fireEvent.click(screen.getByRole("button", { name: "Save global configuration" })));
   await act(async () => invalidate());
@@ -119,8 +113,7 @@ it("keeps a rejected global save editable across later refreshes", async () => {
 });
 
 it("preserves owner drafts across refreshed owner objects and loads explicit owner switches", async () => {
-  let view!: ReturnType<typeof render>;
-  await act(async () => { view = render(configuration()); });
+  await act(async () => render(configuration()));
   editOwner();
   await act(async () => invalidate([{ ...owner }, { ...second }]));
   expect(ownerToggle()).toHaveValue("true"); expect(tracker()).toHaveValue("device_tracker.first");
@@ -131,8 +124,7 @@ it("preserves owner drafts across refreshed owner objects and loads explicit own
 });
 
 it("preserves owner drafts during save and displays the saved response until directory refresh catches up", async () => {
-  let view!: ReturnType<typeof render>;
-  await act(async () => { view = render(configuration()); });
+  await act(async () => render(configuration()));
   editOwner(); const pending = deferred<Person>(); vi.mocked(missedExitRecoveryApi.saveOwner).mockReturnValueOnce(pending.promise);
   await act(async () => fireEvent.click(screen.getByRole("button", { name: "Save owner configuration" })));
   await act(async () => invalidate([{ ...owner }, second]));
@@ -151,8 +143,7 @@ it("preserves owner drafts during save and displays the saved response until dir
 });
 
 it("retains rejected owner drafts through directory refreshes", async () => {
-  let view!: ReturnType<typeof render>;
-  await act(async () => { view = render(configuration()); });
+  await act(async () => render(configuration()));
   editOwner(); vi.mocked(missedExitRecoveryApi.saveOwner).mockRejectedValueOnce(new Error("Owner save rejected"));
   await act(async () => fireEvent.click(screen.getByRole("button", { name: "Save owner configuration" })));
   await act(async () => invalidate([{ ...owner }, second]));
@@ -193,8 +184,7 @@ it.each(["ambiguous", "not_found", "unavailable"] as const)("keeps manual select
 
 it("does not use a stale discovery response after the saved notification destination changes", async () => {
   const pending = deferred<RecoveryTrackerDiscovery>(); vi.mocked(integrationsApi.getRecoveryTrackers).mockReturnValueOnce(pending.promise);
-  let view!: ReturnType<typeof render>;
-  await act(async () => { view = render(configuration()); });
+  await act(async () => render(configuration()));
   await act(async () => fireEvent.change(screen.getByRole("combobox", { name: "Configure owner" }), { target: { value: owner.id } }));
   vi.mocked(directory.lookupDirectory).mockResolvedValueOnce([{ ...owner, home_assistant_mobile_app_notify_service: "notify.mobile_app_changed" }]);
   await act(async () => invalidate([{ ...owner, home_assistant_mobile_app_notify_service: "notify.mobile_app_changed" }, second]));
@@ -204,8 +194,7 @@ it("does not use a stale discovery response after the saved notification destina
 
 it("revokes an untouched automatic suggestion when the saved destination changes", async () => {
   vi.mocked(integrationsApi.getRecoveryTrackers).mockResolvedValueOnce(matched);
-  let view!: ReturnType<typeof render>;
-  await act(async () => { view = render(configuration()); });
+  await act(async () => render(configuration()));
   await act(async () => fireEvent.change(screen.getByRole("combobox", { name: "Configure owner" }), { target: { value: owner.id } }));
   expect(tracker()).toHaveValue("device_tracker.renamed_iphone");
   vi.mocked(directory.lookupDirectory).mockResolvedValueOnce([{ ...owner, home_assistant_mobile_app_notify_service: "notify.mobile_app_changed" }]);

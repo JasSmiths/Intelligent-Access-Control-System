@@ -6,12 +6,11 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.confirmations import send_confirmed_notification
+from app.api.confirmations import require_confirmed_action, send_confirmed_notification
 from app.api.dependencies import admin_user
 from app.db.session import get_db_session
 from app.models import GateMalfunctionNotificationOutbox, NotificationRule, NotificationRun, User
 from app.services import notification_rules
-from app.services.action_confirmations import ActionConfirmationError, consume_action_confirmation
 from app.services.mutation_context import MutationError
 from app.services.notification_runs import review_filter, run_summary
 from app.services.notifications import (
@@ -20,6 +19,7 @@ from app.services.notifications import (
     sample_notification_context,
 )
 from app.services.workflows.action_definitions import WorkflowConfigurationError
+from app.services.workflows.catalog import NOTIFICATION_TRIGGERS
 from app.services.workflows.channel_definitions import validate_notification_actions
 from app.services.workflows.notification_payloads import (
     normalize_rule_payload,
@@ -179,7 +179,7 @@ async def create_notification_rule(
 ) -> dict[str, Any]:
     user = _
     confirmation_payload = request.model_dump(exclude={"confirmation_token"}, exclude_none=True)
-    await require_confirmation(
+    await require_confirmed_action(
         session,
         user=user,
         action="notification_rule.create",
@@ -214,11 +214,11 @@ async def update_notification_rule(
 ) -> dict[str, Any]:
     user = _
     confirmation_payload = request.model_dump(exclude={"confirmation_token"}, exclude_none=True)
-    await require_confirmation(
+    await require_confirmed_action(
         session,
         user=user,
         action="notification_rule.update",
-        payload=confirmation_payload,
+        payload={**confirmation_payload, "rule_id": str(rule_id)},
         confirmation_token=request.confirmation_token,
     )
     try:
@@ -238,7 +238,7 @@ async def delete_notification_rule(
     request: NotificationRuleDeleteRequest | None = None,
 ) -> None:
     user = _
-    await require_confirmation(
+    await require_confirmed_action(
         session,
         user=user,
         action="notification_rule.delete",
@@ -278,7 +278,7 @@ async def test_notification_rule_payload(
         rule = normalize_rule_payload(request.rule)
     except (TemplateRecipientError, WorkflowConfigurationError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    if not rule["trigger_event"]:
+    if rule["trigger_event"] not in NOTIFICATION_TRIGGERS:
         raise HTTPException(status_code=400, detail="A trigger is required before sending a test.")
     if not rule["actions"]:
         raise HTTPException(
@@ -323,6 +323,8 @@ async def test_notification_rule(
         serialized = serialize_rule(rule)
     except (TemplateRecipientError, WorkflowConfigurationError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if serialized["trigger_event"] not in NOTIFICATION_TRIGGERS:
+        raise HTTPException(status_code=400, detail="Choose an available notification trigger.")
     context = sample_notification_context(serialized["trigger_event"])
     result = await send_confirmed_notification(
         session,
@@ -341,26 +343,6 @@ async def test_notification_rule(
         "body": result.notification.body,
         "preview": await get_notification_service().preview_rule(serialized, context),
     }
-
-
-async def require_confirmation(
-    session: AsyncSession,
-    *,
-    user: User,
-    action: str,
-    payload: dict[str, Any],
-    confirmation_token: str | None,
-) -> None:
-    try:
-        await consume_action_confirmation(
-            session,
-            user=user,
-            action=action,
-            payload=payload,
-            confirmation_token=confirmation_token,
-        )
-    except ActionConfirmationError as exc:
-        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 
 
 async def get_rule_or_404(session: AsyncSession, rule_id: uuid.UUID) -> NotificationRule:

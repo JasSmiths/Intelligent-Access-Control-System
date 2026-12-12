@@ -1,4 +1,5 @@
-import { api, createActionConfirmation, type ApiRequestOptions } from "./client";
+import { api, type ApiRequestOptions } from "./client";
+import { confirmedDelete, confirmedPatch, confirmedPost } from "./confirmed";
 import type { Schedule } from "./types";
 
 type ScheduleDependencyItem = {
@@ -25,19 +26,15 @@ export const schedulesApi = {
     return api.get<ScheduleDependencies>(`/api/v1/schedules/${id}/dependencies${params}`, options);
   },
   async save(payload: SchedulePayload, schedule?: Schedule | null): Promise<Schedule> {
-    const confirmation = await createActionConfirmation(
-      schedule ? "schedule.update" : "schedule.create",
-      schedule ? { ...payload, schedule_id: schedule.id } : payload,
-      { target_entity: "Schedule", ...(schedule ? { target_id: schedule.id } : {}), target_label: payload.name,
-        reason: schedule ? "Update access schedule" : "Create access schedule" }
-    );
-    const body = { ...payload, confirmation_token: confirmation.confirmation_token };
-    return schedule ? api.patch<Schedule>(`/api/v1/schedules/${schedule.id}`, body) : api.post<Schedule>("/api/v1/schedules", body);
+    const target = { target_entity: "Schedule", target_id: schedule?.id, target_label: payload.name,
+      reason: schedule ? "Update access schedule" : "Create access schedule" };
+    return schedule
+      ? confirmedPatch<Schedule>(`/api/v1/schedules/${schedule.id}`, "schedule.update", { ...payload, schedule_id: schedule.id }, target, payload)
+      : confirmedPost<Schedule>("/api/v1/schedules", "schedule.create", payload, target);
   },
   async delete(schedule: Schedule): Promise<void> {
-    const confirmation = await createActionConfirmation("schedule.delete", { schedule_id: schedule.id }, {
+    await confirmedDelete(`/api/v1/schedules/${schedule.id}`, "schedule.delete", { schedule_id: schedule.id }, {
       target_entity: "Schedule", target_id: schedule.id, target_label: schedule.name, reason: "Delete access schedule"
     });
-    await api.delete(`/api/v1/schedules/${schedule.id}`, { confirmation_token: confirmation.confirmation_token });
   }
 };

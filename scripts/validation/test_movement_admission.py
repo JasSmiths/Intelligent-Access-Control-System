@@ -243,7 +243,7 @@ async def test_failed_live_entry_cannot_be_promoted_by_historical_finalizer():
 
 
 @pytest.mark.parametrize("kind,plate,terminal,expected_mode", [
-    ("one-time", "OTHER", None, "arrival"), ("duration", "SYN123", None, "arrival"),
+    ("one-time", "OTHER", None, None), ("one-time", None, None, "arrival"), ("duration", "SYN123", None, "arrival"),
     ("duration", "OTHER", None, None), ("one-time", None, "cancelled", None),
     ("one-time", None, "used", None), ("one-time", None, "expired", None),
 ])

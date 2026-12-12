@@ -1,5 +1,5 @@
 import { defaultNotificationConfig, isNotificationChannelType, NOTIFICATION_CHANNELS } from "../../api/generated/workflows";
-import { AlertTriangle, Bell, Car, Construction, DoorOpen, Home, MessageCircle, Monitor, PlugZap, ShieldCheck, Smartphone, Trophy, UserPlus, Volume2 } from "lucide-react";
+import { AlertTriangle, Bell, Car, Construction, DoorOpen, Home, Monitor, PlugZap, ShieldCheck, Smartphone, UserPlus, Volume2 } from "lucide-react";
 import React from "react";
 import type { Person, UserAccount } from "../../api/types";
 import type { NotificationAction, NotificationActionableOption, NotificationActionType, NotificationCondition, NotificationConditionType, NotificationEndpoint, NotificationGateMalfunctionStage, NotificationGateMalfunctionStageOption, NotificationIntegration, NotificationRule, NotificationTargetMode, NotificationTriggerGroup, PresenceConditionMode } from "../../api/workflows";
@@ -71,7 +71,6 @@ export function notificationTriggerGroupIcon(groupId: string) {
   if (groupId === "gate_actions") return DoorOpen;
   if (groupId === "gate_malfunctions") return AlertTriangle;
   if (groupId === "integrations") return PlugZap;
-  if (groupId === "leaderboard") return Trophy;
   if (groupId === "maintenance_mode") return Construction;
   if (groupId === "vehicle_detections") return Car;
   if (groupId === "visitor_pass") return UserPlus;

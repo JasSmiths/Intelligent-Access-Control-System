@@ -1,7 +1,6 @@
 """SQLAlchemy models."""
 
 from app.models.access_pipeline import (
-    AccessChartDirtyState,
     AccessCompletionWork,
     HaPresenceCoordinator,
     HaPresenceDesired,
@@ -34,7 +33,6 @@ from app.models.core import (
     GateMalfunctionTimelineEvent,
     GateStateObservation,
     Group,
-    LeaderboardState,
     LprIngestEvent,
     LprZoneShadowObservation,
     MaintenanceModeState,
@@ -63,7 +61,6 @@ from app.models.core import (
 from app.models.vehicle_information import VehicleInformationJob, VehicleInformationSnapshot
 
 __all__ = [
-    "AccessChartDirtyState",
     "AccessCompletionWork",
     "AccessDevice",
     "AccessDeviceCommandRecord",
@@ -89,7 +86,6 @@ __all__ = [
     "HaPresenceTarget",
     "HistoricalAccessCandidate",
     "HistoricalDiscoveryProgress",
-    "LeaderboardState",
     "LprCoordinatorState",
     "LprDebounceWindow",
     "LprIngestEvent",

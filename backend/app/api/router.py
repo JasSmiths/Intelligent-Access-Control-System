@@ -1,4 +1,4 @@
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
 
 from app.api.v1 import (
     access,
@@ -13,7 +13,6 @@ from app.api.v1 import (
     gate_malfunctions,
     health,
     integrations,
-    leaderboard,
     maintenance,
     missed_exit_recovery,
     notification_snapshots,
@@ -29,7 +28,6 @@ from app.api.v1 import (
     visitor_passes,
     webhooks,
 )
-from app.simulation.router import router as simulation_router
 
 api_router = APIRouter()
 api_router.include_router(health.router, tags=["Health"])
@@ -48,7 +46,6 @@ api_router.include_router(
     gate_malfunctions.router, prefix="/gate-malfunctions", tags=["Gate Telemetry"]
 )
 api_router.include_router(integrations.router, prefix="/integrations", tags=["Integrations"])
-api_router.include_router(leaderboard.router, tags=["Top Charts"])
 api_router.include_router(
     missed_exit_recovery.router, prefix="/missed-exit-recovery", tags=["Missed Exit Recovery"]
 )
@@ -69,4 +66,8 @@ api_router.include_router(telemetry.router, prefix="/telemetry", tags=["Telemetr
 api_router.include_router(users.router, prefix="/users", tags=["Users"])
 api_router.include_router(visitor_passes.router, prefix="/visitor-passes", tags=["Visitor Passes"])
 api_router.include_router(webhooks.router, prefix="/webhooks", tags=["Webhooks"])
-api_router.include_router(simulation_router, prefix="/simulation", tags=["Simulation"])
+
+
+@api_router.post("/simulation/e2e/full-access-flow", include_in_schema=False)
+async def retired_full_access_flow() -> None:
+    raise HTTPException(status_code=410, detail="Full access-flow simulation is available only through the isolated test harness.")

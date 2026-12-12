@@ -430,3 +430,16 @@ def test_lpr_trace_captures_ordered_spans(monkeypatch) -> None:
         "Home Assistant Gate Open Command Sent",
     ]
     assert captured_spans[0].duration_ms == 1100
+
+
+def test_unavailable_log_file_is_reported_without_exposing_its_path(tmp_path, monkeypatch):
+    from app.services import telemetry_purge as owner
+
+    def deny(*_args, **_kwargs):
+        raise PermissionError("synthetic file denied")
+
+    (tmp_path / "log").write_bytes(b"preserve")
+    monkeypatch.setattr(owner.os, "ftruncate", deny)
+    assert owner.clear_files(tmp_path, truncate=True) == (0, 0, 1)
+    assert (tmp_path / "log").read_bytes() == b"preserve"
+    assert owner.clear_files(tmp_path / "missing", truncate=False) == (0, 0, 0)

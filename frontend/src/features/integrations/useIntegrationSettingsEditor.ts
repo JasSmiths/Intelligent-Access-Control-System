@@ -1,5 +1,6 @@
 import React from "react";
-import { confirmedPatch, isMutationNotStarted, testIntegrationSettings } from "../../api/integrations";
+import { confirmedPatch, isMutationNotStarted } from "../../api/confirmed";
+import { testIntegrationSettings } from "../../api/integrations";
 import type { SettingsSaveReceipt } from "../../api/types";
 import { coerceSettingsPayload, settingsActivationWarning } from "../../lib/settings";
 import { useEditorLifetime } from "../../ui/useEditorLifetime";

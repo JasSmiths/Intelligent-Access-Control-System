@@ -18,18 +18,9 @@ RUN printf 'Acquire::Retries "5";\nAcquire::http::Timeout "30";\nAcquire::https:
     && rm -rf /var/lib/apt/lists/*
 
 COPY pyproject.toml uv.lock README.md ./
-COPY alembic.ini ./
-COPY alembic ./alembic
-COPY app ./app
-COPY tools ./tools
-
-# Copied source may retain owner-only host permissions; runtime is non-root.
-RUN chmod -R a+rX /app/app /app/alembic /app/tools \
-    && chmod a+r /app/pyproject.toml /app/uv.lock /app/README.md /app/alembic.ini
-
 RUN pip install pip==26.2.1 \
     && pip install uv==0.13.9 \
-    && uv sync --locked --no-dev --no-editable --compile-bytecode
+    && uv sync --locked --no-dev --no-install-project --compile-bytecode
 
 # Reports use the locked Python Playwright browser in every final image.
 # Installing in shared ancestry supplies Chromium and its native libraries to
@@ -42,6 +33,17 @@ RUN groupadd --system iacs \
     && useradd --system --gid iacs --home-dir /app --shell /usr/sbin/nologin iacs \
     && mkdir -p /app/data /app/logs \
     && chown -R iacs:iacs /app/data /app/logs
+
+COPY alembic.ini ./
+COPY alembic ./alembic
+COPY app ./app
+COPY tools ./tools
+
+# Copied source may retain owner-only host permissions; runtime is non-root.
+RUN chmod -R a+rX /app/app /app/alembic /app/tools \
+    && chmod a+r /app/pyproject.toml /app/uv.lock /app/README.md /app/alembic.ini
+
+RUN uv sync --locked --no-dev --no-editable --compile-bytecode
 
 EXPOSE 8000
 

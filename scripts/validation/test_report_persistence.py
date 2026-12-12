@@ -303,6 +303,7 @@ async def test_full_lifespan_drains_real_blocked_source_sql_before_database_disp
     from unittest.mock import AsyncMock
     from fastapi import FastAPI
     from app import main
+    from app.services.event_bus import EventBus
     person_id = await subject()
     entered, disposed = asyncio.Event(), asyncio.Event()
     original_builder = report_exports.build_movement_report_snapshot
@@ -314,10 +315,11 @@ async def test_full_lifespan_drains_real_blocked_source_sql_before_database_disp
     monkeypatch.setattr(report_exports, "REPORT_PIPELINE_SECONDS", 1.0)
     monkeypatch.setattr(report_exports, "build_movement_report_snapshot", blocked_source)
     inert = SimpleNamespace(start=AsyncMock(), stop=AsyncMock())
-    for name in ("notification", "automation", "visitor_pass", "access_device", "access_event", "movement_reconciliation", "home_assistant", "gate_malfunction", "unifi_protect", "leaderboard"):
+    for name in ("notification", "automation", "visitor_pass", "access_device", "access_event", "movement_reconciliation", "home_assistant", "gate_malfunction", "unifi_protect"):
         monkeypatch.setattr(main, f"get_{name}_service", lambda: inert)
     monkeypatch.setattr(main, "get_vehicle_information_worker", lambda: inert)
-    monkeypatch.setattr(main, "event_bus", inert)
+    bus = EventBus(enable_redis=False)
+    monkeypatch.setattr(main, "event_bus", bus)
     monkeypatch.setattr(main, "telemetry", inert)
     monkeypatch.setattr(main, "vehicle_information_resources", inert)
     monkeypatch.setattr(main, "AccessCompletionOwner", lambda *args: inert)
@@ -341,6 +343,7 @@ async def test_full_lifespan_drains_real_blocked_source_sql_before_database_disp
     monkeypatch.setattr(main, "engine", SimpleNamespace(dispose=dispose))
     lifespan = main.lifespan(FastAPI())
     await lifespan.__aenter__()
+    assert bus.status()["listeners"] == 1
     task = asyncio.create_task(owner.export(ReportRequest(person_id, None, NOW-timedelta(minutes=1), NOW+timedelta(minutes=1), False, False, True), ReportAuthority(uuid.uuid4(), "synthetic-unused-before-render")))
     await asyncio.wait_for(entered.wait(), 5)
     shutdown = asyncio.create_task(lifespan.__aexit__(None, None, None))
@@ -349,6 +352,7 @@ async def test_full_lifespan_drains_real_blocked_source_sql_before_database_disp
     with pytest.raises(ReportTimeoutError):
         await task
     await shutdown
+    assert bus.status()["listeners"] == 0
     assert disposed.is_set() and engine.pool.checkedout() == 0
 
 

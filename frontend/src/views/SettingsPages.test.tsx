@@ -32,8 +32,8 @@ it("starts unselected despite eligible-looking devices and only saves the explic
   expect(within(select).queryByRole("option", { name: "Disabled Gate" })).not.toBeInTheDocument();
   expect(within(select).queryByRole("option", { name: "Secondary Gate" })).not.toBeInTheDocument();
   await act(async () => fireEvent.change(select, { target: { value: "entry" } }));
-  expect(client.createActionConfirmation).toHaveBeenCalledWith("settings.update", { values: { gate_admission_device_key: "entry" } }, expect.objectContaining({ target_id: "gate_admission_device_key", target_label: "Entry Gate" }));
-  expect(settingState.save).toHaveBeenCalledWith({ gate_admission_device_key: "entry" }, { confirmationToken: "synthetic-token" });
+  expect(settingState.save).toHaveBeenCalledWith({ gate_admission_device_key: "entry" },
+    expect.objectContaining({ target_id: "gate_admission_device_key", target_label: "Entry Gate" }));
   expect(screen.getByText("Entry gate selection saved.")).toBeInTheDocument();
 });
 it("retains and displays a rejected server selection without pretending it was saved", async () => {
@@ -53,7 +53,7 @@ it("permits explicit clearing and keeps a missing saved target visible until the
   expect(within(select).getByRole("option", { name: "removed-entry (not eligible or unverified)" })).toBeInTheDocument();
   expect(settingState.save).not.toHaveBeenCalled();
   await act(async () => fireEvent.change(select, { target: { value: "" } }));
-  expect(settingState.save).toHaveBeenCalledWith({ gate_admission_device_key: "" }, { confirmationToken: "synthetic-token" });
+  expect(settingState.save).toHaveBeenCalledWith({ gate_admission_device_key: "" }, expect.objectContaining({ target_id: "gate_admission_device_key" }));
 });
 it("keeps entry selection read-only for standard users and absent from garage settings", async () => {
   const view = render(<AccessDevicesSettingsView {...props} currentUser={{ ...admin, role: "standard" }} />);

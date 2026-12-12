@@ -53,7 +53,6 @@ async def test_composition_is_inert_and_delegates_exact_callback_arguments(monke
 
     effects = bind_effects.call_args.args[0]
     action_data = {"operation_id": "synthetic"}
-    context = NotificationContext("integration_degraded", "Synthetic", "warning", {})
     assert await effects.mobile_action("synthetic_action", action_data) is True
     actionable_owner.handle_home_assistant_action.assert_awaited_once_with(
         "synthetic_action", action_data
@@ -66,8 +65,6 @@ async def test_composition_is_inert_and_delegates_exact_callback_arguments(monke
         reason="Synced from Home Assistant",
         sync_ha=False,
     )
-    await effects.degraded_notification(context)
-    notification_owner.enqueue_notification.assert_awaited_once_with(context)
     assert await bind_status.call_args.args[0](True) is status
     integration_owner.status.assert_awaited_once_with(refresh=True)
 

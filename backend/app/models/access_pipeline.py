@@ -349,22 +349,6 @@ class HaPresenceCoordinator(Base):
     __table_args__ = (CheckConstraint("id = 1", name="ck_ha_presence_coordinator_singleton"),)
 
 
-class AccessChartDirtyState(Base):
-    __tablename__ = "access_chart_dirty_state"
-    id: Mapped[int] = mapped_column(Integer(), primary_key=True, nullable=False)
-    requested_generation: Mapped[int] = mapped_column(BigInteger(), nullable=False)
-    acknowledged_generation: Mapped[int] = mapped_column(BigInteger(), nullable=False)
-    first_dirty_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    last_dirty_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    claim_generation: Mapped[int | None] = mapped_column(BigInteger(), nullable=True)
-    lease_token: Mapped[uuid.UUID | None] = mapped_column(Uuid(), nullable=True)
-    lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    live_origin_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    live_deadline: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    live_event_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(), nullable=True)
-    __table_args__ = (CheckConstraint("id = 1", name="ck_access_chart_dirty_singleton"),)
-
-
 class HistoricalDiscoveryProgress(Base):
     """One fenced Protect discovery window, with a bounded pending union."""
     __tablename__ = "historical_discovery_progress"

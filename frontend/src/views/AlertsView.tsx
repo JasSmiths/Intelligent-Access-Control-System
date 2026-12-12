@@ -1,3 +1,4 @@
+import { HistoryPagination } from "../ui/HistoryPagination";
 import { useModalFocus } from "../ui/useModalFocus";
 import { useModalClose } from "../ui/useModalClose";
 import { useEditorDismiss } from "../ui/useEditorDismiss";
@@ -13,10 +14,10 @@ Search
 import React from "react";
 
 import { api } from "../api/client";
-import { alertSeverityLabel, alertSeverityTone, formatDate, isActionableAlert, titleCase } from "../lib/format";
+import { alertSeverityLabel, alertSeverityTone, formatDate, isActionableAlert, alertTypeLabel, titleCase } from "../lib/format";
 import { Badge, EmptyState, ErrorState, LoadingState, Toolbar } from "../ui/primitives";
 import type { AlertSeverity, Anomaly } from "../api/types";
-import { useHistoryPage } from "./useHistoryPage";
+import { useHistoryPage } from "../lib/useHistoryPage";
 
 
 
@@ -33,11 +34,13 @@ export type AlertActionTarget = {
   action: "resolve" | "reopen";
 };
 
-export function AlertsView({ refreshAlerts, targetId }: { refreshAlerts: () => Promise<void>; targetId: string | null }) {
+export function AlertsView({ refreshAlerts, targetId, attention, admin }: {
+  refreshAlerts: () => Promise<void>; targetId: string | null; attention?: boolean; admin?: boolean;
+}) {
   const [focused, setFocused] = React.useState<Anomaly | null>(null);
   const [statusFilter, setStatusFilter] = React.useState<"open" | "resolved" | "all">("open");
   const [severityFilter, setSeverityFilter] = React.useState<"all" | AlertSeverity>("all");
-  const [typeFilter, setTypeFilter] = React.useState("all");
+  const [typeFilter, setTypeFilter] = React.useState(attention ? "operational" : "all");
   const [query, setQuery] = React.useState("");
   const [from, setFrom] = React.useState("");
   const [to, setTo] = React.useState("");
@@ -177,6 +180,7 @@ export function AlertsView({ refreshAlerts, targetId }: { refreshAlerts: () => P
         <div className="alerts-select">
         <select value={typeFilter} onChange={(event) => setTypeFilter(event.target.value)} aria-label="Filter by alert type">
           <option value="all">All types</option>
+          <option value="operational">Needs attention</option>
           <option value="unauthorized_plate">Unknown plate</option>
           <option value="outside_schedule">Outside schedule</option>
           <option value="duplicate_entry">Duplicate entry</option>
@@ -205,6 +209,7 @@ export function AlertsView({ refreshAlerts, targetId }: { refreshAlerts: () => P
             <AlertReviewRow
               alert={alert}
               disabled={actionLoading}
+              canManage={admin || alert.type !== "operational"}
               focused={alertMatchesFocus(alert, focusedAlertId)}
               key={alert.id}
               onReopen={() => actOnAlert({ alert, action: "reopen" })}
@@ -218,10 +223,7 @@ export function AlertsView({ refreshAlerts, targetId }: { refreshAlerts: () => P
       ) : (
         !history.error ? <EmptyState icon={CheckCircle2} label={hasFilters ? "No alerts match these filters." : "No alerts recorded yet."} description={hasFilters ? "Try another status, a wider date range, or clear your filters." : "There are no open alerts to review. New alerts will appear here as they are detected."} /> : null
       )}
-      {(history.items.length || history.index) ? <div className="history-pagination" aria-label="Alerts pagination">
-        <span>{history.items.length ? `${history.index * 50 + 1}-${history.index * 50 + history.items.length}` : "0"} groups or alerts on this page{history.nextCursor ? "; more available" : ""}</span>
-        <div><button className="secondary-button" type="button" disabled={history.index === 0 || history.loading} onClick={history.previous}>Previous</button><span>Page {history.index + 1}</span><button className="secondary-button" type="button" disabled={!history.nextCursor || history.loading} onClick={history.next}>Next</button></div>
-      </div> : null}
+      <HistoryPagination page={history} label="Alerts" unit="groups or alerts" />
 
       </div>
 
@@ -240,7 +242,7 @@ export function AlertsView({ refreshAlerts, targetId }: { refreshAlerts: () => P
           >
             <div className="modal-header">
               <h2 id="alert-resolution-title">Resolve alert?</h2>
-              <p>{actionTarget.alert.grouped ? `${actionTarget.alert.count} grouped alert records` : titleCase(actionTarget.alert.type)}</p>
+              <p>{actionTarget.alert.grouped ? `${actionTarget.alert.count} grouped alert records` : alertTypeLabel(actionTarget.alert.type)}</p>
             </div>
             <label className="field">
               <span>Resolution note</span>
@@ -266,12 +268,14 @@ function AlertReviewRow({
   alert,
   focused,
   disabled,
+  canManage,
   onResolve,
   onReopen
 }: {
   alert: Anomaly;
   focused: boolean;
   disabled: boolean;
+  canManage: boolean;
   onResolve: () => void;
   onReopen: () => void;
 }) {
@@ -279,8 +283,7 @@ function AlertReviewRow({
   const isUnknownPlate = alert.type === "unauthorized_plate";
   const title = isUnknownPlate
     ? alert.registration_number || "Unknown registration"
-    : titleCase(alert.type);
-  const message = isUnknownPlate ? "Unauthorised Plate, Access Denied" : alert.message;
+    : alertTypeLabel(alert.type);
   const showReadCount = alert.grouped && alert.count > 1;
   return (
     <article
@@ -303,7 +306,8 @@ function AlertReviewRow({
           ) : null}
           <div className="alert-review-copy">
             <strong>{title}</strong>
-            <span>{message}</span>
+            <span>{alert.message}</span>
+            {alert.event_id && <a href={`/activity?event=${encodeURIComponent(alert.event_id)}`}>{alert.grouped ? "View latest visit" : "View activity"}</a>}
           </div>
         </div>
         <div className="alert-review-meta">
@@ -323,7 +327,7 @@ function AlertReviewRow({
           {showReadCount ? <Badge tone="gray">{alert.count} reads</Badge> : null}
           <Badge tone={isResolved ? "green" : "blue"}>{isResolved ? "Resolved" : "Open"}</Badge>
         </div>
-        <div className="alert-review-actions">
+        {canManage && <div className="alert-review-actions">
           {isResolved ? (
             <button className="secondary-button" disabled={disabled} onClick={onReopen} type="button">Reopen</button>
           ) : (
@@ -331,7 +335,7 @@ function AlertReviewRow({
               <Check size={15} /> Resolve
             </button>
           )}
-        </div>
+        </div>}
       </div>
     </article>
   );

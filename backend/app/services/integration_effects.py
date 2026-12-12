@@ -24,7 +24,6 @@ class NotificationIntake(Protocol):
 class HomeAssistantEffects:
     mobile_action: Callable[[str, dict[str, Any]], Awaitable[bool]]
     maintenance_state: Callable[[bool], Awaitable[None]]
-    degraded_notification: Callable[[NotificationContext], Awaitable[None]]
 
 
 HomeAssistantStatus = Callable[[bool], Awaitable[dict[str, Any]]]

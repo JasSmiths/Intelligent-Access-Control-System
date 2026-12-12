@@ -2,7 +2,6 @@ import { schedulesEventMatches } from "../directory/invalidation";
 import { useSchedules } from "./reads";
 import { CalendarDays, CheckCircle2, Clock3, Lock, Plus, ShieldCheck, Trash2 } from "lucide-react";
 import React from "react";
-import { createActionConfirmation } from "../../api/client";
 import { schedulesApi } from "../../api/schedules";
 import type { Schedule } from "../../api/types";
 import { matches, scheduleDays } from "../../lib/format";
@@ -74,12 +73,11 @@ export function SchedulesView({ query }: { query: string }) {
     setPolicySaving(true);
     try {
       const values = { schedule_default_policy: policy };
-      const confirmation = await createActionConfirmation("settings.update", { values }, {
+      await accessSettings.save(values, {
         target_entity: "SystemSetting",
         target_label: "Schedule default policy",
         reason: "Update default access schedule policy"
       });
-      await accessSettings.save(values, { confirmationToken: confirmation.confirmation_token });
       setPolicySaved("Default policy saved.");
     } catch (saveError) {
       setError(saveError instanceof Error ? saveError.message : "Unable to save default policy");

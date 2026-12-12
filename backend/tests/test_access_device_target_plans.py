@@ -6,6 +6,7 @@ import uuid
 
 import pytest
 
+from app.models import AccessDeviceCommandRecord
 from app.modules.access_devices.base import AccessDeviceBinding, AccessDeviceEntity
 from app.services import gate_controller as adapter_module
 from app.modules.gate.base import CommandDelivery, GateCommandContext, GateState
@@ -152,12 +153,14 @@ def test_expired_attempt_holds_unknown_and_retains_physical_reservation():
 def test_unknown_verified_receipt_remains_truthful_after_observation_retention():
     now = datetime(2026, 9, 12, 12, tzinfo=UTC)
     target = uuid.uuid4()
-    row = SimpleNamespace(id=uuid.uuid4(), target_device_id=target, device_key="entry", action="open", state="verified",
+    row = AccessDeviceCommandRecord(
+        id=uuid.uuid4(), target_device_id=target, device_key="entry", action="open", state="verified",
         accepted=None, gate_state="open", verification_observation_id=None, attempted_at=now,
         completed_at=now, provider_receipts=[], detail=None, binding_fingerprint="a" * 64,
         verification_evidence={"observation_id": str(uuid.uuid4()), "observed_at": now.isoformat(),
                                "state": "open", "target_device_id": str(target), "provider": "home_assistant"})
     receipt = device_command_receipt(row)
+    assert "reason_code" not in receipt
     assert receipt["accepted"] is False
     assert receipt["delivery"] == "unknown"
     assert receipt["verified"] is True

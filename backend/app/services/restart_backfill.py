@@ -11,7 +11,7 @@ from typing import Any
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import defer, selectinload
 
 from app.core.config import settings
 from app.core.logging import get_logger
@@ -33,8 +33,8 @@ from app.models.enums import (
     AnomalyType,
     TimingClassification,
 )
-from app.modules.dvla.vehicle_enquiry import normalize_registration_number
 from app.modules.gate.base import GateState
+from app.modules.lpr.base import normalize_registration_number
 from app.modules.unifi_protect.client import (
     ProtectRecoveryPageInvalid,
     UnifiProtectError,
@@ -45,7 +45,9 @@ from app.services.access.historical import (
     HistoricalSessionInput,
     persist_historical_event_in_session,
 )
+from app.services.access.plate_matching import normalized_vehicle_plate
 from app.services.access.publication import reserve_initial_publication_in_session
+from app.services.attention import PLATE_DENIED
 from app.services.ha_presence_contracts import HaCoordinationBusy
 from app.services.historical_candidates import (
     HISTORICAL_MEDIA_SECONDS,
@@ -67,7 +69,6 @@ from app.services.historical_discovery import (
     milliseconds,
     utc_from_ms,
 )
-from app.services.leaderboard import get_leaderboard_service
 from app.services.movement.admission import AdmissionResult
 from app.services.movement.sessions import payload_values
 from app.services.movement_fsm import MovementDirectionFSM, MovementIntent
@@ -677,17 +678,15 @@ class MissedAccessEventBackfillService:
                 trace_id=trace.trace_id,
             )
             await reserve_initial_publication_in_session(session, event.id)
-            await get_leaderboard_service().mark_access_in_session(session, event, origin_at=None)
             await self.candidate_store.complete_in_session(session, candidate_row, claim)
             await session.flush()
             proposals = [finalized.ha_reservation] if finalized.ha_reservation is not None else []
             # Last domain participant: busy rolls back event, session, audit,
-            # publication, chart and candidate completion together.
+            # publication and candidate completion together.
             await ha_presence_reservations.reserve_all_in_session(session, proposals)
             if lease_until is None or await self.candidate_store.now(session) >= lease_until:
                 raise HistoricalClaimLost("historical_lease_expired_before_commit")
             await session.commit()
-            get_leaderboard_service().wake()
 
         logger.info(
             "missed_access_event_backfilled",
@@ -787,18 +786,19 @@ class MissedAccessEventBackfillService:
     async def _lookup_vehicle(
         self, session: AsyncSession, registration_number: str
     ) -> Vehicle | None:
-        return await session.scalar(
+        rows = (await session.scalars(
             select(Vehicle)
             .options(
+                defer(Vehicle.vehicle_photo_data_url, raiseload=True),
                 selectinload(Vehicle.schedule),
+                selectinload(Vehicle.owner).defer(Person.profile_photo_data_url, raiseload=True),
                 selectinload(Vehicle.owner).selectinload(Person.group),
                 selectinload(Vehicle.owner).selectinload(Person.schedule),
             )
-            .where(
-                Vehicle.registration_number == registration_number,
-                Vehicle.is_active.is_(True),
-            )
-        )
+            .where(normalized_vehicle_plate() == normalize_registration_number(registration_number))
+            .limit(2)
+        )).all()
+        return rows[0] if len(rows) == 1 and rows[0].is_active else None
 
     async def _recent_known_arrival_for_candidate(
         self,
@@ -1035,7 +1035,7 @@ def _build_backfill_anomalies(
                 event=event,
                 anomaly_type=AnomalyType.UNAUTHORIZED_PLATE,
                 severity=AnomalySeverity.WARNING,
-                message="Unauthorised Plate, Access Denied",
+                message=PLATE_DENIED,
                 context={
                     key: value
                     for key, value in {

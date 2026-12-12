@@ -49,14 +49,11 @@ from app.models.enums import (
     TimingClassification,
 )
 from app.modules.notifications.base import NotificationContext
-from app.services.access.authorization import (
-    RecognitionAuthorizationDenied,
-    recognition_origin_for_event,
-)
 from app.services.access.publication import reserve_initial_publication_in_session
+from app.services.attention import Problem, commit_with_alerts, report_problem
+from app.services.durable_work import WorkTopic, notify_work
 from app.services.ha_presence_contracts import HaCoordinationBusy
 from app.services.ha_presence_reservations import reserve_all_in_session
-from app.services.leaderboard import get_leaderboard_service
 from app.services.notification_runs import NotificationRunStore
 from app.services.resident_location_contracts import (
     LOCATION_UPDATED,
@@ -357,6 +354,18 @@ async def validate_person_configuration(session: AsyncSession, person: Person) -
             raise ValueError("Recovery requires a notification destination unique to this resident.")
 
 
+async def record_decision_in_session(
+    session: AsyncSession, *, event: AccessEvent, saga: MovementSagaRecord, person: Person,
+    config: Any, recovery: dict | None, elapsed_ms: float,
+) -> None:
+    if recovery:
+        recovery["duration_ms"] = elapsed_ms
+        recovery["checks"]["decision_processing_ms"] = elapsed_ms
+        await record_attempt(session, event=event, saga=saga, person=person, recovery=recovery, config=config)
+    elif event.decision == AccessDecision.GRANTED:
+        await invalidate_owner_in_session(session, person.id, event=event)
+
+
 async def record_attempt(session: AsyncSession, *, event: AccessEvent, saga: MovementSagaRecord,
                          person: Person, recovery: dict, config: Any) -> MissedExitRecoveryAttempt:
     now = await session.scalar(select(func.clock_timestamp()))
@@ -399,7 +408,47 @@ async def record_attempt(session: AsyncSession, *, event: AccessEvent, saga: Mov
         await invalidate_owner_in_session(session, person.id, event=event)
     elif recovery.get("approval_eligible"):
         await reserve_approval(session, attempt=attempt, person=person, config=config, now=now)
+    if not historical and attempt.outcome in {"denied", "expired"} and attempt.reason not in {
+        "schedule_or_identity_denied", "departure_evidence", "camera_confirmed_departure",
+        "maintenance_mode", "gate_opened_since_read", "other_vehicle_request_pending",
+    }:
+        await _report_unresolved(session, attempt)
     return attempt
+
+
+async def _report_unresolved(session: AsyncSession, attempt: MissedExitRecoveryAttempt) -> None:
+    covered = None
+    if attempt.reason == "resident_approval_expired" and attempt.action_context_id:
+        notice = await session.get(NotificationRun, uuid.uuid5(attempt.action_context_id, "resident-expiry-notification"))
+        if notice:
+            covered = notice.context.get("resident_recovery_origin", {}).get("notify_service")
+    await report_problem(session, Problem.RECOVERY, attempt.id,
+        "The request to confirm this arrival expired." if attempt.outcome == "expired"
+        else "This arrival could not be confirmed after a missed departure.",
+        event_id=attempt.event_id, queue=NotificationRunStore(), covered_mobile=covered)
+
+
+async def expire_pending_approvals(session: AsyncSession, limit: int = 25) -> int:
+    # Only the original request can expire. A coalesced plate read has no
+    # separate outcome. Lock the context before its attempt, as for a response.
+    context, attempt = NotificationActionContext, MissedExitRecoveryAttempt
+    due = (await session.scalars(select(context)
+        .join(attempt, attempt.action_context_id == context.id)
+        .where(literal_column("missed_exit_recovery_attempts.outcome") == literal_column("'awaiting_resident'"),
+               context.action == ACTION, context.expires_at <= func.now(),
+               context.consumed_at.is_(None))
+        .order_by(context.expires_at, context.id).limit(limit)
+        .with_for_update(of=context, skip_locked=True).execution_options(populate_existing=True))).all()
+    for row in due:
+        current = await session.get(attempt, uuid.UUID(row.metadata_["attempt_id"]),
+                                    with_for_update=True, populate_existing=True)
+        if current is None or current.action_context_id != row.id or current.outcome != "awaiting_resident":
+            continue
+        current.outcome, current.reason = "expired", "resident_approval_expired"
+        add_stage(current, "resident_action", "expired", current.reason, at=row.expires_at)
+        if not await _pending_gate_moved(session, row):
+            await _report_unresolved(session, current)
+    return len(due)
 
 
 async def reserve_approval(session: AsyncSession, *, attempt: MissedExitRecoveryAttempt,
@@ -471,6 +520,7 @@ async def reserve_approval(session: AsyncSession, *, attempt: MissedExitRecovery
             expires_at=expires + timedelta(minutes=5), context_id=identity, not_before=expires)
         attempt.notification = {**attempt.notification, "expiry_delivery_id": str(notice)}
     add_stage(attempt, "notification", "queued", "resident_approval_requested", at=now)
+    await notify_work(session, WorkTopic.MOVEMENT)
 
 
 async def reserve_mobile_output(session: AsyncSession, attempt: MissedExitRecoveryAttempt,
@@ -725,11 +775,6 @@ async def _apply_recovery_context(lookup: Select[tuple[NotificationActionContext
                     outcome="authorized", metadata={"person_id": str(person.id), "original_event_id": str(original.id),
                          "attempt_id": str(attempt.id), "authority": method})
                 await reserve_initial_publication_in_session(session, event.id)
-                try:
-                    chart_origin = await recognition_origin_for_event(session, event)
-                except RecognitionAuthorizationDenied:
-                    chart_origin = None
-                await get_leaderboard_service().mark_access_in_session(session, event, origin_at=chart_origin)
                 dispatch = (context.id, event.id, saga.id, context.expires_at, person.display_name,
                             vehicle.registration_number, config.gate_admission_device_key, context.metadata_["target_plan"])
             await reserve_all_in_session(session, [admission.ha_reservation] if admission.ha_reservation else [])
@@ -747,10 +792,9 @@ async def _apply_recovery_context(lookup: Select[tuple[NotificationActionContext
                 return True  # An unavailable automatic proof leaves resident approval available.
             await _revoke_pending_in_session(session, snapshot.id, reason,
                                              stage="phone_arrival" if by_phone else "resident_action")
-            await session.commit()
+            await commit_with_alerts(session)
             return True
     if dispatch:
-        get_leaderboard_service().wake()
         context_id, event_id, saga_id, expires, name, plate, gate_key, target_plan = dispatch
         async def authorize_dispatch(session: AsyncSession) -> None:
             await authorize_recovery_dispatch(session, context_id=context_id, event_id=event_id)
@@ -780,6 +824,8 @@ async def _revoke_pending_in_session(session: AsyncSession, context_id: uuid.UUI
         attempt.outcome = "expired" if reason == "approval_expired_or_disabled" else "revoked"
         attempt.reason = reason
         add_stage(attempt, stage, attempt.outcome, reason)
+        if reason != "gate_opened_since_read":
+            await _report_unresolved(session, attempt)
 
 
 async def discard_opened_arrival(context_id: uuid.UUID) -> None:
@@ -860,7 +906,8 @@ async def authorize_mobile_output(session: AsyncSession, payload: dict, run_id: 
             if (context is None or context.id != attempt.action_context_id or context.action != ACTION
                     or context.access_event_id != attempt.event_id or context.person_id != person.id
                     or context.expires_at > now or context.consumed_at or context.outcome
-                    or attempt.outcome != "awaiting_resident" or await _pending_gate_moved(session, context)):
+                    or (attempt.outcome != "awaiting_resident" and attempt.reason != "resident_approval_expired")
+                    or await _pending_gate_moved(session, context)):
                 return "recovery_request_resolved"
             expected = uuid.uuid5(context.id, "resident-expiry-notification")
         elif origin["kind"] == "apology" and attempt.outcome == "verified":

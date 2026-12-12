@@ -31,7 +31,7 @@ async def test_machine_activation_changes_only_state_and_never_commits_or_impers
 @pytest.mark.asyncio
 @pytest.mark.parametrize("kind", ["exact", "partial", "ambiguous", "missing"])
 async def test_machine_name_lookup_preserves_exact_and_unique_partial_matching(kind):
-    rows = [NotificationRule(id=uuid.uuid4(), name=name, actions=[{"type": "in_app"}], is_active=False)
+    rows = [NotificationRule(id=uuid.uuid4(), name=name, trigger_event="authorized_entry", actions=[{"type": "in_app"}], is_active=False)
             for name in ["Synthetic Arrival", "Synthetic Departure"]]
     name = {"exact": "SYNTHETIC ARRIVAL", "partial": "Arrival", "ambiguous": "Synthetic", "missing": "unknown"}[kind]
     session = SimpleNamespace(scalars=AsyncMock(return_value=SimpleNamespace(all=lambda: rows)),
@@ -70,3 +70,17 @@ async def test_missing_target_retains_machine_action_failure_code(monkeypatch):
         AutomationContext(trigger_key="time.every_x", subject="Synthetic timer", trigger_payload={}), rule=SimpleNamespace(),
     )
     assert result["status"] == "failed" and result["error"] == "notification_rule_not_found"
+
+
+@pytest.mark.asyncio
+async def test_unavailable_trigger_cannot_be_created_or_reactivated():
+    values = dict(name="Historical rule", trigger_event="retired", actions=[{"type": "in_app"}])
+    with pytest.raises(MutationError, match="available notification trigger"):
+        notification_rules.rule_values(values)
+    row = NotificationRule(id=uuid.uuid4(), **values, is_active=False)
+    session = SimpleNamespace(scalar=AsyncMock(return_value=row))
+    with pytest.raises(MutationError, match="available notification trigger"):
+        await notification_rules.set_automation_activation(
+            session, reference={"notification_rule_id": str(row.id)}, active=True,
+        )
+    assert not row.is_active

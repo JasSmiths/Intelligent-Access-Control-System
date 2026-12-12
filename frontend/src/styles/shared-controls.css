@@ -356,3 +356,65 @@
   .command-history-row .badge { grid-column: 3; grid-row: 1 / span 2; font-size: 10px; }
   .command-history-chevron { display: none; }
 }
+
+.iacs-tooltip {
+  position: fixed;
+  z-index: 260;
+  width: min(320px, calc(100vw - var(--edge-left) - var(--edge-right)));
+  max-height: calc(var(--app-viewport-height) - var(--edge-top) - var(--edge-bottom));
+  display: grid;
+  gap: 5px;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--surface) 98%, transparent);
+  box-shadow: var(--shadow-strong);
+  color: var(--text);
+  pointer-events: none;
+  text-align: left;
+  transform: translateX(-50%);
+}
+
+.iacs-tooltip::before {
+  content: "";
+  position: absolute;
+  left: calc(50% - 5px);
+  width: 10px;
+  height: 10px;
+  background: inherit;
+  transform: rotate(45deg);
+}
+
+.iacs-tooltip.bottom::before {
+  top: -5px;
+  border-top: 1px solid var(--line);
+  border-left: 1px solid var(--line);
+}
+
+.iacs-tooltip.top::before {
+  bottom: -5px;
+  border-right: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+}
+
+.iacs-tooltip strong {
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 720;
+  line-height: 1.25;
+}
+
+.iacs-tooltip span {
+  color: var(--muted-strong);
+  font-size: 12px;
+  font-weight: 520;
+  line-height: 1.45;
+}
+
+.rotate-90 {
+  transform: rotate(90deg);
+}
+
+.activity-record a, .alert-review-copy a, .recovery-page a { color: var(--blue-strong); text-decoration: underline; text-underline-offset: 3px; }

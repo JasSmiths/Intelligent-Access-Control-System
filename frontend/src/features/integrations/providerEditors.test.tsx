@@ -1,4 +1,3 @@
-import React from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { api } from "../../api/client";
@@ -181,4 +180,22 @@ it("shows a read-only copy field instead of a native prompt when the clipboard r
     fireEvent.click(screen.getByText("Copy").closest("button")!);
     await screen.findByText("Token copied"); expect(screen.queryByRole("textbox", { name: "LPR webhook token (copy manually)" })).not.toBeInTheDocument();
   } finally { Reflect.deleteProperty(navigator, "clipboard"); }
+});
+
+it("keeps automatic camera permission separate, confirmed and blocked by Local", async () => {
+  const { patch } = fixture();
+  const props = { currentUser: admin, values, loading: false, onChanged: vi.fn().mockResolvedValue(undefined) };
+  const mounted = render(<CameraAiProviderSettings {...props} />);
+  const permission = screen.getByLabelText("Automatic OpenAI direction checks");
+  expect(permission).not.toBeChecked();
+  fireEvent.click(permission);
+  await answerConfirm("cancel");
+  expect(patch).not.toHaveBeenCalled();
+  fireEvent.click(permission);
+  await answerConfirm("confirm");
+  await waitFor(() => expect(patch).toHaveBeenCalledWith("/api/v1/settings", expect.objectContaining({
+    values: { automatic_openai_analysis_enabled: true }
+  })));
+  mounted.rerender(<CameraAiProviderSettings {...props} values={{ ...values, llm_provider: "local" }} />);
+  expect(permission).toBeDisabled();
 });

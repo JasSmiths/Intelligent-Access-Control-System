@@ -30,6 +30,7 @@ from app.services import access_events as owner
 from app.services.access import hardware, execution, authorization
 from app.services.access.pipeline_contracts import TrustedGateObservation
 from app.services.access.completion_store import AccessCompletionStore
+from app.services.access.activity import activity_detail
 from app.services.access.completion_media import AccessCompletionStages
 from app.services.access.completion_worker import AccessCompletionOwner, CompletionStageOwners
 from app.services.access.publication import AccessPublicationStore
@@ -153,7 +154,7 @@ class Harness:
 @pytest_asyncio.fixture
 async def h(monkeypatch):
     async with AsyncSessionLocal() as s:
-        await s.execute(text('TRUNCATE ha_presence_effect_resolutions, ha_presence_effects, ha_presence_targets, ha_presence_desired, ha_presence_coordinator, access_chart_dirty_state, lpr_coordinator_state, people, vehicles, access_events, visitor_passes, visitor_pass_reservations, movement_sagas, movement_sessions, gate_command_records, access_device_command_records, access_devices, gate_state_observations, lpr_ingest_events, notification_runs, audit_logs CASCADE'))
+        await s.execute(text('TRUNCATE ha_presence_effect_resolutions, ha_presence_effects, ha_presence_targets, ha_presence_desired, ha_presence_coordinator, lpr_coordinator_state, people, vehicles, access_events, visitor_passes, visitor_pass_reservations, movement_sagas, movement_sessions, gate_command_records, access_device_command_records, access_devices, gate_state_observations, lpr_ingest_events, notification_runs, audit_logs CASCADE'))
         await s.commit()
     runtime = replace(await get_runtime_config(), site_timezone='Europe/London', schedule_default_policy='allow', lpr_zone_filter_mode='shadow', home_assistant_url='http://synthetic.invalid', home_assistant_token='synthetic-only', gate_control_provider='home_assistant', gate_failover_provider='none', gate_admission_device_key='synthetic_entry')
     fake = Harness(runtime)
@@ -258,6 +259,17 @@ async def test_arrival_persists_decision_before_gate_and_presence_after_outcome(
     assert presence.person_id == person_id
     assert presence.state == (PresenceState.PRESENT if verified else PresenceState.EXITED)
     assert saga.presence_committed is verified
+    async with AsyncSessionLocal() as session:
+        story = await activity_detail(session, event.id, admin=False)
+    steps = {step.kind: step for step in story["activity"].steps}
+    assert "evidence" not in story and "notification" not in steps
+    assert steps["gate"].tone == ("confirmed" if verified else "pending" if accepted else "failure")
+    assert ("updated to inside" in steps["presence"].text) is verified
+    assert ("arrived" in story["activity"].title) is verified
+    issues = [item for item in await rows(Anomaly) if item.anomaly_type.value == "operational"]
+    assert len(issues) == int(not accepted)
+    if issues:
+        assert "rejected" in issues[0].message and issues[0].event_id == event.id
     assert saga.state == (MovementSagaState.COMPLETED if verified else MovementSagaState.RECONCILIATION_REQUIRED if accepted else MovementSagaState.FAILED)
     assert len(h.gate_calls) == 1
     assert len(await rows(HaPresenceDesired)) == int(verified)
@@ -284,6 +296,10 @@ async def test_departure_persists_presence_without_hardware_or_dvla(h):
     await process(h.service(), read(gate='closing'))
     event, = await rows(AccessEvent); presence, = await rows(Presence)
     assert event.direction==AccessDirection.EXIT and presence.state==PresenceState.EXITED and presence.last_event_id==event.id
+    async with AsyncSessionLocal() as session:
+        detail = await activity_detail(session, event.id, admin=True)
+        assert "departed" in detail["activity"].title
+        assert any("updated to away" in step.text for step in detail["activity"].steps)
     assert not h.gate_calls and not await rows(GateCommandRecord) and 'vehicle_job' not in h.enrichment_calls
 
 
@@ -536,6 +552,9 @@ async def test_external_arrival_cannot_command_hardware_even_with_closed_gate_ev
     assert result is not None
     event, = [row for row in await rows(AccessEvent) if row.direction == AccessDirection.ENTRY]
     assert event.decision == AccessDecision.GRANTED
+    async with AsyncSessionLocal() as session:
+        story = await activity_detail(session, event.id, admin=False)
+        assert any("outside IACS" in step.text for step in story["activity"].steps)
     assert event.raw_payload['best'][GATE_OBSERVATION_PAYLOAD_KEY]['state'] == 'closed'
     assert event.raw_payload['direction_resolution']['gate_observation']['state'] == 'closed'
     assert not h.gate_calls and not await rows(GateCommandRecord)
@@ -597,12 +616,14 @@ async def test_historical_backfill_commits_without_hardware_and_replay_is_idempo
     from app.api.v1.events import router
     from app.services.access.publication import AccessPublicationStore
     app = FastAPI(); app.include_router(router, prefix='/api/v1')
-    app.dependency_overrides[current_user] = lambda: SimpleNamespace(id=uuid.uuid4())
+    app.dependency_overrides[current_user] = lambda: SimpleNamespace(id=uuid.uuid4(), role="standard")
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://synthetic') as client:
         detail = await client.get(f'/api/v1/events/{event.id}')
         listed = await client.get('/api/v1/events', params={'limit':1})
     assert detail.status_code == listed.status_code == 200
-    assert detail.json() == listed.json()[0]
+    details = detail.json()
+    assert any("camera history" in step["text"] for step in details.pop("activity")["steps"])
+    assert details == listed.json()[0]
     assert detail.json()['resource_revision'] == 1
     assert detail.json()['movement_saga']['id'] == str(saga.id)
     publications = AccessPublicationStore(); claim = await publications.claim()
@@ -613,7 +634,7 @@ async def test_historical_backfill_commits_without_hardware_and_replay_is_idempo
 
 
 async def test_all_simulation_scenarios_use_extracted_fakes_and_persist(h):
-    from app.simulation.scenarios import (
+    from test_support.access_scenarios import (
         SCENARIO_IDS,
         SIMULATION_SOURCE,
         FullAccessFlowRequest,
@@ -681,6 +702,8 @@ async def test_assigned_garage_uses_device_owner_after_verified_gate_and_schedul
         async with AsyncSessionLocal() as session:
             gate = await session.scalar(select(GateCommandRecord))
             assert gate.command_metadata["admission_verified"] is True
+            assert (await session.get(Presence, person_id)).state == PresenceState.PRESENT
+            assert (await session.get(MovementSagaRecord, gate.movement_saga_id)).admission_status == "verified"
             child = await session.scalar(select(AccessDeviceCommandRecord).where(
                 AccessDeviceCommandRecord.gate_command_id.is_(None)))
             assert child.state == "attempting"
@@ -712,6 +735,35 @@ async def test_assigned_garage_uses_device_owner_after_verified_gate_and_schedul
     if direct:
         assert direct[0].state == ('verified' if garage_allowed else 'not_sent')
         assert bool(direct[0].provider_receipts) is garage_allowed
+        assert direct[0].reason_code == (None if garage_allowed else "outside_schedule")
+        event, = await rows(AccessEvent)
+        async with AsyncSessionLocal() as session:
+            detail = await activity_detail(session, event.id, admin=True)
+        steps = {step.kind: step for step in detail["activity"].steps}
+        assert steps["gate"].tone == "confirmed"
+        assert ("schedule" in steps["garage"].text) is (not garage_allowed)
+        assert steps["garage"].tone == ("confirmed" if garage_allowed else "information")
+        assert any(record.id == direct[0].id for record in detail["evidence"])
+        assert not [item for item in await rows(Anomaly) if item.anomaly_type.value == "operational"]
+        if not garage_allowed:
+            assert not [run for run in await rows(NotificationRun) if run.trigger_event == "garage_door_open_failed"]
+
+
+async def test_failed_garage_discovery_cannot_undo_primary_admission(h, monkeypatch):
+    person_id, _ = await resident()
+    async with AsyncSessionLocal() as session:
+        (await session.get(Person, person_id)).garage_door_entity_ids = ["synthetic-garage"]
+        await session.commit()
+    discovery = AsyncMock(side_effect=OSError("unavailable"))
+    monkeypatch.setattr(hardware, "get_access_device_service", lambda: SimpleNamespace(list_devices=discovery))
+    await process(h.service(), read())
+    discovery.assert_awaited_once()
+    saga, = await rows(MovementSagaRecord)
+    assert saga.admission_status == "verified"
+    assert (await rows(Presence))[0].state == PresenceState.PRESENT
+    assert len(await rows(GateCommandRecord)) == 1
+    audit, = [a for a in await rows(AuditLog) if a.action == "garage_door.automatic.interrupted"]
+    assert audit.outcome == "not_sent" and audit.metadata_["access_event_id"] == str(saga.access_event_id)
 
 
 async def test_reconciliation_completed_before_finalizer_resumes_is_not_overwritten(h, monkeypatch):
@@ -780,3 +832,117 @@ async def test_blocked_vehicle_provider_does_not_delay_next_lpr_decision(h, monk
     finally:
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.parametrize("plate,registrations,passes,expected", [
+    ("AB10CDE", ["AB10CDZ"], [], "resident"),
+    ("AB10CDE", ["AB10CDZ", "AB10CDF"], [None], "denied"),
+    ("AB10CDE", ["AB10CDE", "AB-10CDE"], [None], "denied"),
+    ("AB10CDE", ["AB10CDE"], [None], "inactive"),
+    ("AB10CDE", [], ["OTHER"], "denied"),
+    ("AB10CDE", [], [None, None], "denied"),
+    ("AB10CDE", [], ["AB10CDE", "AB10CDE", None], "denied"),
+    ("AB10CDE", ["AB10CDZ"], [None, "AB10CDE"], "visitor"),
+    ("AB10CDE", [], [None, "AB10CDE"], "visitor"),
+])
+async def test_registration_authority_is_unambiguous(h, plate, registrations, passes, expected):
+    observation = read(plate)
+    async with AsyncSessionLocal() as session:
+        session.add_all(Vehicle(registration_number=registration, is_active=expected != "inactive")
+                        for registration in registrations)
+        session.add_all(VisitorPass(visitor_name="Visitor", number_plate=value, expected_time=observation.captured_at,
+                        window_minutes=30, status=VisitorPassStatus.ACTIVE) for value in passes)
+        await session.commit()
+    await process(h.service(), observation)
+    event, = await rows(AccessEvent)
+    if expected in ("denied", "inactive"):
+        assert event.decision == AccessDecision.DENIED and not h.gate_calls
+        assert not await rows(GateCommandRecord)
+        assert all(row.status == VisitorPassStatus.ACTIVE for row in await rows(VisitorPass))
+    else:
+        assert event.decision == AccessDecision.GRANTED and len(h.gate_calls) == 1
+        if expected == "resident":
+            assert event.vehicle_id and event.registration_number == "AB10CDZ"
+            assert plate in str(event.raw_payload) and "corrected" in str(event.raw_payload)
+            async with AsyncSessionLocal() as session:
+                story = await activity_detail(session, event.id, admin=False)
+                assert "corrected" in story["activity"].steps[0].text
+        else:
+            assert not event.vehicle_id
+            used, = [row for row in await rows(VisitorPass) if row.arrival_event_id == event.id]
+            assert used.number_plate == plate
+            assert all(row.status == VisitorPassStatus.ACTIVE for row in await rows(VisitorPass) if row.id != used.id)
+
+
+async def test_activity_projects_the_same_visit_for_both_roles_without_leaking_private_records(h):
+    from fastapi import FastAPI
+    import httpx
+    from app.api.dependencies import current_user
+    from app.api.v1 import events, access, missed_exit_recovery
+
+    person_id, _ = await resident()
+    await process(h.service(), read())
+    event, = await rows(AccessEvent)
+    saga, = await rows(MovementSagaRecord)
+    async with AsyncSessionLocal() as session:
+        # Later changes cannot rewrite earlier presence. Private fields must not be copied.
+        (await session.get(Presence, person_id)).state = PresenceState.EXITED
+        movement = await session.get(MovementSagaRecord, saga.id)
+        movement.failure_detail = "PRIVATE_RECEIPT"
+        movement.decision_payload = {"phone": "PRIVATE_PHONE"}
+        run = await session.scalar(select(NotificationRun).where(NotificationRun.trigger_event == "authorized_entry"))
+        run.context = {"secret": "PRIVATE_RECIPIENT"}
+        run.status, run.delivered_count = "provider_accepted", 1
+        await session.commit()
+    app = FastAPI()
+    app.include_router(events.router, prefix="/api/v1")
+    app.include_router(access.router, prefix="/api/v1/access")
+    app.include_router(missed_exit_recovery.router, prefix="/api/v1/missed-exit-recovery")
+    user = SimpleNamespace(id=uuid.uuid4(), role="standard")
+    app.dependency_overrides[current_user] = lambda: user
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://synthetic") as client:
+        path = f"/api/v1/events/{event.id}"
+        response = await client.get(path)
+        assert response.status_code == 200, response.text
+        family = response.json()
+        assert "evidence" not in family and "PRIVATE_" not in response.text and "notification" not in response.text
+        assert "updated to inside" in response.text
+        for resource in ("events/history", "access/movements/history", f"access/movements/{saga.id}"):
+            result = await client.get(f"/api/v1/{resource}")
+            assert result.status_code == 200, result.text
+            assert all(key not in result.text for key in ("gate_commands", "PRIVATE_", "decision_payload", "intent_payload"))
+        assert (await client.get("/api/v1/access/gate-commands")).status_code == 403
+        assert (await client.get("/api/v1/missed-exit-recovery/attempts")).status_code == 403
+        assert (await client.get(path + "/candidates")).status_code == 403
+        user.role = "admin"
+        result = await client.get(path)
+        assert result.status_code == 200 and "PRIVATE_" not in result.text
+        admin = result.json()
+        assert admin["activity"]["steps"][:-1] == family["activity"]["steps"]
+        assert "provider accepted" in admin["activity"]["steps"][-1]["text"]
+        assert {r["kind"] for r in admin["evidence"]} >= {"audit", "movement", "gate", "notification"}
+        assert any(r["id"] == str(run.id) for r in admin["evidence"])
+
+
+async def test_accepted_gate_becomes_actionable_after_evidence_window_without_resend(h):
+    await resident()
+    h.result_state = GateState.CLOSED
+    await process(h.service(), read())
+    assert not await rows(Anomaly)
+    async with AsyncSessionLocal() as session:
+        command = await session.scalar(select(GateCommandRecord))
+        command.completed_at -= timedelta(minutes=3)
+        event = command.access_event_id
+        await session.commit()
+    service = reconciliation.MovementReconciliationService()
+    await service.reconcile_once()
+    await service.reconcile_once()
+    issue, = await rows(Anomaly)
+    assert issue.context["problem"] == "gate" and not issue.resolved_at
+    async with AsyncSessionLocal() as session:
+        detail = await activity_detail(session, event, admin=False)
+        gate = next(step for step in detail["activity"].steps if step.kind == "gate")
+        assert gate.tone == "failure" and "accepted" in gate.text
+    await h.record_open_observation()
+    await service.reconcile_once()
+    assert (await rows(Anomaly))[0].resolved_at and len(h.gate_calls) == 1

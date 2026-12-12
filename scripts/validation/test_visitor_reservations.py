@@ -361,3 +361,39 @@ async def test_visitor_transition_notifications_are_atomic_and_keep_existing_eve
         await session.rollback()
     async with AsyncSessionLocal() as session:
         assert await session.scalar(select(func.count()).select_from(NotificationRun)) == 0
+
+
+async def test_new_competing_authority_prevents_dispatch_without_consumption():
+    visitor_id, now = await context()
+    event, _ = await event_for(visitor_id, now)
+    reservation_id = await reserve(visitor_id, event)
+    async with AsyncSessionLocal() as session:
+        session.add(VisitorPass(visitor_name="New", number_plate="SYN123", expected_time=now,
+                    window_minutes=30, status=VisitorPassStatus.ACTIVE))
+        await session.commit()
+        with pytest.raises(VisitorPassReservationConflict):
+            await get_visitor_pass_service().assert_dispatch_validity(
+                session, event=event, visitor_pass_id=visitor_id, checked_at=now)
+    visitor, reservation = await rows(visitor_id, reservation_id)
+    assert reservation.state == "reserved" and visitor.status == VisitorPassStatus.ACTIVE
+
+
+@pytest.mark.parametrize("explicit", [True, False])
+async def test_pass_selection_and_status_agree_at_last_instant(explicit):
+    service = get_visitor_pass_service()
+    identity, now = await context()
+    end = now + timedelta(minutes=30)
+    async with AsyncSessionLocal.begin() as session:
+        row = await session.get(VisitorPass, identity)
+        if explicit:
+            row.valid_from, row.valid_until = now, end
+            await session.flush()
+        for offset, eligible in [(-1, True), (0, not explicit), (1, False)]:
+            stamp = end + timedelta(microseconds=offset)
+            selected = await service.find_arrival_candidate(session, occurred_at=stamp, registration_number="SYN123")
+            assert (selected is not None) is eligible
+            assert (service.status_for(row, stamp) == VisitorPassStatus.ACTIVE) is eligible
+        row.valid_from, row.valid_until = now, None
+        await session.flush()
+        with pytest.raises(VisitorPassReservationConflict, match="incomplete"):
+            await service.find_arrival_candidate(session, occurred_at=now, registration_number="SYN123")

@@ -15,7 +15,7 @@ from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from sqlalchemy import CheckConstraint, Column, MetaData, Table, Text, func, inspect, select, text
 from sqlalchemy.schema import CreateTable
-from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from test_recovery_boundaries import isolated_resources as isolated_resources
 from test_feature_retirement import scratch as scratch, connection as scratch_connection
 import test_schema_contract as schema
@@ -50,7 +50,7 @@ MIGRATION = Path(__file__).resolve().parents[2] / 'backend/alembic/versions/2026
 NEW_TABLES = ('lpr_debounce_windows','lpr_window_members','lpr_observation_tokens',
     'movement_session_observations','lpr_coordinator_state','access_completion_work',
     'ha_presence_desired','ha_presence_targets','ha_presence_effects',
-    'ha_presence_effect_resolutions','ha_presence_coordinator','access_chart_dirty_state',
+    'ha_presence_effect_resolutions','ha_presence_coordinator',
     'historical_access_candidates')
 NOW = datetime(2026, 10, 7, 12, tzinfo=UTC)
 
@@ -171,9 +171,21 @@ async def test_legacy_pending_processing_hold_preserves_original_values(scratch)
             await transaction.rollback()
 
 
+@pytest_asyncio.fixture
+async def pipeline_revision(scratch):
+    """Run revision 13's historical refusal predicates against its own tables."""
+    assert await asyncio.to_thread(schema.migrate, scratch.name, 'upgrade', '20261007_0013',
+                                   scratch.output, 'pipeline-revision')
+    historical = create_async_engine(schema.scratch_url(scratch.name))
+    try:
+        yield historical
+    finally:
+        await historical.dispose()
+
+
 @pytest.mark.parametrize('populated', ['coordinator','revision','ingest_capture'])
-async def test_populated_downgrade_refuses_before_ddl(populated):
-    async with engine.connect() as connection:
+async def test_populated_downgrade_refuses_before_ddl(populated, pipeline_revision):
+    async with pipeline_revision.connect() as connection:
         transaction = await connection.begin()
         try:
             if populated == 'coordinator':
@@ -322,9 +334,10 @@ async def test_window_outcome_and_required_writes_share_caller_commit():
 
 
 @pytest.mark.parametrize('long_field', ['url', 'entity_id', 'both'])
-async def test_ha_full_identity_text_preserves_long_same_prefix_targets_and_unknown_attempts(long_field):
+async def test_ha_full_identity_text_preserves_long_same_prefix_targets_and_unknown_attempts(long_field, pipeline_revision):
+    sessions = async_sessionmaker(pipeline_revision, expire_on_commit=False)
     original = []
-    async with AsyncSessionLocal() as session:
+    async with sessions() as session:
         for suffix in ('A', 'B'):
             url = 'https://synthetic.invalid/' + ('x' * 3000 if long_field in {'url', 'both'} else 'short') + suffix
             entity = 'input_boolean.' + ('y' * 600 if long_field in {'entity_id', 'both'} else 'short') + suffix
@@ -344,7 +357,7 @@ async def test_ha_full_identity_text_preserves_long_same_prefix_targets_and_unkn
                 attempted_at=NOW,completed_at=NOW,outcome='provider_outcome_unknown'))
             original.append((key,url,entity,attempt))
         await session.commit()
-    async with AsyncSessionLocal() as session:
+    async with sessions() as session:
         for key,url,entity,attempt in original:
             target=await session.get(HaPresenceTarget,key)
             effect=await session.get(HaPresenceEffect,attempt)
@@ -357,7 +370,7 @@ async def test_ha_full_identity_text_preserves_long_same_prefix_targets_and_unkn
         if long_field in {'entity_id', 'both'}:
             assert len(original[0][2]) > 255
             assert original[0][2][:255] == original[1][2][:255]
-    async with engine.connect() as connection:
+    async with pipeline_revision.connect() as connection:
         def columns(sync):
             inspector=inspect(sync)
             for name in ('ha_presence_targets','ha_presence_effects'):
@@ -372,8 +385,8 @@ async def test_ha_full_identity_text_preserves_long_same_prefix_targets_and_unkn
 
 
 @pytest.mark.parametrize('accepted_field', ['accepted_result_revision','accepted_result_at','accepted_result'])
-async def test_information_accepted_fact_alone_refuses_lossy_downgrade_before_ddl(accepted_field):
-    async with engine.connect() as connection:
+async def test_information_accepted_fact_alone_refuses_lossy_downgrade_before_ddl(accepted_field, pipeline_revision):
+    async with pipeline_revision.connect() as connection:
         transaction=await connection.begin()
         try:
             identity=uuid.uuid4()

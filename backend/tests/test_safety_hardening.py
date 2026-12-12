@@ -56,7 +56,6 @@ def app_for_user(user: User) -> FastAPI:
         ("POST", "/api/v1/visitor-passes", {"visitor_name": "Visitor"}),
         ("POST", "/api/v1/access-devices", {"key": "gate_1", "kind": "gate", "name": "Gate"}),
         ("POST", "/api/v1/integrations/esphome/devices", {"name": "Gate", "host": "127.0.0.1"}),
-        ("POST", "/api/v1/simulation/arrival/STD123", {}),
     ],
 )
 async def test_standard_users_are_denied_access_policy_mutations(method: str, path: str, body: dict | None) -> None:
@@ -76,21 +75,26 @@ async def test_standard_users_are_denied_access_policy_mutations(method: str, pa
         ("POST", "/api/v1/visitor-passes", {"visitor_name": "Visitor"}),
         ("POST", "/api/v1/access-devices", {"key": "gate_1", "kind": "gate", "name": "Gate"}),
         ("POST", "/api/v1/integrations/esphome/devices/gate_1/test", {}),
-        ("POST", "/api/v1/simulation/arrival/CONF123", {}),
         ("DELETE", "/api/v1/telemetry/purge", {"scope": "telemetry"}),
     ],
 )
-async def test_safety_critical_admin_routes_require_server_confirmation(method: str, path: str, body: dict | None, monkeypatch) -> None:
-    from app.simulation import router as simulation_router
-
-    async def maintenance_inactive():
-        return False
-
-    # This test establishes the confirmation boundary with maintenance inactive.
-    monkeypatch.setattr(simulation_router, "is_maintenance_mode_active", maintenance_inactive)
+async def test_safety_critical_admin_routes_require_server_confirmation(method: str, path: str, body: dict | None) -> None:
     transport = httpx.ASGITransport(app=app_for_user(user_with_role(UserRole.ADMIN)))
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         response = await client.request(method, path, json=body)
 
     assert response.status_code == 428
     assert response.json()["detail"] == "Server-side confirmation is required for this action."
+
+@pytest.mark.parametrize("role", [UserRole.ADMIN, UserRole.STANDARD])
+async def test_simulation_routes_are_absent_for_all_accounts(role):
+    transport = httpx.ASGITransport(app=app_for_user(user_with_role(role)))
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        for route in ("arrival", "misread-sequence"):
+            assert (await client.post(f"/api/v1/simulation/{route}/SYNTH01")).status_code == 404
+
+
+async def test_standard_cannot_read_detailed_health():
+    transport = httpx.ASGITransport(app=app_for_user(user_with_role(UserRole.STANDARD)))
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        assert (await client.get("/api/v1/health")).status_code == 403

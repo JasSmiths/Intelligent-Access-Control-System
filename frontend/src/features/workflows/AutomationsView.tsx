@@ -1,11 +1,12 @@
+import { useEditorLifetime } from "../../ui/useEditorLifetime";
 import { useModalClose } from "../../ui/useModalClose";
 import { useModalFocus } from "../../ui/useModalFocus";
 import { useEditorDismiss } from "../../ui/useEditorDismiss";
 import { useConfirm } from "../../ui/useConfirm";
 import { GitBranch, Play, Plus, Save, Split, Trash2, X } from "lucide-react";
 import React from "react";
-import type { Person, UserAccount, Vehicle } from "../../api/types";
-import type { AutomationAction, AutomationCatalogGroup, AutomationNode, AutomationRule } from "../../api/workflows";
+import type { UserAccount } from "../../api/types";
+import type { AutomationDryRun, AutomationAction, AutomationCatalogGroup, AutomationRule } from "../../api/workflows";
 import { workflowApi } from "../../api/workflows";
 import { ErrorState, LoadingState, Toolbar } from "../../ui/primitives";
 import { AutomationNodeStack, AutomationPreviewPanel, AutomationSelectionModal } from "./AutomationEditor";
@@ -35,7 +36,8 @@ export function AutomationsView({ currentUser }: { currentUser: UserAccount }) {
   const [togglingRuleIds, setRuleToggling] = usePendingWorkflowIds();
   const [ruleStatusFeedback, setRuleStatusFeedback] = useTransientRuleStatusFeedback();
   const [feedback, setFeedback] = React.useState<WorkflowFeedback | null>(null);
-  const [dryRun, setDryRun] = React.useState<Record<string, unknown> | null>(null);
+  const [dryRun, setDryRun] = React.useState<AutomationDryRun | null>(null);
+  const previewLifetime = useEditorLifetime(draft);
   const [showRuns, setShowRuns] = React.useState(false);
 
   const triggerByType = React.useMemo(() => new Map((catalog?.triggers ?? []).flatMap((group) => (group.triggers ?? []).map((item) => [item.type, item]))), [catalog]);
@@ -130,12 +132,13 @@ export function AutomationsView({ currentUser }: { currentUser: UserAccount }) {
 
   const runDryRun = async () => {
     if (!draft) return;
-    setFeedback({ tone: "info", text: "Running automation dry-run." });
+    setFeedback(null);
     try {
-      const result = await workflowApi.runAutomationDryRun(automationRulePayload(draft));
+      const result = await previewLifetime.read((signal) => workflowApi.runAutomationDryRun(automationRulePayload(draft), { signal }));
       setDryRun(result);
-      setFeedback({ tone: "success", text: "Dry-run complete. Actions were previewed only; no sync or device commands were executed." });
+      setPreviewOpen(true);
     } catch (dryRunError) {
+      if (!previewLifetime.isCurrent()) return;
       setFeedback({ tone: "error", text: dryRunError instanceof Error ? dryRunError.message : "Dry-run failed." });
     }
   };

@@ -1,4 +1,3 @@
-import shutil
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
@@ -11,6 +10,7 @@ from sqlalchemy import String, and_, cast, func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.api.confirmations import require_confirmed_action
 from app.api.dependencies import admin_user
 from app.core.config import settings
 from app.db.session import get_db_session
@@ -24,7 +24,6 @@ from app.models import (
     TelemetryTrace,
     User,
 )
-from app.services.action_confirmations import ActionConfirmationError, consume_action_confirmation
 from app.services.investigations import (
     ActivityFilters,
     InvalidCursorError,
@@ -39,15 +38,14 @@ from app.services.investigations.service import (
     list_activity,
 )
 from app.services.lpr_timing import get_lpr_timing_recorder
+from app.services.mutation_context import MutationError
 from app.services.settings import get_runtime_config
 from app.services.telemetry import (
     TELEMETRY_CATEGORIES,
-    TELEMETRY_CATEGORY_CRUD,
-    actor_from_user,
     sanitize_payload,
     telemetry,
-    write_audit_log,
 )
+from app.services.telemetry_purge import purge_telemetry_records
 
 router = APIRouter()
 
@@ -411,70 +409,14 @@ async def purge_telemetry(
     request: Annotated[TelemetryPurgeRequest | None, Body()] = None,
 ) -> dict[str, Any]:
     scope = request.scope if request else "telemetry"
-    confirmation_payload = {"scope": scope}
-    try:
-        await consume_action_confirmation(
-            session,
-            user=user,
-            action="telemetry.purge",
-            payload=confirmation_payload,
-            confirmation_token=request.confirmation_token if request else None,
-        )
-    except ActionConfirmationError as exc:
-        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
-
-    await telemetry.flush()
-    include_audit = scope == "full"
-    include_file_logs = scope == "full"
-    counts = {
-        "traces": await _row_count(session, TelemetryTrace),
-        "spans": await _row_count(session, TelemetrySpan),
-        "audit_logs": await _row_count(session, AuditLog),
-    }
-
-    artifact_dir = settings.data_dir / "telemetry-artifacts"
-    artifact_files = 0
-    if artifact_dir.exists():
-        artifact_files = sum(1 for path in artifact_dir.rglob("*") if path.is_file())
-        shutil.rmtree(artifact_dir)
-
-    log_file_stats = _clear_log_files() if include_file_logs else {"files": 0, "bytes": 0}
-    truncate_tables = "telemetry_spans, telemetry_traces"
-    if include_audit:
-        truncate_tables = f"{truncate_tables}, audit_logs"
-    await session.execute(text(f"TRUNCATE TABLE {truncate_tables} RESTART IDENTITY"))
-    await write_audit_log(
-        session,
-        category=TELEMETRY_CATEGORY_CRUD,
-        action="telemetry.purge",
-        actor=actor_from_user(user),
-        actor_user_id=user.id,
-        target_entity="Telemetry",
-        target_label="All logs" if scope == "full" else "Telemetry traces and artifacts",
-        metadata={
-            "scope": scope,
-            "deleted": {
-                **counts,
-                "audit_logs_preserved": 0 if include_audit else counts["audit_logs"],
-                "artifact_files": artifact_files,
-                "log_files": log_file_stats["files"],
-                "log_file_bytes": log_file_stats["bytes"],
-            },
-        },
+    confirmation = await require_confirmed_action(
+        session, user=user, action="telemetry.purge", payload={"scope": scope},
+        confirmation_token=request.confirmation_token if request else None,
     )
-    await session.commit()
-
-    return {
-        "status": "purged",
-        "scope": scope,
-        "deleted": {
-            **counts,
-            "audit_logs_preserved": 0 if include_audit else counts["audit_logs"],
-            "artifact_files": artifact_files,
-            "log_files": log_file_stats["files"],
-            "log_file_bytes": log_file_stats["bytes"],
-        },
-    }
+    try:
+        return await purge_telemetry_records(session, user=user, confirmation=confirmation, scope=scope)
+    except MutationError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
 
 
 @router.get("/artifacts/{artifact_id}")
@@ -1125,10 +1067,6 @@ def _dedupe_strings(values: list[str]) -> list[str]:
     return deduped
 
 
-async def _row_count(session: AsyncSession, model: type) -> int:
-    return int(await session.scalar(select(func.count()).select_from(model)) or 0)
-
-
 def _time_filters(
     timestamp_column: Any, from_at: datetime | None, to_at: datetime | None
 ) -> list[Any]:
@@ -1202,37 +1140,6 @@ def _log_directory_size() -> tuple[int, int]:
     if workspace_logs.exists():
         return _directory_size([workspace_logs])
     return _directory_size([settings.log_dir])
-
-
-def _log_directory_roots() -> list[Path]:
-    workspace_logs = settings.workspace_dir / "logs"
-    if workspace_logs.exists():
-        return [workspace_logs]
-    return [settings.log_dir]
-
-
-def _clear_log_files() -> dict[str, int]:
-    total_size = 0
-    file_count = 0
-    visited: set[Path] = set()
-    for root in _log_directory_roots():
-        try:
-            resolved_root = root.resolve()
-        except OSError:
-            continue
-        if resolved_root in visited or not resolved_root.exists():
-            continue
-        visited.add(resolved_root)
-        for path in resolved_root.rglob("*"):
-            try:
-                if not path.is_file() or path.is_symlink():
-                    continue
-                total_size += path.stat().st_size
-                path.write_text("")
-                file_count += 1
-            except OSError:
-                continue
-    return {"files": file_count, "bytes": total_size}
 
 
 def _directory_size(paths: list[Path]) -> tuple[int, int]:

@@ -98,7 +98,7 @@ def validate_settings_values(values: dict[str, Any], defaults: dict[str, Any]) -
             result = number(key, value, *NUMERIC_LIMITS[key], integer=type(default) is int)
             normalized[key] = int(result) if type(default) is int else result
         elif type(default) is bool:
-            if key == "missed_exit_recovery_enabled" and type(value) is not bool:
+            if key in {"missed_exit_recovery_enabled", "automatic_openai_analysis_enabled"} and type(value) is not bool:
                 raise invalid(key, "must be a boolean")
             normalized[key] = boolean(key, value)
         elif key in STRING_LISTS:

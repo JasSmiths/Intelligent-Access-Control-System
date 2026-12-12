@@ -14,6 +14,7 @@ import pytest
 from fastapi import FastAPI
 from PIL import Image
 
+from app.modules.lpr.base import normalize_registration_number
 from app.services import report_exports as exports_service
 from app.services import report_renderer as renderer_service
 from app.services.report_contracts import ReportAuthority, ReportDownload, ReportWork
@@ -743,7 +744,7 @@ def _legacy_duration_lookup(events, history, timezone):
         before = [prior for prior in history if prior.occurred_at < event.occurred_at]
         entry = event.direction == AccessDirection.ENTRY
         if entry:
-            before = [prior for prior in before if duration_service.normalize_plate(prior.registration_number) == duration_service.normalize_plate(event.registration_number)]
+            before = [prior for prior in before if normalize_registration_number(prior.registration_number) == normalize_registration_number(event.registration_number)]
         arrival = next((prior for prior in reversed(before) if prior.direction == AccessDirection.ENTRY), None)
         departure = next((prior for prior in reversed(before) if prior.direction == AccessDirection.EXIT), None)
         if arrival is None:
@@ -783,7 +784,7 @@ def test_bounded_predecessors_produce_same_durations_as_full_history():
     prior = [event for event in history if event.occurred_at < period[0].occurred_at]
     seeds = {}
     for event in prior:
-        seeds[(duration_service.normalize_plate(event.registration_number), event.direction)] = event
+        seeds[(normalize_registration_number(event.registration_number), event.direction)] = event
         seeds[("global", event.direction)] = event
     assert duration_service.build_duration_lookup(period, [*seeds.values(), *period], timezone=ZoneInfo("UTC")) == duration_service.build_duration_lookup(period, history, timezone=ZoneInfo("UTC"))
 

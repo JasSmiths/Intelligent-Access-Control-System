@@ -655,6 +655,7 @@ def _evidence(
 ) -> dict[str, Any]:
     return {
         "id": evidence_id,
+        **({"event_id": str(raw["id"])} if kind == "access_event" and raw.get("id") else {}),
         "timestamp": str(timestamp) if timestamp else None,
         "timestamp_precision": timestamp_precision,
         "type": kind,

@@ -1,6 +1,6 @@
 import uuid
 from datetime import date, datetime
-from typing import Any
+from typing import Any, ClassVar
 
 from sqlalchemy import (
     BigInteger,
@@ -23,6 +23,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, query_expression, relationship
 from sqlalchemy.sql import func
+from sqlalchemy.sql.elements import Grouping
 
 from app.db.base import Base
 from app.models.enums import (
@@ -204,9 +205,8 @@ class Vehicle(Base, TimestampMixin):
 
 
 Index(
-    "ix_vehicles_normalized_active_plate",
+    "ix_vehicles_normalized_plate",
     func.upper(func.regexp_replace(Vehicle.registration_number, "[^A-Za-z0-9]", "", "g")),
-    postgresql_where=Vehicle.is_active.is_(True),
 )
 
 
@@ -583,6 +583,12 @@ Index(
 )
 
 
+Index(
+    "ux_attention_rule", NotificationRule.trigger_event, unique=True,
+    postgresql_where=text("trigger_event = 'needs_attention'"),
+)
+
+
 class NotificationRun(Base, TimestampMixin):
     __tablename__ = "notification_runs"
 
@@ -812,23 +818,6 @@ Index("ix_automation_runs_rule_started", AutomationRun.rule_id, AutomationRun.st
 Index("ix_automation_webhook_nonces_expires", AutomationWebhookNonce.expires_at)
 
 
-class LeaderboardState(Base, TimestampMixin):
-    __tablename__ = "leaderboard_state"
-
-    key: Mapped[str] = mapped_column(String(80), primary_key=True)
-    registration_number: Mapped[str | None] = mapped_column(String(32), index=True)
-    vehicle_id: Mapped[uuid.UUID | None] = mapped_column(
-        ForeignKey("vehicles.id", ondelete="SET NULL"), index=True
-    )
-    person_id: Mapped[uuid.UUID | None] = mapped_column(
-        ForeignKey("people.id", ondelete="SET NULL"), index=True
-    )
-    read_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
-    last_event_id: Mapped[uuid.UUID | None] = mapped_column(
-        ForeignKey("access_events.id", ondelete="SET NULL"), index=True
-    )
-
-
 class Schedule(Base, TimestampMixin):
     __tablename__ = "schedules"
 
@@ -937,6 +926,12 @@ Index("ix_access_events_visitor_pass_time", text("((raw_payload -> 'visitor_pass
       postgresql_where=text("((raw_payload -> 'visitor_pass'::text) ->> 'id'::text) IS NOT NULL"))
 Index("ix_access_events_operator_exit_time", AccessEvent.vehicle_id, AccessEvent.occurred_at.desc(), AccessEvent.id.desc(),
       postgresql_where=text("source='operator_reported_backfill' AND direction='EXIT' AND decision='GRANTED'"))
+# Use identical expressions for the index and prepared global-search predicates.
+EVENT_SEARCH_TEXT = func.lower(
+    Grouping(AccessEvent.registration_number + literal_column("' '")).op("||")(AccessEvent.source)
+).label("search_text")
+Index("ix_access_events_search", EVENT_SEARCH_TEXT, postgresql_using="gin",
+      postgresql_ops={"search_text": "gin_trgm_ops"})
 Index("ix_access_events_created_at", AccessEvent.created_at)
 Index(
     "ix_access_events_decision_occurred_person_vehicle",
@@ -1218,6 +1213,11 @@ class AccessDeviceCommandRecord(Base, TimestampMixin):
             name="ck_device_command_output_origin",
         ),
         Index(
+            "ix_device_command_access_event",
+            text("(origin_context ->> 'access_event_id')"), "created_at", "id",
+            postgresql_where=text("origin_context IS NOT NULL"),
+        ),
+        Index(
             "ix_device_command_pending_output",
             "created_at",
             "id",
@@ -1255,6 +1255,7 @@ class AccessDeviceCommandRecord(Base, TimestampMixin):
         JSONB, default=list, server_default=text("'[]'::jsonb"), nullable=False
     )
     detail: Mapped[str | None] = mapped_column(Text)
+    reason_code: Mapped[str | None] = mapped_column(String(64))
     origin_context: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
     outcome_recorded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
@@ -1384,6 +1385,8 @@ class ReportExport(Base, TimestampMixin):
 
 class VisitorPass(Base, TimestampMixin):
     __tablename__ = "visitor_passes"
+    # Get server timestamps in INSERT/UPDATE RETURNING for the saved pass and its outbox.
+    __mapper_args__: ClassVar[dict[str, bool]] = {"eager_defaults": True}
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     visitor_name: Mapped[str] = mapped_column(String(160), nullable=False, index=True)
@@ -1545,7 +1548,18 @@ class Anomaly(Base, TimestampMixin):
     resolved_by: Mapped[User | None] = relationship()
 
 
+ALERT_SEARCH_TEXT = func.lower(
+    Grouping(Anomaly.message + literal_column("' '")).op("||")(
+        func.coalesce(Anomaly.context.op("->>")(literal_column("'registration_number'")), literal_column("''"))
+    )
+).label("search_text")
+Index("ix_anomalies_search", ALERT_SEARCH_TEXT, postgresql_using="gin",
+      postgresql_ops={"search_text": "gin_trgm_ops"})
 Index("ix_anomalies_created_at", Anomaly.created_at)
+Index(
+    "ix_anomalies_open_type_created", Anomaly.anomaly_type, Anomaly.created_at.desc(), Anomaly.id.desc(),
+    postgresql_where=Anomaly.resolved_at.is_(None),
+)
 Index(
     "ix_anomalies_open_created_at",
     Anomaly.created_at.desc(),
@@ -1647,6 +1661,10 @@ Index('ix_gate_command_confirmation_due', GateCommandRecord.completed_at, GateCo
 
 Index('ix_movement_pending_due', MovementSagaRecord.updated_at, MovementSagaRecord.id, postgresql_where=text("state='PHYSICAL_COMMAND_PENDING'"))
 
+Index(
+    "ix_recovery_waiting_context", MissedExitRecoveryAttempt.action_context_id,
+    postgresql_where=text("outcome = 'awaiting_resident'"),
+)
 Index('ix_device_output_lease_due', AccessDeviceCommandRecord.lease_expires_at, AccessDeviceCommandRecord.id, postgresql_where=text("origin_context IS NOT NULL AND outcome_recorded_at IS NULL AND state IN ('prepared','attempting')"))
 
 Index('ix_actionable_dispatch_due', text("(metadata->>'dispatch_lease_expires_at')"), NotificationActionContext.id, postgresql_where=text("action IN ('gate.open','gate.force_open') AND consumed_at IS NOT NULL AND metadata->>'version'='2' AND outcome IN ('dispatch_pending','attempting','dispatch_revoked')"))

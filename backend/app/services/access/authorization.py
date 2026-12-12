@@ -11,10 +11,10 @@ import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import func, select
+from sqlalchemy import Select, func, select
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import defer, selectinload
+from sqlalchemy.orm import defer, joinedload
 
 from app.models import (
     AccessEvent,
@@ -29,8 +29,8 @@ from app.models import (
 from app.models.enums import AccessDecision, AccessDirection
 from app.services.access.reads import VISITOR_PASS_PAYLOAD_KEY
 from app.services.resident_location_contracts import PHONE_LOCATION_FOLLOWUP
-from app.services.schedules import evaluate_vehicle_schedule
-from app.services.settings import get_runtime_config_for_session
+from app.services.schedules import ScheduleEvaluation, evaluate_vehicle_schedule
+from app.services.settings import RuntimeConfig, get_runtime_config_for_session
 from app.services.visitor_passes import get_visitor_pass_service
 
 RECOGNITION_MAX_AGE_SECONDS = 60
@@ -48,6 +48,27 @@ class RecognitionDispatchCheckpoint:
     vehicle_id: uuid.UUID | None
     person_id: uuid.UUID | None
     visitor_pass_id: uuid.UUID | None
+
+
+def recognition_vehicle() -> Select[tuple[Vehicle]]:
+    """One scalar-relationship read. Dispatch refreshes it only after taking locks."""
+    owner = joinedload(Vehicle.owner)
+    return select(Vehicle).options(
+        defer(Vehicle.vehicle_photo_data_url, raiseload=True),
+        owner.defer(Person.profile_photo_data_url, raiseload=True),
+        owner.joinedload(Person.schedule),
+        owner.joinedload(Person.group),
+        joinedload(Vehicle.schedule),
+    )
+
+
+async def recognition_schedule(
+    session: AsyncSession, vehicle: Vehicle, at: datetime, config: RuntimeConfig,
+) -> ScheduleEvaluation:
+    return await evaluate_vehicle_schedule(
+        session, vehicle, at, timezone_name=config.site_timezone,
+        default_policy=config.schedule_default_policy,
+    )
 
 
 def recognition_deadline(captured_at: datetime, first_received_at: datetime) -> datetime:
@@ -287,24 +308,13 @@ async def _current_facts(
         )
         # Refresh relationship snapshots after their authoritative rows are locked.
         vehicle = await session.scalar(
-            select(Vehicle)
-            .where(Vehicle.id == vehicle.id)
-            .options(
-                defer(Vehicle.vehicle_photo_data_url, raiseload=True),
-                selectinload(Vehicle.owner).defer(Person.profile_photo_data_url, raiseload=True),
-                selectinload(Vehicle.schedule),
-                selectinload(Vehicle.owner).selectinload(Person.schedule),
-            )
+            recognition_vehicle().where(Vehicle.id == vehicle.id)
             .execution_options(populate_existing=True)
         )
+        if vehicle is None:
+            raise RecognitionAuthorizationDenied("Vehicle is no longer available.")
         config = await get_runtime_config_for_session(session)
-        evaluation = await evaluate_vehicle_schedule(
-            session,
-            vehicle,
-            checked_at,
-            timezone_name=config.site_timezone,
-            default_policy=config.schedule_default_policy,
-        )
+        evaluation = await recognition_schedule(session, vehicle, checked_at, config)
         if not evaluation.allowed and not allow_vehicle_schedule_override:
             raise RecognitionAuthorizationDenied("Current vehicle permissions do not allow access.")
     else:

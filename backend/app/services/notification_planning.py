@@ -7,7 +7,7 @@ from collections.abc import Awaitable, Callable
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.logging import get_logger
@@ -25,7 +25,7 @@ from app.services.settings import RuntimeConfig
 from app.services.workflow_session import SessionFactory
 from app.services.workflows import notification_payloads
 from app.services.workflows.action_definitions import WorkflowConfigurationError
-from app.services.workflows.catalog import GATE_MALFUNCTION_EVENT_TYPE
+from app.services.workflows.catalog import ATTENTION_TRIGGER, GATE_MALFUNCTION_EVENT_TYPE
 from app.services.workflows.channel_definitions import validate_notification_actions
 from app.services.workflows.context import normalize_string_list, render_template
 from app.services.workflows.execution_contracts import (
@@ -107,17 +107,21 @@ class NotificationPlanner:
                 return [notification_payloads.normalize_rule_payload(rule) for rule in rules_override]
             except TemplateRecipientError as exc:
                 raise WorkflowConfigurationError("Invalid notification variable recipients.") from exc
+        trigger = NotificationRule.trigger_event == context.event_type
+        attention_id = context.facts.get("attention_rule_id")
+        if attention_id and context.facts.get("attention_alert_id"):
+            household = (NotificationRule.trigger_event == ATTENTION_TRIGGER) & (
+                NotificationRule.id == uuid.UUID(attention_id)
+            )
+            trigger = household if context.event_type == ATTENTION_TRIGGER else or_(trigger, household)
+        elif context.event_type == ATTENTION_TRIGGER:
+            return []
         async with self.sessions() as session:
-            return (
-                await session.scalars(
-                    select(NotificationRule)
-                    .where(
-                        NotificationRule.trigger_event == context.event_type,
-                        NotificationRule.is_active.is_(True),
-                    )
-                    .order_by(NotificationRule.created_at)
-                )
-            ).all()
+            return (await session.scalars(
+                select(NotificationRule).where(trigger, NotificationRule.is_active.is_(True))
+                .order_by(NotificationRule.trigger_event == ATTENTION_TRIGGER,
+                          NotificationRule.created_at, NotificationRule.id)
+            )).all()
 
     async def conditions_match(
         self,

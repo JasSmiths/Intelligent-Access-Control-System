@@ -18,7 +18,8 @@ pytestmark = pytest.mark.asyncio
 from app.api.dependencies import current_user
 from app.api.v1 import visitor_passes as api
 from app.db.session import AsyncSessionLocal, engine
-from app.models import User, VisitorPass, AuditLog
+from app.models import VisitorPass, AuditLog
+from test_support.users import synthetic_user
 from app.models.enums import UserRole
 from app.services import action_confirmations, visitor_passes as owner
 from app.services.telemetry import actor_from_user
@@ -35,27 +36,13 @@ async def isolated(monkeypatch):
     await engine.dispose()
 
 
-async def user(role=UserRole.ADMIN, active=True):
-    row = User(
-        username=uuid.uuid4().hex,
-        full_name="Synthetic Operator",
-        password_hash="unused",
-        role=role,
-        is_active=active,
-    )
-    async with AsyncSessionLocal() as s:
-        s.add(row)
-        await s.commit()
-    return row
-
-
-async def call(action, actor, data=None, row_id=None, confirmed=True):
+async def call(action, actor, data=None, row_id=None, confirmed=True, reviewed=None):
     data = dict(data or {})
     app = FastAPI()
     app.include_router(api.router, prefix="/api/v1/visitor-passes")
     app.dependency_overrides[current_user] = lambda: actor
     if confirmed:
-        payload = {k: v for k, v in data.items() if v is not None}
+        payload = dict(data if reviewed is None else reviewed)
         if row_id:
             payload["pass_id"] = str(row_id)
         async with AsyncSessionLocal() as s:
@@ -71,10 +58,10 @@ async def call(action, actor, data=None, row_id=None, confirmed=True):
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://synthetic"
     ) as client:
-        response = await client.request("PATCH" if action == "update" else "POST", url, json=data)
+        response = await client.request({"update": "PATCH", "delete": "DELETE"}.get(action, "POST"), url, json=data)
     if response.status_code >= 400:
         return {"error": response.json()["detail"]}
-    return {"visitor_pass": response.json()}
+    return {"visitor_pass": response.json() if response.content else None}
 
 
 def values():
@@ -99,7 +86,7 @@ async def audits(actor):
 
 
 async def test_pass_crud_shared_fields_actor_and_phone_clear():
-    actor = await user()
+    actor = await synthetic_user()
     data = values()
     created = await call("create", actor, data)
     row = created["visitor_pass"]
@@ -123,7 +110,7 @@ async def test_pass_crud_shared_fields_actor_and_phone_clear():
 
 
 async def test_pass_preview_has_no_mutation():
-    actor = await user()
+    actor = await synthetic_user()
     result = await call("create", actor, values(), confirmed=False)
     assert result.get("error") or result.get("requires_confirmation")
     assert await audits(actor) == []
@@ -139,7 +126,7 @@ async def test_pass_preview_has_no_mutation():
 
 
 async def test_pass_audit_failure_rolls_back(monkeypatch):
-    actor = await user()
+    actor = await synthetic_user()
 
     async def fail(*args, **kw):
         raise RuntimeError("synthetic audit failure")
@@ -158,7 +145,7 @@ async def test_pass_audit_failure_rolls_back(monkeypatch):
 
 
 async def test_pass_realtime_failure_keeps_committed_success(monkeypatch):
-    actor = await user()
+    actor = await synthetic_user()
 
     async def fail(*args, **kw):
         raise RuntimeError("synthetic realtime failure")
@@ -194,7 +181,7 @@ async def notification_call(action, actor, data=None, row_id=None, confirmed=Tru
     app.include_router(notification_api.router, prefix="/api/v1/notifications")
     app.dependency_overrides[current_user] = lambda: actor
     if confirmed:
-        payload = {"rule_id": str(row_id)} if action == "delete" else data
+        payload = {**data, "rule_id": str(row_id)} if row_id else data
         async with AsyncSessionLocal() as s:
             c = await action_confirmations.create_action_confirmation(
                 s, user=actor, action="notification_rule." + action, payload=payload
@@ -215,7 +202,7 @@ async def notification_call(action, actor, data=None, row_id=None, confirmed=Tru
 
 
 async def test_notification_mutation_audits_and_fields():
-    actor = await user()
+    actor = await synthetic_user()
     created = await notification_call("create", actor, notification_values())
     row = created["workflow"]
     assert row["name"] == "Synthetic Workflow"
@@ -245,7 +232,7 @@ async def test_notification_mutation_audits_and_fields():
 
 @pytest.mark.parametrize("changes", [{"name": "   "}, {"name": "x" * 161}, {"actions": []}])
 async def test_notification_invalid_update_preserves_row(changes):
-    actor = await user()
+    actor = await synthetic_user()
     row = (await notification_call("create", actor, notification_values()))["workflow"]
     result = await notification_call("update", actor, changes, row["id"])
     assert "error" in result
@@ -257,7 +244,7 @@ async def test_notification_invalid_update_preserves_row(changes):
 
 @pytest.mark.parametrize("action", ["create", "update", "delete"])
 async def test_notification_audit_failure_is_atomic(action, monkeypatch):
-    actor = await user()
+    actor = await synthetic_user()
     data = notification_values()
     async with AsyncSessionLocal() as s:
         row = await notification_rules.create_rule(s, data, user=actor, source="api")
@@ -292,7 +279,7 @@ async def test_notification_audit_failure_is_atomic(action, monkeypatch):
 
 
 async def test_notification_confirmation_prevents_write():
-    actor = await user()
+    actor = await synthetic_user()
     result = await notification_call(
         "create", actor, notification_values(), confirmed=False
     )
@@ -312,7 +299,7 @@ async def test_notification_confirmation_prevents_write():
 
 
 async def test_notification_real_actor_required():
-    actor = await user(UserRole.STANDARD)
+    actor = await synthetic_user(UserRole.STANDARD)
     result = await notification_call("create", actor, notification_values())
     assert result["error"] == "Admin access required"
 
@@ -322,7 +309,7 @@ async def test_notification_real_actor_required():
 async def test_notification_concurrent_partial_updates():
     import asyncio
 
-    actor = await user()
+    actor = await synthetic_user()
     async with AsyncSessionLocal() as s:
         row = await notification_rules.create_rule(
             s, notification_values(), user=actor, source="api"
@@ -371,7 +358,7 @@ async def automation_call(action, actor, data=None, row_id=None, confirmed=True)
     app.include_router(automation_api.router, prefix="/api/v1/automations")
     app.dependency_overrides[current_user] = lambda: actor
     if confirmed:
-        payload = {"rule_id": str(row_id)} if action == "delete" else data
+        payload = {**data, "rule_id": str(row_id)} if row_id else data
         async with AsyncSessionLocal() as s:
             c = await action_confirmations.create_action_confirmation(
                 s, user=actor, action="automation_rule." + action, payload=payload
@@ -391,7 +378,7 @@ async def automation_call(action, actor, data=None, row_id=None, confirmed=True)
 
 
 async def test_automation_crud_audit_and_action_only_hardening():
-    actor = await user()
+    actor = await synthetic_user()
     created = await automation_call("create", actor, automation_values())
     row = created["automation"]
     assert row["name"] == "Synthetic Automation"
@@ -427,7 +414,7 @@ async def test_automation_crud_audit_and_action_only_hardening():
     "changes", [{"name": "   "}, {"name": "x" * 161}, {"actions": []}, {"triggers": []}]
 )
 async def test_automation_invalid_updates_roll_back(changes):
-    actor = await user()
+    actor = await synthetic_user()
     row = (await automation_call("create", actor, automation_values()))["automation"]
     result = await automation_call("update", actor, changes, row["id"])
     assert "error" in result
@@ -439,27 +426,27 @@ async def test_automation_invalid_updates_roll_back(changes):
 
 @pytest.mark.parametrize("action", ["create", "update", "delete"])
 async def test_automation_audit_failure_rolls_back(action, monkeypatch):
-    actor = await user()
+    actor = await synthetic_user()
     values_ = automation_values()
-    service = automation_owner.AutomationService()
+    from app.services import automation_rules
     async with AsyncSessionLocal() as s:
-        row = await service.create_rule(s, **values_, created_by=actor)
+        row = await automation_rules.create_rule(s, **values_, created_by=actor)
         await s.commit()
 
     async def fail(*args, **kw):
         raise RuntimeError("synthetic audit failure")
 
-    monkeypatch.setattr(automation_owner, "write_audit_log", fail)
+    monkeypatch.setattr(automation_rules, "write_audit_log", fail)
     with pytest.raises(RuntimeError):
         async with AsyncSessionLocal() as s:
             if action == "create":
-                await service.create_rule(s, **{**values_, "name": "No commit"}, created_by=actor)
+                await automation_rules.create_rule(s, **{**values_, "name": "No commit"}, created_by=actor)
             else:
                 current = await s.get(AutomationRule, row.id)
                 if action == "update":
-                    await service.update_rule(s, current, actor=actor, name="No commit")
+                    await automation_rules.update_rule(s, current, actor=actor, name="No commit")
                 else:
-                    await service.delete_rule(s, current, actor=actor)
+                    await automation_rules.delete_rule(s, current, actor=actor)
             await s.commit()
     async with AsyncSessionLocal() as s:
         persisted = await s.get(AutomationRule, row.id)
@@ -475,7 +462,7 @@ async def test_automation_audit_failure_rolls_back(action, monkeypatch):
 
 
 async def test_automation_confirmation_prevents_mutation():
-    actor = await user()
+    actor = await synthetic_user()
     result = await automation_call("create", actor, automation_values(), confirmed=False)
     assert result.get("error") or result.get("requires_confirmation")
     async with AsyncSessionLocal() as s:
@@ -490,13 +477,62 @@ async def test_automation_confirmation_prevents_mutation():
 
 
 async def test_automation_requires_real_admin():
-    actor = await user(UserRole.STANDARD)
+    actor = await synthetic_user(UserRole.STANDARD)
     result = await automation_call("create", actor, automation_values())
     assert "error" in result
 
 
 async def test_pass_requires_admin():
-    actor = await user(UserRole.STANDARD)
+    actor = await synthetic_user(UserRole.STANDARD)
     result = await call("create", actor, values())
     assert result["error"] == "Admin access required"
     assert await audits(actor) == []
+
+
+async def test_plate_clear_requires_review_and_committed_pass_never_needs_refresh(monkeypatch):
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    actor = await synthetic_user()
+    original_refresh = AsyncSession.refresh
+
+    async def prevent_postcommit_refresh(self, row, *args, **kwargs):
+        if isinstance(row, VisitorPass) and not self.in_transaction():
+            raise AssertionError("The response must already be captured")
+        return await original_refresh(self, row, *args, **kwargs)
+
+    monkeypatch.setattr(AsyncSession, "refresh", prevent_postcommit_refresh)
+    identity = (await call("create", actor, values()))["visitor_pass"]["id"]
+    refused = await call("update", actor, {"number_plate": None}, identity, reviewed={})
+    assert "does not match" in refused["error"]
+    assert len(await audits(actor)) == 1
+    approved = await call("update", actor, {"number_plate": None}, identity)
+    assert approved["visitor_pass"]["number_plate"] is None
+
+    async def offline(*args, **kwargs):
+        raise RuntimeError("Synthetic offline")
+
+    monkeypatch.setattr(owner.event_bus, "publish", offline)
+    assert await call("delete", actor, row_id=identity) == {"visitor_pass": None}
+    assert [a.action for a in await audits(actor)][-1] == "visitor_pass.delete"
+
+
+@pytest.mark.parametrize("kind", ["notification", "automation"])
+async def test_rule_confirmation_only_applies_to_the_selected_rule(kind):
+    actor = await synthetic_user()
+    if kind == "notification":
+        row = (await notification_call("create", actor, notification_values()))["workflow"]
+        api_owner = notification_api
+    else:
+        row = (await automation_call("create", actor, automation_values()))["automation"]
+        api_owner = automation_api
+    data = {"name": "Different target"}
+    async with AsyncSessionLocal() as s:
+        token = await action_confirmations.create_action_confirmation(
+            s, user=actor, action=kind+"_rule.update", payload={**data, "rule_id": str(uuid.uuid4())}
+        )
+    app = FastAPI()
+    app.include_router(api_owner.router)
+    app.dependency_overrides[current_user] = lambda: actor
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://synthetic") as client:
+        response = await client.patch("/rules/" + row["id"], json={**data, "confirmation_token": token["confirmation_token"]})
+        assert response.status_code == 403

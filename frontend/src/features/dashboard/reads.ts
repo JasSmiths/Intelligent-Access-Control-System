@@ -66,14 +66,28 @@ function useDashboardEvents() {
 function newestActivity(rows: AccessEvent[]) {
   return rows.sort((left, right) => right.occurred_at.localeCompare(left.occurred_at) || right.id.localeCompare(left.id)).slice(0, 40);
 }
-export function useDashboardReads() {
-  const presence = useDashboardRead<PresenceSummary>("/api/v1/presence/summary", { counts: { total: 0, present: 0, exited: 0, unknown: 0 }, inside: { people: [], hidden: 0 } });
+export function useDashboardReads(now = new Date()) {
+  const presence = useDashboardRead<PresenceSummary>("/api/v1/presence/summary", {
+    counts: { total: 0, present: 0, exited: 0, unknown: 0 },
+    tracked: 0, inside: { people: [], hidden: 0 }, exited_today: { people: [], hidden: 0 }
+  });
   const expected = useDashboardRead<ExpectedPresenceOverview | null>("/api/v1/presence/expected-today/summary", null);
   const events = useDashboardEvents();
+  // Use the existing dashboard clock. A quiet night has no realtime event to
+  // retire yesterday's departures and forecast when the site's day changes.
+  const zone = expected.value?.timezone;
+  const calendar = React.useMemo(() => zone ? new Intl.DateTimeFormat("en-GB", { timeZone: zone }) : null, [zone]);
+  const day = calendar?.format(now);
+  const previous = React.useRef(day);
+  React.useEffect(() => {
+    const last = previous.current;
+    previous.current = day;
+    if (day && last && day !== last) void Promise.allSettled([presence.refresh(), expected.refresh()]);
+  }, [day, presence.refresh, expected.refresh]);
   const refresh = React.useCallback(async () => {
     const results = await Promise.allSettled([presence.refresh(), expected.refresh(), events.refresh()]);
     const failure = results.find((result) => result.status === "rejected");
     if (failure?.status === "rejected") throw failure.reason;
   }, [presence.refresh, expected.refresh, events.refresh]);
-  return { refresh, presence: presence.value.inside.people, presenceCounts: presence.value.counts, insideHidden: presence.value.inside.hidden, expectedPresence: expected.value, events: events.value, error: presence.error || expected.error || events.error };
+  return { refresh, summary: presence.value, expectedPresence: expected.value, events: events.value, error: presence.error || expected.error || events.error };
 }

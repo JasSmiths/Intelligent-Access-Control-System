@@ -1,11 +1,10 @@
-import { BarChart3, Bell, CalendarDays, Car, ClipboardPaste, Clock3, DoorOpen, FileText, Gauge, GitBranch, History, Home, Lock, MapPinned, MoveHorizontal, PlugZap, Settings, SlidersHorizontal, Trophy, UserRound, Users, Warehouse } from "lucide-react";
+import { BarChart3, Bell, Activity, Car, ClipboardPaste, Clock3, DoorOpen, FileText, Gauge, GitBranch, History, Home, Lock, MapPinned, PlugZap, Settings, SlidersHorizontal, UserRound, Users, Warehouse } from "lucide-react";
 import type React from "react";
 import type { UserAccount, ViewKey } from "../api/types";
 export type NavigationItem = { key: ViewKey; label: string; icon: React.ElementType; group: "Operations" | "Access" | "Insights" | "Settings"; adminOnly?: boolean };
 export const primaryNavItems: NavigationItem[] = [
   { key: "dashboard", label: "Dashboard", icon: Home, group: "Operations" },
-  { key: "events", label: "Events", icon: CalendarDays, group: "Operations" },
-  { key: "movements", label: "Movements", icon: MoveHorizontal, group: "Operations" },
+  { key: "activity", label: "Activity", icon: Activity, group: "Operations" },
   { key: "alerts", label: "Alerts", icon: Bell, group: "Operations" },
   { key: "people", label: "People", icon: UserRound, group: "Access" },
   { key: "groups", label: "Groups", icon: Users, group: "Access" },
@@ -13,7 +12,6 @@ export const primaryNavItems: NavigationItem[] = [
   { key: "schedules", label: "Schedules", icon: Clock3, group: "Access" },
   { key: "passes", label: "Passes", icon: ClipboardPaste, group: "Access" },
   { key: "reports", label: "Reports", icon: BarChart3, group: "Insights" },
-  { key: "top_charts", label: "Top Charts", icon: Trophy, group: "Insights" },
   { key: "logs", label: "Investigations", icon: FileText, group: "Insights", adminOnly: true },
   { key: "settings", label: "Settings", icon: Settings, group: "Settings" }
 ];
@@ -44,9 +42,7 @@ export const viewPaths: Record<ViewKey, string> = {
   schedules: "/schedules",
   passes: "/passes",
   vehicles: "/vehicles",
-  top_charts: "/top-charts",
-  events: "/events",
-  movements: "/movements",
+  activity: "/activity",
   alerts: "/alerts",
   reports: "/reports",
   integrations: "/integrations",
@@ -70,6 +66,7 @@ const pathViews = Object.entries(viewPaths).reduce<Record<string, ViewKey>>((acc
 }, {});
 export function viewFromPath(pathname: string): ViewKey | null {
   const normalized = pathname.length > 1 ? pathname.replace(/\/+$/, "") : pathname;
+  if (normalized === "/events" || normalized === "/movements") return "activity";
   return pathViews[normalized] ?? null;
 }
 export function initialViewFromLocation(): ViewKey {

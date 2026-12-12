@@ -13,7 +13,11 @@ async def movement_readiness(sessions: SessionFactory, *, include_ready: bool = 
     completed_future = "" if include_ready else " AND completed_at + INTERVAL '20 seconds' > t.now"
     saga_future = "" if include_ready else " AND updated_at + INTERVAL '20 seconds' > t.now"
     reservation_future = "" if include_ready else " AND dispatch_deadline + INTERVAL '1 microsecond' > t.now"
+    expiry_future = "" if include_ready else " AND c.expires_at > t.now"
     branches: tuple[str, ...] = (
+        "SELECT c.expires_at FROM missed_exit_recovery_attempts a JOIN notification_action_contexts c "
+        "ON c.id=a.action_context_id,t WHERE a.outcome='awaiting_resident' AND c.consumed_at IS NULL "
+        "AND c.action='resident.missed_exit.allow_entry'" + expiry_future + " ORDER BY c.expires_at,c.id LIMIT 1",
         "SELECT lease_expires_at FROM gate_command_records,t WHERE state='LEASED'" + future + " ORDER BY lease_expires_at,id LIMIT 1",
         "SELECT completed_at + INTERVAL '20 seconds' FROM gate_command_records,t WHERE state='ACCEPTED' AND mechanically_confirmed IS FALSE" + completed_future + " ORDER BY completed_at,id LIMIT 1",
         "SELECT updated_at + INTERVAL '20 seconds' FROM movement_sagas,t WHERE state='PHYSICAL_COMMAND_PENDING'" + saga_future + " ORDER BY updated_at,id LIMIT 1",

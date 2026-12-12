@@ -1,7 +1,7 @@
 import { Construction } from "lucide-react";
 import React from "react";
 
-import { api, createActionConfirmation } from "../../api/client";
+import { confirmedPost } from "../../api/confirmed";
 import type { MaintenanceStatus, UserAccount } from "../../api/types";
 
 export function MaintenanceModeSettings({
@@ -31,14 +31,10 @@ export function MaintenanceModeSettings({
       const payload = {
         reason: active ? "Disabled from Settings General" : "Enabled from Settings General"
       };
-      const confirmation = await createActionConfirmation(action, payload, {
+      const next = await confirmedPost<MaintenanceStatus>(path, action, payload, {
         target_entity: "MaintenanceMode",
         target_label: "Maintenance Mode",
         reason: payload.reason
-      });
-      const next = await api.post<MaintenanceStatus>(path, {
-        ...payload,
-        confirmation_token: confirmation.confirmation_token
       });
       onStatusChanged?.(next);
     } catch (toggleError) {

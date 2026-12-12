@@ -4,6 +4,7 @@ from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 import pytest
+from fastapi import HTTPException
 
 from app.api.v1 import events as events_api
 from app.api.v1.events import (
@@ -15,6 +16,7 @@ from app.api.v1.events import (
     alert_snapshot,
     event_snapshot,
 )
+from app.api.v1.history import range_boundary, read_cursor, site_zone, write_cursor
 from app.models import AccessEvent, Anomaly, User
 from app.models.enums import (
     AccessDecision,
@@ -347,3 +349,20 @@ def test_delete_alert_snapshot_removes_file_and_context(
 
     assert not snapshot_path.exists()
     assert "snapshot" not in row.context
+
+
+def test_local_history_boundaries_cover_dst_and_cursor_validation() -> None:
+    zone = site_zone('Europe/London')
+    spring_start = range_boundary('2026-03-29', zone)
+    spring_end = range_boundary('2026-03-30', zone)
+    autumn_start = range_boundary('2026-10-25', zone)
+    autumn_end = range_boundary('2026-10-26', zone)
+    assert spring_end - spring_start == timedelta(hours=23)
+    assert autumn_end - autumn_start == timedelta(hours=25)
+    with pytest.raises(HTTPException) as malformed:
+        read_cursor('not-base64', {'q': 'A'})
+    assert malformed.value.status_code == 422
+    bound_cursor = write_cursor(datetime.now(UTC), datetime.now(UTC), uuid4(), {'q': 'A'})
+    with pytest.raises(HTTPException) as mismatch:
+        read_cursor(bound_cursor, {'q': 'B'})
+    assert mismatch.value.status_code == 422

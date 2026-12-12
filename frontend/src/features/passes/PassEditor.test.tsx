@@ -1,8 +1,8 @@
-import React from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { api, createActionConfirmation } from "../../api/client";
 import { VisitorPassModal } from "./PassEditor";
+import { answerConfirm } from "../../test/confirm";
 import type { VisitorPass } from "./types";
 
 vi.mock("../../api/client", () => ({
@@ -58,10 +58,18 @@ it("creates a duration pass with a normalized plate and optional phone through c
   expect(createActionConfirmation).toHaveBeenCalledWith("visitor_pass.create", expect.objectContaining({ number_plate: "AB12CDE" }), expect.any(Object));
 });
 
-it("keeps one-time pass creation available without a plate", async () => {
+it("requires an explicit time-only choice and consent before admitting a visitor without a plate", async () => {
   editor();
   fireEvent.change(screen.getByLabelText("Visitor name"), { target: { value: "Visitor" } });
-  fireEvent.submit(screen.getByRole("dialog", { name: "Visitor pass" }));
+  const form = screen.getByRole("dialog", { name: "Visitor pass" });
+  fireEvent.submit(form);
+  expect(createActionConfirmation).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Time-only visitor" }));
+  fireEvent.submit(form);
+  await answerConfirm("cancel");
+  expect(createActionConfirmation).not.toHaveBeenCalled();
+  fireEvent.submit(form);
+  await answerConfirm("confirm");
   await waitFor(() => expect(api.post).toHaveBeenCalledWith("/api/v1/visitor-passes", expect.objectContaining({ pass_type: "one-time", number_plate: null })));
 });
 

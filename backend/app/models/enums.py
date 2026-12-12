@@ -46,6 +46,7 @@ class VisitorPassType(StrEnum):
 
 
 class AnomalyType(StrEnum):
+    OPERATIONAL = "operational"
     UNAUTHORIZED_PLATE = "unauthorized_plate"
     DUPLICATE_ENTRY = "duplicate_entry"
     DUPLICATE_EXIT = "duplicate_exit"

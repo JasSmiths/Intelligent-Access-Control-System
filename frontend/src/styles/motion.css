@@ -52,7 +52,6 @@
   .dashboard-grid > .card:nth-child(n+6) { animation-delay: 235ms; }
   .status-metrics strong, .presence-stat > strong { animation: console-reveal 650ms var(--ease-out) backwards; animation-delay: 120ms; }
   .access-pulse-band { transform-box: view-box; transform-origin: 50% 53%; animation: console-ring 700ms var(--ease-out) backwards; }
-  .mobile-nav-scrim { animation: console-fade 220ms ease-out; }
   .modal-backdrop, .search-palette-backdrop, .workflow-recipient-modal::backdrop { animation: console-fade 280ms ease-out; }
   .modal-card, .search-palette, .workflow-recipient-modal { animation: console-modal-in 480ms var(--ease-out) backwards; }
   .alert-tray, .profile-menu, .notification-toast{ animation: console-dialog 320ms var(--ease-out); }
@@ -69,7 +68,7 @@
   .nav-item.active > svg { animation: console-ring 380ms var(--ease-out); }
   .settings-home-destination:hover .settings-home-destination-arrow { transform: translateX(4px); }
   :is(input, select, textarea) { transition: border-color 180ms, box-shadow 220ms; }
-  .presence-bar > *, .mini-bars i { transition: width 600ms var(--ease-out), height 600ms var(--ease-out); }
+  .presence-bar > * { transition: width 600ms var(--ease-out), height 600ms var(--ease-out); }
   .event-feed-row, .gate-row, .anomaly-feed-row { transition: background-color 180ms; }
   @media (max-width: 980px) {
     .sidebar { transition: transform 360ms var(--ease-out), visibility 0s 360ms; }

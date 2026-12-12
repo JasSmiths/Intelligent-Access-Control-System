@@ -4,15 +4,12 @@ import { auditResource } from "../lib/realtime";
 import { ClipboardPaste, Plus, RefreshCw } from "lucide-react";
 import React from "react";
 
-import { api, createActionConfirmation, isAbortError } from "../api/client";
-import { isRecord, stringPayload } from "../lib/format";
+import { api, isAbortError } from "../api/client";
+import { confirmedDelete, confirmedPost } from "../api/confirmed";
 import { EmptyState, ErrorState, LoadingState } from "../ui/primitives";
 import type { RealtimeMessage } from "../api/types";
-
-
-
 import type { VisitorPassStatus, VisitorPass } from "../features/passes/types";
-import { visitorPassStatuses, defaultVisitorPassFilters, visitorPassMatches, visitorPassMatchesStatus, isVisitorPassRealtimeEvent, visitorPassFromRealtime } from "../features/passes/model";
+import { visitorPassStatuses, defaultVisitorPassFilters, visitorPassMatches, visitorPassMatchesStatus, isVisitorPassRealtimeEvent, visitorPassFromRealtime, visitorPassIdFromRealtime } from "../features/passes/model";
 import { PassFilterBar, VisitorPassCard } from "../features/passes/components";
 import { VisitorPassDetailsModal } from "../features/passes/PassDetails";
 import { VisitorPassModal } from "../features/passes/PassEditor";
@@ -46,11 +43,11 @@ export function PassesView({ query }: { query: string }) {
     if (signal.type !== "realtime" || !isVisitorPassRealtimeEvent(signal.message)) return;
     const latest = signal.message;
     if (latest.type === "visitor_pass.deleted") {
-      const id = isRecord(latest.payload.visitor_pass) ? stringPayload(latest.payload.visitor_pass.id) : "";
-      if (id) { setPasses((current) => current.filter((item) => item.id !== id)); setDetailPass((current) => current?.id === id ? null : current); setModalPass((current) => current?.id === id ? null : current); }
+      const id = visitorPassIdFromRealtime(latest);
+      if (id) setPasses((current) => current.filter((item) => item.id !== id));
     } else {
-      const livePass = visitorPassFromRealtime(latest);
-      if (livePass) { setPasses((current) => [livePass, ...current.filter((item) => item.id !== livePass.id)]); setDetailPass((current) => current?.id === livePass.id ? livePass : current); setModalPass((current) => current?.id === livePass.id ? livePass : current); }
+      const row = visitorPassFromRealtime(latest);
+      if (row) setPasses((current) => [row, ...current.filter((item) => item.id !== row.id)].slice(0, 100));
     }
   }), [signals]);
 
@@ -83,16 +80,12 @@ export function PassesView({ query }: { query: string }) {
     setError("");
     try {
       const payload = { reason: "Cancelled from dashboard" };
-      const confirmation = await createActionConfirmation("visitor_pass.cancel", { ...payload, pass_id: visitorPass.id }, {
+      const cancelled = await confirmedPost<VisitorPass>(`/api/v1/visitor-passes/${visitorPass.id}/cancel`, "visitor_pass.cancel", { ...payload, pass_id: visitorPass.id }, {
         target_entity: "VisitorPass",
         target_id: visitorPass.id,
         target_label: visitorPass.visitor_name,
         reason: "Cancel visitor pass"
-      });
-      const cancelled = await api.post<VisitorPass>(`/api/v1/visitor-passes/${visitorPass.id}/cancel`, {
-        ...payload,
-        confirmation_token: confirmation.confirmation_token
-      });
+      }, payload);
       await handlePassUpdated(cancelled, "Pass cancelled");
       return cancelled;
     } catch (cancelError) {
@@ -105,14 +98,11 @@ export function PassesView({ query }: { query: string }) {
     setError("");
     try {
       const confirmationPayload = { pass_id: visitorPass.id };
-      const confirmation = await createActionConfirmation("visitor_pass.delete", confirmationPayload, {
+      await confirmedDelete(`/api/v1/visitor-passes/${visitorPass.id}`, "visitor_pass.delete", confirmationPayload, {
         target_entity: "VisitorPass",
         target_id: visitorPass.id,
         target_label: visitorPass.visitor_name,
         reason: "Delete visitor pass"
-      });
-      await api.delete(`/api/v1/visitor-passes/${visitorPass.id}`, {
-        confirmation_token: confirmation.confirmation_token
       });
       setPasses((current) => current.filter((item) => item.id !== visitorPass.id));
       try { await loadPasses(); } catch { setError("Pass deleted, but the list could not be refreshed. Refresh to retry the read."); }

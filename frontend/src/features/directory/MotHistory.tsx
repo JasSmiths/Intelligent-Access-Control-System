@@ -1,3 +1,4 @@
+import { PageButtons } from "../../ui/primitives";
 import * as React from "react";
 import { readMotHistory, type MotHistoryPage } from "../../api/vehicleInformation";
 import { Badge } from "../../ui/primitives";
@@ -39,7 +40,13 @@ export function MotHistory({ vehicleId, revision }: { vehicleId: string; revisio
             </details>
           </li>)}
         </ol>
-        <div className="mot-history-pagination"><button type="button" disabled={loading || cursors.length === 1} onClick={() => setCursors((values) => values.slice(0, -1))}>Previous</button><span>{page.total} tests</span><button type="button" disabled={loading || !page.next_cursor} onClick={() => setCursors((values) => [...values, page.next_cursor])}>Next</button></div>
+        <div className="mot-history-pagination">
+          <PageButtons loading={loading}
+            previous={cursors.length > 1 ? () => setCursors((values) => values.slice(0, -1)) : undefined}
+            next={page.next_cursor ? () => setCursors((values) => [...values, page.next_cursor]) : undefined}>
+            <span>{page.total} tests</span>
+          </PageButtons>
+        </div>
       </>}
     </div>}
   </details>;

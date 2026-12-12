@@ -4,7 +4,7 @@ import { useEditorDismiss } from "../../ui/useEditorDismiss";
 import { ArrowLeft, Check, Clock3, Users, X } from "lucide-react";
 import React from "react";
 import { useDirectoryOptions } from "../directory/reads";
-import type { Person, Schedule, UserAccount } from "../../api/types";
+import type { Schedule, UserAccount } from "../../api/types";
 import type { NotificationAction, NotificationActionType, NotificationCondition, NotificationIntegration, NotificationTriggerGroup } from "../../api/workflows";
 import { titleCase } from "../../lib/format";
 import { Badge } from "../../ui/primitives";

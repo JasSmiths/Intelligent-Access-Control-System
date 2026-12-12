@@ -4,23 +4,95 @@ from __future__ import annotations
 import asyncio
 import uuid
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import UTC, datetime
+from typing import Any
 
 from app.core.task_lifecycle import drain_owned
 from app.db.session import AsyncSessionLocal
+from app.modules.lpr.base import PlateRead
 from app.services.access.authorization import recognition_deadline
 from app.services.access.completion_database import access_session
-from app.services.access.evidence import AccessEvidenceResolver
-from app.services.access.execution import CollectedRecoveryEvidence
-from app.services.access.pipeline_contracts import CoordinatorClaim
+from app.services.access.evidence import (
+    AccessEvidenceResolver,
+    LocationRefreshRequired,
+    PreparedCameraEvidence,
+)
+from app.services.access.pipeline_contracts import CoordinatorClaim, WindowClaim
 from app.services.access.pipeline_store import assert_window_in_session
-from app.services.access.recovery_queue import RecoveryJob, claim_evidence_jobs
-from app.services.access.window_store import AccessWindowStore
-from app.services.resident_location_refresh import resume_location
-from app.services.settings import get_runtime_config_for_session
+from app.services.access.recovery_queue import (
+    RecoveryJob,
+    RecoveryWindowParked,
+    claim_evidence_jobs,
+    park_in_session,
+)
+from app.services.access.window_store import AccessWindowStore, StoredWindow
+from app.services.resident_location_contracts import LocationRefresh
+from app.services.resident_location_refresh import (
+    reserve_in_session,
+    resume_location,
+    wait_for_location,
+)
+from app.services.settings import RuntimeConfig, get_runtime_config_for_session
 from app.services.telemetry import TELEMETRY_CATEGORY_LPR, telemetry
 
 RECOVERY_CAPACITY = 2
+
+
+@dataclass(frozen=True)
+class CollectedRecoveryEvidence:
+    camera: PreparedCameraEvidence | None = None
+    location: LocationRefresh | None = None
+
+
+async def prepare_window_evidence(
+    window: StoredWindow, claim: WindowClaim, read: PlateRead, direction_read: PlateRead,
+    runtime: RuntimeConfig, trace: Any, *, park_recovery: bool,
+) -> CollectedRecoveryEvidence:
+    """Reserve a phone request with its probe. Only wait or analyse after closing the session."""
+    if not runtime.missed_exit_recovery_enabled:
+        camera = await AccessEvidenceResolver(runtime).prepare_camera_evidence(
+            read, direction_read, None, trace
+        )
+        return CollectedRecoveryEvidence(camera)
+    location: LocationRefresh | None = None
+    # Only a request for a newer fix needs a second probe. The second probe
+    # cannot request another fix, even if the first one was unavailable.
+    for probe_location in (True, False):
+        async with access_session(AsyncSessionLocal) as session:
+            runtime = await get_runtime_config_for_session(session)
+            resolver = AccessEvidenceResolver(runtime)
+            try:
+                camera_request = await resolver.probe_in_session(
+                    session, read, direction_read, trace,
+                    probe_location=probe_location, location_refresh=location,
+                )
+            except LocationRefreshRequired as request:
+                location = await reserve_in_session(
+                    session, person=request.person, vehicle=request.vehicle, config=runtime,
+                    read=direction_read, window=window, claim=claim,
+                )
+                if park_recovery and location is not None:
+                    await park_in_session(session, claim, owner_id=request.person.id,
+                        vehicle_id=request.vehicle.id, phone_epoch=location.epoch)
+                    await session.commit()
+                    raise RecoveryWindowParked() from None
+                await session.commit()
+            else:
+                if camera_request is None:
+                    return CollectedRecoveryEvidence(location=location)
+                if park_recovery and camera_request.recovery and camera_request.vehicle_id is not None:
+                    await park_in_session(session, claim, owner_id=camera_request.person_id,
+                        vehicle_id=camera_request.vehicle_id, phone_epoch=None)
+                    await session.commit()
+                    raise RecoveryWindowParked()
+                break
+        if location is not None:
+            location = await wait_for_location(location)
+    else:
+        raise RuntimeError("Phone evidence cannot be requested twice")
+    camera = await resolver.collect_camera(camera_request, direction_read, trace)
+    return CollectedRecoveryEvidence(camera, location)
 
 
 async def collect_recovery_evidence(job: RecoveryJob) -> CollectedRecoveryEvidence | None:

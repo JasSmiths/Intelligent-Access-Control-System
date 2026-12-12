@@ -21,6 +21,7 @@ from app.services.telemetry import (
     write_audit_log,
 )
 from app.services.workflows.action_definitions import WorkflowConfigurationError
+from app.services.workflows.catalog import ATTENTION_TRIGGER, NOTIFICATION_TRIGGERS
 from app.services.workflows.channel_definitions import validate_notification_actions
 from app.services.workflows.notification_payloads import normalize_rule_payload
 from app.services.workflows.template_recipients import TemplateRecipientError
@@ -47,6 +48,11 @@ async def _validate_recipients(session: AsyncSession, actions: list[dict[str, An
             raise MutationError("recipient_binding", "Notification recipients need review. Select current destinations again (" + reason + ").")
 
 
+def _require_trigger(trigger: str) -> None:
+    if trigger not in NOTIFICATION_TRIGGERS:
+        raise MutationError("invalid_rule", "Choose an available notification trigger.")
+
+
 def rule_values(payload: dict[str, Any]) -> dict[str, Any]:
     name = payload.get("name")
     if not isinstance(name, str) or not name.strip() or len(name.strip()) > 160:
@@ -60,8 +66,7 @@ def rule_values(payload: dict[str, Any]) -> dict[str, Any]:
         raise MutationError("invalid_actions", str(exc)) from exc
     except TemplateRecipientError as exc:
         raise MutationError("invalid_variable_recipients", str(exc)) from exc
-    if not normalized["trigger_event"]:
-        raise MutationError("invalid_rule", "A notification trigger is required.")
+    _require_trigger(normalized["trigger_event"])
     if not normalized["actions"]:
         raise MutationError("invalid_rule", "At least one notification action is required.")
     return {
@@ -126,6 +131,7 @@ async def set_automation_activation(
         rule_id = selected.id
     rule = await _locked_rule(session, rule_id)
     if active:
+        _require_trigger(rule.trigger_event)
         await _validate_recipients(session, rule.actions)
     rule.is_active = active
     return {"notification_rule_id": str(rule.id), "is_active": rule.is_active}
@@ -153,6 +159,18 @@ async def _audit(
     )
 
 
+async def _ensure_single_attention_rule(
+    session: AsyncSession, trigger: str, rule_id: UUID | None = None,
+) -> None:
+    # Rule writes already hold the shared configuration lock. The database also
+    # enforces this for concurrent writes outside the editor.
+    if trigger != ATTENTION_TRIGGER:
+        return
+    existing = await session.scalar(select(NotificationRule.id).where(NotificationRule.trigger_event == trigger))
+    if existing and existing != rule_id:
+        raise MutationError("invalid_rule", "Edit the existing Needs attention rule to change its recipients.")
+
+
 async def create_rule(
     session: AsyncSession, payload: dict[str, Any], *, user: User | None, source: str
 ) -> NotificationRule:
@@ -161,6 +179,7 @@ async def create_rule(
     try:
         actor = await _fresh_actor(session, actor)
         await _validate_recipients(session, values["actions"])
+        await _ensure_single_attention_rule(session, values["trigger_event"])
         rule = NotificationRule(**values)
         session.add(rule)
         await session.flush()
@@ -183,6 +202,7 @@ async def update_rule(
         rule = await _locked_rule(session, rule_id)
         before = rule_audit_snapshot(rule)
         values = rule_values({**before, **changes})
+        await _ensure_single_attention_rule(session, values["trigger_event"], rule_id)
         if "actions" in changes or changes.get("is_active") is True:
             await _validate_recipients(session, values["actions"])
         for key, value in values.items():

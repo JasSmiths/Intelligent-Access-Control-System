@@ -4,14 +4,14 @@ import { CommandReceiptDetails } from "../features/integrations/CommandReceiptDe
 import { CommandReceiptHistory } from "../features/integrations/CommandReceiptHistory";
 import { Toolbar } from "../ui/primitives";
 
-export function CommandHistoryView({ currentUser, targetId }: { currentUser: UserAccount; targetId?: string | null }) {
+export function CommandHistoryView({ currentUser, targetId, kind = "gate" }: { kind?: "gate" | "cover"; currentUser: UserAccount; targetId?: string | null }) {
   if (currentUser.role !== "admin") {
     return <section className="view-stack"><div className="permission-state" role="alert">Administrator access required for Command History.</div></section>;
   }
   return (
     <section className="view-stack settings-page">
       <Toolbar title="Command History" icon={History} />
-      <CommandReceiptHistory key={targetId} targetId={targetId} currentUser={currentUser} renderReceipt={(receipt) => <CommandReceiptDetails receipt={receipt} />} />
+      <CommandReceiptHistory key={`${kind}:${targetId}`} initialKind={kind} targetId={targetId} currentUser={currentUser} renderReceipt={(receipt) => <CommandReceiptDetails receipt={receipt} />} />
     </section>
   );
 }

@@ -7,10 +7,12 @@ own delivery and its current-authority checks; no provider or worker is invoked.
 from __future__ import annotations
 
 import uuid
+from datetime import timedelta
+from typing import Literal
 
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import defer, joinedload
 
 from app.db.session import AsyncSessionLocal
 from app.models import (
@@ -31,7 +33,12 @@ from app.services.access.payloads import (
     authorized_entry_message,
     notification_facts,
 )
-from app.services.access_device_commands import AccessDeviceCommandJournal, device_command_receipt
+from app.services.access_device_commands import (
+    DEVICE_COMMAND_EVIDENCE_WINDOW_SECONDS,
+    AccessDeviceCommandJournal,
+    device_command_receipt,
+)
+from app.services.attention import Problem, commit_with_alerts, report_problem, resolve_problem
 from app.services.automation_intake import reserve_trigger
 from app.services.notification_runs import NotificationRunStore
 from app.services.telemetry import (
@@ -43,6 +50,22 @@ from app.services.telemetry import (
 from app.services.workflows.automation_definition import automation_triggers_for_origin
 from app.services.workflows.notification_payloads import notification_context_payload
 from app.services.workflows.vehicle_away import vehicle_time_away_seconds
+
+
+def arrival_notice_id(event_id: uuid.UUID) -> uuid.UUID:
+    return uuid.uuid5(event_id, "access.authorized_entry.notification")
+
+
+def anomaly_notice_id(anomaly_id: uuid.UUID) -> uuid.UUID:
+    return uuid.uuid5(anomaly_id, "access.anomaly.notification")
+
+
+def device_notice_id(identity: uuid.UUID, kind: Literal["gate", "garage"]) -> uuid.UUID:
+    return uuid.uuid5(identity, f"access.{kind}.outcome.notification")
+
+
+def device_audit_id(identity: uuid.UUID, kind: Literal["gate", "garage"]) -> uuid.UUID:
+    return uuid.uuid5(identity, f"access.{kind}.outcome.audit")
 
 
 async def reserve_observation_outputs(
@@ -86,8 +109,25 @@ async def reserve_observation_outputs(
         await store.enqueue_in_session(
             session,
             notification_context_payload(context),
-            run_id=uuid.uuid5(anomaly.id, "access.anomaly.notification"),
+            run_id=anomaly_notice_id(anomaly.id),
         )
+
+
+async def _notification_identity(
+    session: AsyncSession, event: AccessEvent | None,
+) -> tuple[Person | None, Vehicle | None]:
+    """Use the recorded person and vehicle independently of any later reassignment."""
+    if event is None:
+        return None, None
+    person = await session.scalar(
+        select(Person).where(Person.id == event.person_id).options(
+            defer(Person.profile_photo_data_url, raiseload=True), joinedload(Person.group)
+        )
+    ) if event.person_id else None
+    vehicle = await session.get(
+        Vehicle, event.vehicle_id, options=[defer(Vehicle.vehicle_photo_data_url, raiseload=True)]
+    ) if event.vehicle_id else None
+    return person, vehicle
 
 
 async def reserve_verified_arrival_notification(session: AsyncSession, event: AccessEvent) -> None:
@@ -98,12 +138,9 @@ async def reserve_verified_arrival_notification(session: AsyncSession, event: Ac
     """
     if event.person_id is None:
         return
-    person = await session.scalar(
-        select(Person).where(Person.id == event.person_id).options(selectinload(Person.group))
-    )
+    person, vehicle = await _notification_identity(session, event)
     if person is None:
         return
-    vehicle = await session.get(Vehicle, event.vehicle_id) if event.vehicle_id else None
     facts = notification_facts(event, person, vehicle, authorized_entry_message(person, vehicle))
     time_away = await vehicle_time_away_seconds(session, event)
     facts["vehicle_time_away_seconds"] = str(time_away) if time_away is not None else ""
@@ -116,7 +153,7 @@ async def reserve_verified_arrival_notification(session: AsyncSession, event: Ac
     await NotificationRunStore().enqueue_in_session(
         session,
         notification_context_payload(context),
-        run_id=uuid.uuid5(event.id, "access.authorized_entry.notification"),
+        run_id=arrival_notice_id(event.id),
     )
 
 
@@ -136,9 +173,8 @@ async def reserve_gate_outcome_outputs(
     """
     if parent.state == GateCommandState.LEASED:
         return
-    identity = uuid.uuid5(parent.id, "access.gate.outcome.audit")
-    if await session.get(AuditLog, identity) is not None:
-        return
+    identity = device_audit_id(parent.id, "gate")
+    previously_recorded = await session.get(AuditLog, identity) is not None
     delivery = str(
         receipt.get("delivery") or (parent.command_metadata or {}).get("delivery") or "unknown"
     )
@@ -148,14 +184,18 @@ async def reserve_gate_outcome_outputs(
         or delivery != "accepted"
         and not verified_without_send
     )
-    person = (
-        await session.scalar(
-            select(Person).where(Person.id == event.person_id).options(selectinload(Person.group))
-        )
-        if event.person_id
-        else None
-    )
-    vehicle = await session.get(Vehicle, event.vehicle_id) if event.vehicle_id else None
+    if previously_recorded:
+        if receipt.get("mechanically_confirmed"):
+            await resolve_problem(session, Problem.GATE, parent.id, "Physical gate movement was confirmed.")
+        elif delivery == "accepted" and parent.completed_at:
+            # Reconciliation can repeatedly revisit the same unresolved parent.
+            now = await session.scalar(select(func.clock_timestamp()))
+            if now > parent.completed_at + timedelta(seconds=DEVICE_COMMAND_EVIDENCE_WINDOW_SECONDS):
+                await report_problem(session, Problem.GATE, parent.id,
+                    "The gate accepted its command but opening was not confirmed.",
+                    event_id=event.id, queue=NotificationRunStore())
+        return
+    person, vehicle = await _notification_identity(session, event)
     audit = await write_audit_log(
         session,
         category=TELEMETRY_CATEGORY_INTEGRATIONS,
@@ -176,26 +216,21 @@ async def reserve_gate_outcome_outputs(
         },
     )
     audit.id = identity
-    if delivery != "accepted" and not verified_without_send:
+    if delivery != "accepted" and not verified_without_send and not receipt.get("mechanically_confirmed"):
         description = {
-            "unknown": "Automatic gate request outcome is uncertain; review its receipts before another command.",
-            "partial": "Automatic gate request has different target outcomes; review each target receipt.",
-            "not_sent": "Automatic gate request was not sent. "
-            + (parent.detail or "Review its preconditions."),
-            "rejected": "Automatic gate request was rejected. "
-            + (parent.detail or "Review its receipt."),
-        }.get(delivery, "Automatic gate request needs review.")
+            "rejected": "The gate controller rejected the opening request.",
+            "not_sent": "The automatic gate request was withheld before sending.",
+            "partial": "The gate devices returned different results. Check each device.",
+        }.get(delivery, "The gate opening request has an uncertain outcome.")
         context = NotificationContext(
             event_type="gate_open_failed",
             subject=event.registration_number,
             severity="critical",
             facts=notification_facts(event, person, vehicle, description),
         )
-        await NotificationRunStore().enqueue_in_session(
-            session,
-            notification_context_payload(context),
-            run_id=uuid.uuid5(parent.id, "access.gate.outcome.notification"),
-        )
+        await report_problem(session, Problem.GATE, parent.id, description,
+            event_id=event.id, queue=NotificationRunStore(), specific=context,
+            notice_id=device_notice_id(parent.id, "gate"))
     await session.flush()
 
 
@@ -233,24 +268,18 @@ async def reserve_garage_outcome_outputs(
     receipt = device_command_receipt(command)
     origin = command.origin_context
     event = await session.get(AccessEvent, uuid.UUID(origin["access_event_id"]))
-    person = (
-        await session.scalar(
-            select(Person).where(Person.id == event.person_id).options(selectinload(Person.group))
-        )
-        if event and event.person_id
-        else None
-    )
-    vehicle = await session.get(Vehicle, event.vehicle_id) if event and event.vehicle_id else None
+    person, vehicle = await _notification_identity(session, event)
     delivery = receipt["delivery"]
     verified_without_send = delivery == "not_sent" and receipt["verified"]
+    scheduled = delivery == "not_sent" and command.reason_code == "outside_schedule"
     review_reason = "origin_event_missing" if event is None else None
     warning = bool(
         review_reason
         or receipt["requires_reconciliation"]
         or delivery != "accepted"
-        and not verified_without_send
+        and not scheduled and not verified_without_send
     )
-    audit_id = uuid.uuid5(command.id, "access.garage.outcome.audit")
+    audit_id = device_audit_id(command.id, "garage")
     audit = await session.get(AuditLog, audit_id)
     if audit is None:
         audit = await write_audit_log(
@@ -276,14 +305,12 @@ async def reserve_garage_outcome_outputs(
             },
         )
         audit.id = audit_id
-    if delivery != "accepted" and not verified_without_send:
+    if delivery != "accepted" and not scheduled and not verified_without_send:
+        label = origin["target_label"] or "Garage"
         description = {
-            "unknown": "Automatic garage request outcome is uncertain; review its receipt before another command.",
-            "not_sent": "Automatic garage request was not sent. "
-            + (command.detail or "Review its preconditions."),
-            "rejected": "Automatic garage request was rejected. "
-            + (command.detail or "Review its receipt."),
-        }.get(delivery, "Automatic garage request needs review.")
+            "rejected": f"{label} rejected the opening request.",
+            "not_sent": f"{label} did not receive an opening command.",
+        }.get(delivery, f"The opening request for {label} has an uncertain outcome.")
         if event is None:
             description += " Its originating access event is no longer retained."
             facts = {
@@ -316,11 +343,9 @@ async def reserve_garage_outcome_outputs(
             severity="critical",
             facts=facts,
         )
-        await NotificationRunStore().enqueue_in_session(
-            session,
-            notification_context_payload(context),
-            run_id=uuid.uuid5(command.id, "access.garage.outcome.notification"),
-        )
+        await report_problem(session, Problem.GARAGE, command.id, description,
+            event_id=event.id if event else None, queue=NotificationRunStore(), specific=context,
+            notice_id=device_notice_id(command.id, "garage"))
     command.outcome_recorded_at = await session.scalar(select(func.clock_timestamp()))
     await session.flush()
     if outcome_audits is not None:
@@ -361,7 +386,7 @@ async def recover_garage_outcome_outputs(*, limit: int = 25) -> int:
         count = 0
         for identity in ids:
             count += await reserve_garage_outcome_outputs(session, command_id=identity, outcome_audits=outcome_audits)
-        await session.commit()
+        await commit_with_alerts(session)
         payloads = [audit_log_event_payload(row) for row in outcome_audits]
     for payload in payloads:
         await publish_audit_log_hint(payload)

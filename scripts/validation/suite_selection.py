@@ -11,7 +11,7 @@ def focused_targets(selectors, registered):
     groups = defaultdict(list)
     for selector in selectors:
         path, sep, node = selector.partition("::")
-        if path not in registered and not re.fullmatch(r"backend/tests/test_[a-zA-Z0-9_]+\.py", path):
+        if path not in registered and not re.fullmatch(r"backend/tests/(?:contracts/)?test_[a-zA-Z0-9_]+\.py", path):
             raise ValueError(f"Expected a registered database suite or backend unit test file: {path}")
         if sep and (not node or any(not part for part in node.split("::")) or "\n" in node):
             raise ValueError(f"Invalid pytest node ID: {selector}")

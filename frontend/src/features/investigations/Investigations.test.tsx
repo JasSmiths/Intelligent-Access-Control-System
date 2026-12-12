@@ -1,12 +1,8 @@
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { UserAccount } from "../../api/types";
-import { LogsView } from "../../views/LogsView";
 import { ActivityTimeline } from "./ActivityTimeline";
-import { InvestigationFilters } from "./InvestigationFilters";
 import { InvestigationOverview } from "./InvestigationOverview";
 import {
-  filterCatalog,
   defaultOverview,
   integrationRejectedEpisode,
   scheduleBlockedDetail,
@@ -16,7 +12,6 @@ import {
   successfulEpisode,
   unverifiedEpisode
 } from "./fixtures";
-import { DEFAULT_INVESTIGATION_QUERY } from "./query";
 
 const timelineDefaults = {
   details: {},
@@ -113,7 +108,7 @@ describe("activity timeline", () => {
     ] };
     render(<ActivityTimeline {...timelineDefaults} items={[]} details={{ [scheduleBlockedEpisode.episode_id]: selected }} requestedEpisodeId={scheduleBlockedEpisode.episode_id} />);
     expect(screen.getByText(/outside the current results/)).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: /View event 11111111/ })).toHaveAttribute("href", "/events?event=11111111-1111-4111-8111-111111111111");
+    expect(screen.getByRole("link", { name: /View event 11111111/ })).toHaveAttribute("href", "/activity?event=11111111-1111-4111-8111-111111111111");
   });
 });
 

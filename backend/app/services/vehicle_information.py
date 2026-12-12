@@ -19,9 +19,9 @@ from app.core.task_lifecycle import drain_owned
 from app.modules.dvla.vehicle_enquiry import (
     DvlaVehicleEnquiryClient,
     DvlaVehicleEnquiryError,
-    normalize_registration_number,
 )
 from app.modules.dvsa.client import DvsaClient, DvsaCredentials, DvsaError
+from app.modules.lpr.base import normalize_registration_number
 from app.services.dvla import normalize_vehicle_enquiry_response
 from app.services.settings import RuntimeConfig, get_runtime_config
 from app.services.vehicle_information_contracts import (

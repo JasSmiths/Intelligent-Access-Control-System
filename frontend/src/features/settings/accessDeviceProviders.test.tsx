@@ -13,6 +13,10 @@ import { useAccessDeviceBindings } from "./useAccessDeviceBindings";
 import { answerConfirm, expectNoConfirm } from "../../test/confirm";
 
 const device: AccessDevice = { id: "device", key: "synthetic_gate", kind: "gate", name: "Synthetic gate", enabled: true, schedule_id: null, open_for_access: true, sort_order: 0, bindings: [] };
+const mapped = { ...device, bindings: [
+  { provider: "home_assistant", external_id: "cover.gate", enabled: true, config: {} },
+  { provider: "esphome", external_id: "cover.gate", enabled: true, config: { device_id: "controller", external_id: "cover.gate", retained: 1 } }
+] };
 const third: AccessDeviceProviderDescriptor = {
   key: "synthetic_cover", label: "Synthetic provider", bindingLabel: "Synthetic cover", metricLabel: "Synthetic mapped", icon: CircleDot,
   discovery: async (_kind, signal) => (await api.get<{ covers: Array<{ entity_id: string; name: string; metadata: Record<string, unknown> }> }>("/api/v1/inert-third/covers", { signal })).covers,
@@ -52,9 +56,9 @@ it("discovers, renders, converts and confirms a third descriptor through the rea
   await screen.findByText("Saved", { exact: true });
   expect(get.mock.calls.map(([path]) => path)).toEqual(["/api/v1/integrations/home-assistant/entities", "/api/v1/integrations/esphome/entities", "/api/v1/inert-third/covers"]);
   expect(patch).toHaveBeenCalledWith("/api/v1/access-devices/device", expect.objectContaining({ schedule_id: "", confirmation_token: "inert-1" }));
-  expect(put.mock.calls.map(([path]) => path)).toEqual(["/api/v1/access-devices/device/bindings/home_assistant", "/api/v1/access-devices/device/bindings/esphome", "/api/v1/access-devices/device/bindings/synthetic_cover"]);
-  expect(put).toHaveBeenLastCalledWith("/api/v1/access-devices/device/bindings/synthetic_cover", { external_id: "external-third", enabled: true, config: { relay_pin: 7 }, confirmation_token: "inert-4" });
-  expect(post.mock.calls.map(([, payload]) => (payload as { payload: { provider?: string } }).payload.provider ?? "device")).toEqual(["device", "home_assistant", "esphome", "synthetic_cover"]);
+  expect(put.mock.calls.map(([path]) => path)).toEqual(["/api/v1/access-devices/device/bindings/synthetic_cover"]);
+  expect(put).toHaveBeenLastCalledWith("/api/v1/access-devices/device/bindings/synthetic_cover", { external_id: "external-third", enabled: true, config: { relay_pin: 7 }, confirmation_token: "inert-2" });
+  expect(post.mock.calls.map(([, payload]) => (payload as { payload: { provider?: string } }).payload.provider ?? "device")).toEqual(["device", "synthetic_cover"]);
 });
 it("retains a missing saved ESPHome choice and its config until an explicit operator change", async () => {
   const { put } = fixture();
@@ -66,7 +70,7 @@ it("retains a missing saved ESPHome choice and its config until an explicit oper
   expect(put).toHaveBeenLastCalledWith("/api/v1/access-devices/device/bindings/esphome", expect.objectContaining({ external_id: "cover.saved", config: { device_id: "saved-controller", retained: "metadata" } }));
 });
 it("preserves HA identity and ESPHome composite selection/config conversion, including blank binding deletion", async () => {
-  const { get, put } = fixture();
+  const { get, patch, put } = fixture();
   get.mockResolvedValue({ cover_entities: [{ entity_id: "controller::cover.gate", name: "Gate", kind: "gate", metadata: { device_id: "controller", external_id: "cover.gate", retained: 1 } }] });
   render(<Harness providers={accessDeviceProviders} />);
   await waitFor(() => expect(document.querySelector('option[value="controller::cover.gate"]')).not.toBeNull());
@@ -75,21 +79,44 @@ it("preserves HA identity and ESPHome composite selection/config conversion, inc
   fireEvent.click(screen.getByRole("button", { name: "Save Device" })); await screen.findByText("Saved", { exact: true });
   expect(put.mock.calls[0][1]).toEqual(expect.objectContaining({ external_id: "cover.gate", config: {} }));
   expect(put.mock.calls[1][1]).toEqual(expect.objectContaining({ external_id: "cover.gate", config: { device_id: "controller", external_id: "cover.gate", retained: 1 } }));
+  patch.mockResolvedValue(mapped);
   fireEvent.change(screen.getByLabelText(/ESPHome cover/), { target: { value: "" } });
   fireEvent.click(screen.getByRole("button", { name: "Save Device" }));
-  await waitFor(() => expect(put).toHaveBeenCalledTimes(4));
-  expect(put.mock.calls[3][1]).toEqual(expect.objectContaining({ external_id: "", enabled: false, config: {} }));
+  await waitFor(() => expect(put).toHaveBeenCalledTimes(3));
+  expect(put.mock.calls[2][1]).toEqual(expect.objectContaining({ external_id: "", enabled: false, config: {} }));
+});
+it("leaves an unchanged or already cleared binding alone, including a disabled provider", async () => {
+  const { patch, post, put } = fixture();
+  const disabled = { ...mapped.bindings[0], enabled: false };
+  patch.mockResolvedValue({ ...device, bindings: [disabled] });
+  const receipt = await saveAccessDevice({ ...device, bindings: [
+    disabled, { provider: "esphome", external_id: "", enabled: false, config: {} }
+  ] }, () => {}, () => true);
+  expect(receipt.accepted).toEqual(["Device settings"]);
+  expect(post).toHaveBeenCalledTimes(1);
+  expect(put).not.toHaveBeenCalled();
+});
+it("preserves a server-side binding change when only the name was edited", async () => {
+  const { get, patch, post, put } = fixture();
+  get.mockImplementation(async (path) => path.startsWith("/api/v1/access-devices?") ? [mapped] : path.endsWith("/entities") ? { cover_entities: [] } : []);
+  patch.mockResolvedValue({ ...device, name: "Updated", bindings: [{ ...mapped.bindings[0], external_id: "cover.other" }] });
+  render(<AccessDevicesSettingsView kind="gate" title="Gates" icon={CircleDot} currentUser={{ id: "inert", role: "admin" } as UserAccount} />);
+  fireEvent.change(await screen.findByLabelText("Display name"), { target: { value: "Updated" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save Device" }));
+  await screen.findByText("Device saved.");
+  expect(post).toHaveBeenCalledTimes(1);
+  expect(put).not.toHaveBeenCalled();
 });
 it("records accepted device and binding phases before a later rejection and obtains fresh confirmations on retry", async () => {
   const { post, put } = fixture();
   put.mockImplementation(async (path) => { if (path.endsWith("esphome")) throw new Error("Synthetic binding rejected"); return device; });
   const accepted = vi.fn();
-  const first = await saveAccessDevice(device, accepted, () => true);
+  const first = await saveAccessDevice(mapped, accepted, () => true);
   expect(first.accepted).toEqual(["Device settings", "Home Assistant binding"]);
   expect(first.failedPhase).toBe("ESPHome binding"); expect(first.error).toBe("Synthetic binding rejected");
   expect(accepted.mock.calls.map(([, phase]) => phase)).toEqual(first.accepted);
   put.mockResolvedValue(device);
-  const retry = await saveAccessDevice(device, accepted, () => true);
+  const retry = await saveAccessDevice(mapped, accepted, () => true);
   expect(retry.failedPhase).toBeNull(); expect(post).toHaveBeenCalledTimes(6);
   expect(put.mock.calls[2][1]).toEqual(expect.objectContaining({ confirmation_token: "inert-5" }));
 });
@@ -107,7 +134,7 @@ it("aborts and fences old discovery completion after account replacement", async
 it("retains an in-flight accepted binding receipt but starts no later write after editor disposal", async () => {
   const { post, put } = fixture(); const pending = deferred<AccessDevice>(); put.mockReturnValueOnce(pending.promise);
   const { result, unmount } = renderHook(() => useAccessDeviceBindings("gate", events, "first"));
-  const accepted = vi.fn(); const save = result.current.save(device, accepted);
+  const accepted = vi.fn(); const save = result.current.save(mapped, accepted);
   await waitFor(() => expect(put).toHaveBeenCalledOnce()); unmount();
   await act(async () => pending.resolve(device)); const receipt = await save;
   expect(receipt.accepted).toEqual(["Device settings", "Home Assistant binding"]); expect(receipt.stopped).toBe(true);
@@ -133,7 +160,7 @@ it("fences scalar, binding and delete changes through the real view while confir
   await act(async () => confirmation.resolve({ confirmation_token: "inert-first" }));
   await screen.findByText("Device saved.");
   expect(patch).toHaveBeenCalledWith("/api/v1/access-devices/device", expect.objectContaining({ name: "Synthetic gate", key: "synthetic_gate" }));
-  expect(put.mock.calls[0][1]).toEqual(expect.objectContaining({ external_id: "", enabled: false }));
+  expect(put).not.toHaveBeenCalled();
   expect(name).toHaveValue("Synthetic gate"); expect(key).toHaveValue("synthetic_gate");
 });
 

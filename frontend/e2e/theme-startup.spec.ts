@@ -10,7 +10,7 @@ async function dashboardFixture(page: Page) {
     "/api/v1/alerts": [],
     "/api/v1/maintenance/status": { is_active: false },
     "/api/v1/integrations/gate/status": { configured: false },
-    "/api/v1/presence/summary": { counts: { total: 0, present: 0, exited: 0, unknown: 0 }, inside: { people: [], hidden: 0 } },
+    "/api/v1/presence/summary": { counts: { total: 0, present: 0, exited: 0, unknown: 0 }, tracked: 0, inside: { people: [], hidden: 0 }, exited_today: { people: [], hidden: 0 } },
     "/api/v1/presence/expected-today/summary": { date: "2026-10-13", timezone: "Europe/London", generated_at: now, count: 0, hidden: 0, learning: false, coverage: { regular_candidates: 0, learned_candidates: 0, learning_population: 0, ratio: 0 }, people: [] },
     "/api/v1/events": [],
     "/api/v1/vehicles": { items: [], total: 0, next_cursor: null }

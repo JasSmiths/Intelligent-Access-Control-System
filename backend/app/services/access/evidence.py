@@ -8,24 +8,24 @@ import re
 import time
 import uuid
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import defer, selectinload
 
-from app.ai.providers import analyze_image_with_provider
+from app.ai.providers import analyze_automatic_frames, automatic_camera_allowed
 from app.core.config import settings
 from app.core.logging import get_logger
 from app.core.task_lifecycle import drain_owned
 from app.db.session import AsyncSessionLocal
-from app.models import AccessEvent, Person, Presence, Vehicle, VisitorPass
+from app.models import AccessEvent, Person, Presence, ResidentRecoveryJourney, Vehicle, VisitorPass
 from app.models.enums import AccessDecision, AccessDirection, PresenceState, TimingClassification
 from app.modules.gate.base import GateState
 from app.modules.lpr.base import PlateRead
+from app.services.access.authorization import recognition_schedule, recognition_vehicle
 from app.services.access.completion_database import access_session
 from app.services.access.decision import (
     AccessPlan,
@@ -65,13 +65,12 @@ from app.services.movement_fsm import (
 from app.services.resident_location_contracts import LocationRefresh
 from app.services.schedules import (
     ScheduleEvaluation,
-    evaluate_vehicle_schedule,
     schedule_evaluation_payload,
 )
 from app.services.settings import RuntimeConfig, get_runtime_config
 from app.services.telemetry import TELEMETRY_CATEGORY_LPR, telemetry
 from app.services.unifi_protect import get_unifi_protect_service
-from app.services.visitor_passes import get_visitor_pass_service
+from app.services.visitor_passes import VisitorPassReservationConflict, get_visitor_pass_service
 
 logger = get_logger(__name__)
 
@@ -121,6 +120,16 @@ class AccessEvidence:
     plan: AccessPlan
 
 
+def external_schedule(admission: dict[str, Any]) -> ScheduleEvaluation:
+    mode = str(admission.get("mode") or "arrival")
+    return ScheduleEvaluation(
+        allowed=True, source=f"external_admission_{mode}",
+        reason="Unknown vehicle was admitted externally and is being tracked as a vehicle session."
+        if mode == "arrival"
+        else "Externally admitted unknown vehicle departure was linked to the active vehicle session.",
+    )
+
+
 class AccessEvidenceResolver:
     """Resolve current domain facts; acquire optional camera evidence separately."""
 
@@ -129,42 +138,60 @@ class AccessEvidenceResolver:
         self._timezone = ZoneInfo(runtime.site_timezone if runtime else settings.site_timezone)
         self._movement_direction_fsm = MovementDirectionFSM()
 
+    async def probe_in_session(
+        self, session: AsyncSession, read: PlateRead, direction_read: PlateRead,
+        trace: Any, *, probe_location: bool = False, location_refresh: LocationRefresh | None = None,
+    ) -> CameraEvidenceRequired | None:
+        """One read-only probe for both optional signals. This never grants access."""
+        runtime = self._runtime or await get_runtime_config()
+        gate_state = coerce_gate_state(gate_observation_from_read(direction_read).get("state"))
+        if (_known_vehicle_plate_match_from_read(read) or {}).get("outcome") == "ambiguous":
+            return None
+        if gate_state != GateState.CLOSED and not runtime.missed_exit_recovery_enabled:
+            return None
+        candidate = (await session.execute(
+            select(Person.id, Person.missed_exit_recovery_enabled, Presence.state,
+                   ResidentRecoveryJourney.latest_at)
+            .select_from(Vehicle).join(Person, Vehicle.person_id == Person.id)
+            .outerjoin(Presence, Presence.person_id == Person.id)
+            .outerjoin(ResidentRecoveryJourney, ResidentRecoveryJourney.person_id == Person.id)
+            .where(Vehicle.registration_number == read.registration_number,
+                   Vehicle.is_active.is_(True), Person.is_active.is_(True)).limit(1)
+        )).first()
+        if candidate is None or candidate.id is None:
+            return None
+        recovery = (runtime.missed_exit_recovery_enabled and candidate.missed_exit_recovery_enabled
+            and self._movement_direction_fsm.recovery_conflict_is_relevant(
+                gate_state, candidate.state, explicit_direction_from_read(direction_read)))
+        if not recovery and not (gate_state == GateState.CLOSED and candidate.state == PresenceState.PRESENT):
+            return None
+        stale = bool(probe_location and recovery and candidate.latest_at is not None
+                     and candidate.latest_at < direction_read.captured_at - timedelta(seconds=60))
+        try:
+            await self.resolve(session, read, direction_read, None, trace, probe_camera=True,
+                               probe_location=stale, location_refresh=location_refresh)
+        except CameraEvidenceRequired as request:
+            return request
+        return None
+
     async def prepare_camera_evidence(
         self, read: PlateRead, direction_read: PlateRead,
         external_admission: dict[str, Any] | None, trace: Any,
-        *, location_refresh: LocationRefresh | None = None, defer_recovery: bool = False,
-        recovery_only: bool = False,
+        *, location_refresh: LocationRefresh | None = None, recovery_only: bool = False,
     ) -> PreparedCameraEvidence | None:
-        runtime = self._runtime or await get_runtime_config()
-        gate_state = coerce_gate_state(gate_observation_from_read(direction_read).get("state"))
-        if external_admission or (gate_state != GateState.CLOSED and not runtime.missed_exit_recovery_enabled):
+        if external_admission:
             return None
-        request = None
         async with access_session(AsyncSessionLocal) as session:
-            # This projection only decides whether a full camera-need probe is
-            # useful. It never supplies an allow decision or survives as authority.
-            candidate = (await session.execute(
-                select(Person.id, Person.missed_exit_recovery_enabled, Presence.state)
-                .select_from(Vehicle).outerjoin(Person, Vehicle.person_id == Person.id)
-                .outerjoin(Presence, Presence.person_id == Person.id)
-                .where(Vehicle.registration_number == read.registration_number, Vehicle.is_active.is_(True))
-                .limit(1))).first()
-            if candidate is None or candidate.id is None:
-                return None
-            recovery_possible = (runtime.missed_exit_recovery_enabled and candidate.missed_exit_recovery_enabled
-                and self._movement_direction_fsm.recovery_conflict_is_relevant(
-                    gate_state, candidate.state, explicit_direction_from_read(direction_read)))
-            if not recovery_possible and not (gate_state == GateState.CLOSED and candidate.state == PresenceState.PRESENT):
-                return None
-            try:
-                await self.resolve(session, read, direction_read, external_admission, trace,
-                                   probe_camera=True, location_refresh=location_refresh)
-            except CameraEvidenceRequired as needed:
-                request = needed
+            request = await self.probe_in_session(
+                session, read, direction_read, trace, location_refresh=location_refresh
+            )
         if request is None or (recovery_only and not request.recovery):
             return None
-        if defer_recovery and request.recovery:
-            raise request
+        return await self.collect_camera(request, direction_read, trace)
+
+    async def collect_camera(
+        self, request: CameraEvidenceRequired, direction_read: PlateRead, trace: Any,
+    ) -> PreparedCameraEvidence:
         # Only immutable identifying presentation crosses this seam; the final
         # transaction resolves identity, permissions and presence again.
         started = time.monotonic()
@@ -203,29 +230,26 @@ class AccessEvidenceResolver:
         probe_location: bool = False,
         location_refresh: LocationRefresh | None = None,
     ) -> AccessEvidence:
-        vehicle = await self._lookup_active_vehicle(session, read, trace)
+        known = _known_vehicle_plate_match_from_read(read)
+        ambiguous = bool(known and known.get("outcome") == "ambiguous")
+        vehicle = None if ambiguous else await self._lookup_active_vehicle(session, read, trace)
         person = vehicle.owner if vehicle else None
         runtime = self._runtime or await get_runtime_config()
         identity_active = identity_is_active(vehicle_known=vehicle is not None,
             owner_known=person is not None, owner_active=bool(person and person.is_active))
-        if external_admission:
-            visitor_pass, visitor_pass_mode = None, None
-        elif not vehicle:
+        visitor_pass, visitor_pass_mode = None, None
+        if not (vehicle or known or external_admission):
             visitor_pass, visitor_pass_mode = await self._match_visitor_pass(
                 session, read, direction_read, trace
             )
-        else:
-            visitor_pass, visitor_pass_mode = None, None
         if external_admission:
-            mode = str(external_admission.get("mode") or "arrival")
+            schedule_evaluation = external_schedule(external_admission)
+        elif ambiguous or visitor_pass_mode == "ambiguous":
             schedule_evaluation = ScheduleEvaluation(
-                allowed=True,
-                source=f"external_admission_{mode}",
-                reason=(
-                    "Unknown vehicle was admitted externally and is being tracked as a vehicle session."
-                    if mode == "arrival"
-                    else "Externally admitted unknown vehicle departure was linked to the active vehicle session."
-                ),
+                allowed=False,
+                source="ambiguous_registration" if ambiguous else "ambiguous_visitor_pass",
+                reason="Multiple vehicles match this reading." if ambiguous
+                else "Multiple eligible visitor passes require review.",
             )
         else:
             schedule_evaluation = await self._schedule_evaluation_for_detection(
@@ -433,14 +457,7 @@ class AccessEvidenceResolver:
             attributes={"registration_number": read.registration_number},
         )
         vehicle = await session.scalar(
-            select(Vehicle)
-            .options(
-                defer(Vehicle.vehicle_photo_data_url, raiseload=True),
-                selectinload(Vehicle.owner).defer(Person.profile_photo_data_url, raiseload=True),
-                selectinload(Vehicle.schedule),
-                selectinload(Vehicle.owner).selectinload(Person.group),
-                selectinload(Vehicle.owner).selectinload(Person.schedule),
-            )
+            recognition_vehicle()
             .where(
                 Vehicle.registration_number == read.registration_number,
                 Vehicle.is_active.is_(True),
@@ -478,11 +495,14 @@ class AccessEvidenceResolver:
         visitor_service = get_visitor_pass_service()
         visitor_pass: VisitorPass | None = None
         if visitor_pass_mode == "arrival":
-            visitor_pass = await visitor_service.find_arrival_candidate(
-                session,
-                occurred_at=read.captured_at,
-                registration_number=read.registration_number,
-            )
+            try:
+                visitor_pass = await visitor_service.find_arrival_candidate(
+                    session,
+                    occurred_at=read.captured_at,
+                    registration_number=read.registration_number,
+                )
+            except VisitorPassReservationConflict:
+                visitor_pass_mode = "ambiguous"
         elif visitor_pass_mode == "departure":
             visitor_pass = await visitor_service.find_departure_pass(
                 session,
@@ -665,10 +685,9 @@ class AccessEvidenceResolver:
         self, read: PlateRead, person: Person, *, trace: Any | None = None
     ) -> dict[str, Any]:
         runtime = self._runtime or await get_runtime_config()
+        if not automatic_camera_allowed(runtime):
+            return {"direction": "unknown", "confidence": 0.0, "reason": "automatic_analysis_disabled"}
         prompt = (
-            "You are resolving an access-control direction conflict. "
-            f"The top gate was closed when plate {read.registration_number} was read, "
-            f"but {person.display_name} is already marked present. "
             "Inspect the gate camera snapshot and decide whether the visible vehicle is facing "
             "towards the camera, which means Arriving, or away from the camera, which means Leaving. "
             'Return only JSON like {"direction":"entry|exit|unknown","confidence":0.0,"reason":"short reason"}.'
@@ -707,12 +726,7 @@ class AccessEvidenceResolver:
                         "person_id": str(person.id),
                     },
                 ))
-            result = await analyze_image_with_provider(
-                "openai",
-                prompt=prompt,
-                image_bytes=media.content,
-                mime_type=media.content_type,
-            )
+            result = await analyze_automatic_frames(prompt, ((media.content, media.content_type),))
         except asyncio.CancelledError:
             if camera_span:
                 camera_span.finish(status="cancelled", output_payload={"direction": "unknown"})
@@ -721,7 +735,7 @@ class AccessEvidenceResolver:
             if camera_span:
                 camera_span.finish(
                     status="error",
-                    error=exc,
+                    error=type(exc).__name__,
                     output_payload={
                         "artifact": artifact,
                         "direction": "unknown",
@@ -733,7 +747,7 @@ class AccessEvidenceResolver:
                     "registration_number": read.registration_number,
                     "person_id": str(person.id),
                     "camera": GATE_CAMERA_IDENTIFIER,
-                    "error": str(exc),
+                    "error": type(exc).__name__,
                 },
             )
             return {
@@ -741,7 +755,7 @@ class AccessEvidenceResolver:
                 "provider": "openai",
                 "direction": "unknown",
                 "confidence": 0.0,
-                "error": str(exc),
+                "error": type(exc).__name__,
                 "artifact": artifact,
             }
 
@@ -755,7 +769,6 @@ class AccessEvidenceResolver:
                     "direction": direction,
                     "confidence": confidence,
                     "reason": reason,
-                    "analysis": result.text[:1000],
                 }
             )
         await event_bus.publish(
@@ -777,7 +790,6 @@ class AccessEvidenceResolver:
             "direction": direction,
             "confidence": confidence,
             "reason": reason,
-            "analysis": result.text[:1000],
             "artifact": artifact,
         }
 
@@ -804,13 +816,7 @@ class AccessEvidenceResolver:
             },
         )
         if vehicle and identity_active:
-            schedule_evaluation = await evaluate_vehicle_schedule(
-                session,
-                vehicle,
-                captured_at,
-                timezone_name=runtime.site_timezone,
-                default_policy=runtime.schedule_default_policy,
-            )
+            schedule_evaluation = await recognition_schedule(session, vehicle, captured_at, runtime)
         elif visitor_pass:
             schedule_evaluation = ScheduleEvaluation(
                 allowed=True,

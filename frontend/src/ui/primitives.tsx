@@ -62,3 +62,20 @@ export function ErrorState({ title, description, onRetry, retrying = false }: {
     </div>
   );
 }
+
+export function PageButtons({ loading, previous, next, children, context, className }: {
+  loading: boolean;
+  previous?: () => void;
+  next?: () => void;
+  children?: React.ReactNode;
+  context?: string;
+  className?: string;
+}) {
+  return <>
+    <button type="button" className={className} aria-label={context && `Previous ${context} page`}
+      disabled={loading || !previous} onClick={previous}>Previous</button>
+    {children}
+    <button type="button" className={className} aria-label={context && `Next ${context} page`}
+      disabled={loading || !next} onClick={next}>Next</button>
+  </>;
+}

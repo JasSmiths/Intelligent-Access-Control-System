@@ -5,8 +5,10 @@ import type { RealtimeMessage } from "../../api/types";
 import { ReadSignalsContext } from "../../lib/readSignals";
 import { useCoordinatedRead } from "../../lib/useCoordinatedRead";
 import { auditResource } from "../../lib/realtime";
-import { isVisitorPassRealtimeEvent, visitorPassFromRealtime } from "./model";
+import { isVisitorPassRealtimeEvent, visitorPassFromRealtime, visitorPassIdFromRealtime } from "./model";
 import type { VisitorPass } from "./types";
+
+const missing = "This Visitor Pass no longer exists. Your draft is retained until you close it.";
 
 // At most the open detail and editor identities are hydrated. Updating their
 // metadata never resets the editor's local draft or reconstructs a full list.
@@ -18,21 +20,27 @@ export function useSelectedPassMetadata(
 ) {
   const signals = React.useContext(ReadSignalsContext);
   const revisions = React.useMemo(() => new Map<string, number>(), [signals]);
+  const [deleted, setDeleted] = React.useState("");
   const [errors, setErrors] = React.useState<Record<string, string>>({});
   React.useLayoutEffect(() => {
     for (const id of revisions.keys()) if (id !== detailId && id !== editorId) revisions.delete(id);
     return signals?.subscribe((signal) => {
-    if (signal.type !== "realtime" || !isVisitorPassRealtimeEvent(signal.message)) return;
-    const row = visitorPassFromRealtime(signal.message);
-    if (row && (row.id === detailId || row.id === editorId)) {
-      revisions.set(row.id, (revisions.get(row.id) ?? 0) + 1);
-      setErrors((current) => {
-        if (!current[row.id]) return current;
-        const next = { ...current }; delete next[row.id]; return next;
-      });
-    }
+      if (signal.type !== "realtime" || !isVisitorPassRealtimeEvent(signal.message)) return;
+      const id = visitorPassIdFromRealtime(signal.message);
+      if (!id || (id !== editorId && id !== detailId)) return;
+      const row = visitorPassFromRealtime(signal.message);
+      const removed = signal.message.type === "visitor_pass.deleted";
+      if (!removed && !row) return;
+      revisions.set(id, (revisions.get(id) ?? 0) + 1);
+      if (id === detailId) setDetail(removed ? null : row);
+      if (id === editorId) {
+        // Keep the edit identity. Losing it would turn a deleted pass into a new one.
+        if (removed) setDeleted(id);
+        else setEditor(row);
+      }
+      setErrors((current) => current[id] ? { ...current, [id]: "" } : current);
     });
-  }, [signals, revisions, detailId, editorId]);
+  }, [signals, revisions, detailId, editorId, setDetail, setEditor]);
   const read = React.useCallback(async (signal: AbortSignal) => {
     const identities = [...new Set([detailId, editorId].filter((id): id is string => Boolean(id)))];
     setErrors({});
@@ -47,7 +55,7 @@ export function useSelectedPassMetadata(
       } catch (failure) {
         if (!current() || isAbortError(failure)) return;
         const message = failure instanceof ApiError && failure.status === 404
-          ? "This Visitor Pass no longer exists. Your draft is retained; close it when ready."
+          ? missing
           : failure instanceof Error ? failure.message : "Unable to read selected Visitor Pass metadata.";
         setErrors((current) => ({ ...current, [id]: message }));
         throw failure;
@@ -59,7 +67,7 @@ export function useSelectedPassMetadata(
   const matches = React.useCallback((event: RealtimeMessage) =>
     event.type === "access_event.finalized" || auditResource(event) === "person"
     || isVisitorPassRealtimeEvent(event) && !visitorPassFromRealtime(event), []);
-  const refresh = useCoordinatedRead(read, matches, Boolean(detailId || editorId));
+  const refresh = useCoordinatedRead(read, matches, Boolean(detailId || (editorId && deleted !== editorId)));
   return { refresh, detailError: detailId ? errors[detailId] ?? "" : "",
-    editorError: editorId ? errors[editorId] ?? "" : "" };
+    editorError: deleted === editorId ? missing : editorId ? errors[editorId] ?? "" : "" };
 }

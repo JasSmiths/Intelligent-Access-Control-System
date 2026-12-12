@@ -273,7 +273,7 @@ async def test_hold_blocks_actual_ingress_mutations_and_websockets_without_chang
             for path in ("/", "/health", "/api/v1/health", "/api/v1/health/ready"):
                 response = await client.get(path)
                 assert response.status_code == (503 if path.endswith("/ready") else 200)
-                assert response.json()["ready"] is False and response.json()["recovery_readable"] is True
+                assert response.json() == ({"ready": False} if path.endswith("/ready") else {"status": "recovery_hold"})
         for path in ("/api/v1/realtime/ws",):
             sent = []
             async def send(message):

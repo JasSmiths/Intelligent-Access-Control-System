@@ -1,17 +1,30 @@
-"""Lossless plate candidate filtering and ranking, independent of database I/O."""
+"""Bounded registration lookup and lossless candidate ranking."""
 
 from collections import Counter
 from collections.abc import Iterable
 from difflib import SequenceMatcher
-from typing import TypedDict
+from typing import Literal, TypedDict
 
-from app.services.movement.sessions import normalize_registration_number
+from sqlalchemy import func, literal_column
+from sqlalchemy.sql.elements import ColumnElement
+
+from app.models import Vehicle
+from app.modules.lpr.base import normalize_registration_number
+
+
+def normalized_vehicle_plate() -> ColumnElement[str]:
+    # These constants also match the functional index under generic query plans.
+    return func.upper(func.regexp_replace(
+        Vehicle.registration_number, literal_column("'[^A-Za-z0-9]'"),
+        literal_column("''"), literal_column("'g'"),
+    ))
 
 
 class PlateMatch(TypedDict):
     detected_registration_number: str
-    registration_number: str
-    normalized_registration_number: str
+    outcome: Literal["exact", "corrected", "ambiguous"]
+    registration_number: str | None
+    normalized_registration_number: str | None
     similarity: float
     threshold: float
     exact: bool
@@ -54,39 +67,37 @@ def match_candidates(
     candidates: tuple[str, ...], registrations: Iterable[str], threshold: float,
     best: PlateMatch | None = None,
 ) -> PlateMatch | None:
-    detected_plates = tuple(normalize_registration_number(candidate) for candidate in candidates)
-    best_rank = None if best is None else (
-        best["exact"], best["similarity"], -detected_plates.index(best["detected_registration_number"]),
-        best["registration_number"],
-    )
+    """Rank identities, not candidate order. Carry ties across streamed partitions.
+
+    None means no match. A tie has a score but no authority, and only a
+    strictly better identity can replace it. Each stored row scores once.
+    """
+    plates = tuple(normalize_registration_number(c) for c in candidates if c)
     for value in registrations:
         normalized = normalize_registration_number(value)
         if not normalized:
             continue
-        for index, detected in enumerate(detected_plates):
-            if not detected:
+        score = 0.0
+        cutoff = max(threshold, best["similarity"]) if best else threshold
+        for detected in plates:
+            if detected == normalized:
+                score = 1.0
+                break
+            if cutoff == 1.0 or not detected:
                 continue
-            exact = detected == normalized
-            similarity = 1.0
-            if not exact:
-                if best_rank and best_rank[0]:
-                    continue
-                matcher = SequenceMatcher(a=detected, b=normalized)
-                cutoff = max(threshold, best_rank[1]) if best_rank else threshold
-                # Character multiset overlap bounds the matching subsequences.
-                if matcher.real_quick_ratio() < cutoff or matcher.quick_ratio() < cutoff:
-                    continue
-                similarity = matcher.ratio()
-                if similarity < cutoff:
-                    continue
-            lookup = str(value).strip().upper().replace(" ", "") or normalized
-            rank = (exact, similarity, -index, lookup)
-            if best_rank is None or rank > best_rank:
-                best_rank = rank
-                best = {
-                    "detected_registration_number": detected,
-                    "registration_number": lookup,
-                    "normalized_registration_number": normalized,
-                    "similarity": similarity, "threshold": threshold, "exact": exact,
-                }
+            matcher = SequenceMatcher(a=detected, b=normalized)
+            if matcher.real_quick_ratio() >= cutoff and matcher.quick_ratio() >= cutoff:
+                score = max(score, matcher.ratio())
+        # A correction must beat the configured threshold. Equal winning
+        # scores above it still compete, including across streamed batches.
+        if score < cutoff or (score < 1.0 and score <= threshold):
+            continue
+        tied = best is not None and score == best["similarity"]
+        best = {
+            "outcome": "ambiguous" if tied else "exact" if score == 1.0 else "corrected",
+            "detected_registration_number": candidates[0],
+            "registration_number": None if tied else value,
+            "normalized_registration_number": None if tied else normalized,
+            "similarity": score, "threshold": threshold, "exact": not tied and score == 1.0,
+        }
     return best

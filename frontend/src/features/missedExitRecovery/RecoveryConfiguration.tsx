@@ -1,8 +1,9 @@
+import { useDraftProtection } from "../../ui/useEditorDismiss";
 import { settingsEventMatches } from "../settings/invalidation";
 import React from "react";
 import { useDirectoryOptions } from "../directory/reads";
 import { DirectoryPagination } from "../directory/DirectoryPagination";
-import { createActionConfirmation, isAbortError } from "../../api/client";
+import { isAbortError } from "../../api/client";
 import { integrationsApi, type RecoveryTrackerDiscovery } from "../../api/integrations";
 import { missedExitRecoveryApi } from "../../api/missedExitRecovery";
 import type { Person } from "../../api/types";
@@ -31,6 +32,8 @@ export function RecoveryConfiguration() {
   const [discoveryError, setDiscoveryError] = React.useState("");
   const discoveryAbort = React.useRef<AbortController | null>(null);
   const [saving, setSaving] = React.useState(false);
+  const otherOwnerDirty = [...ownerDrafts.current].some(([id, draft]) => id !== ownerId && draft.dirty);
+  useDraftProtection(globalDirty || ownerDraft.dirty || otherOwnerDirty, saving, "recovery changes");
   const [error, setError] = React.useState("");
   const [saved, setSaved] = React.useState("");
   React.useEffect(() => {
@@ -94,10 +97,9 @@ export function RecoveryConfiguration() {
         missed_exit_recovery_gate_latitude: config.latitude.trim() ? Number(config.latitude) : null,
         missed_exit_recovery_gate_longitude: config.longitude.trim() ? Number(config.longitude) : null };
       if (config.enabled && (values.missed_exit_recovery_gate_latitude === null || values.missed_exit_recovery_gate_longitude === null)) throw new Error("Gate latitude and longitude are required before enabling recovery.");
-      const confirmation = await createActionConfirmation("settings.update", { values }, {
+      await settings.save(values, {
         target_entity: "SystemSetting", target_label: "Missed Exit Recovery", reason: "Update missed exit recovery settings"
       });
-      await settings.save(values, { confirmationToken: confirmation.confirmation_token });
       setGlobalDirty(false);
       setSaved("Global recovery settings saved.");
     } catch (cause) { setError(cause instanceof Error ? cause.message : "Unable to save recovery settings"); }

@@ -18,7 +18,6 @@ from app.modules.home_assistant.covers import (
     normalize_cover_entities,
     normalize_cover_state,
 )
-from app.modules.notifications.base import NotificationContext
 from app.services.event_bus import event_bus
 from app.services.integration_effects import MAINTENANCE_HA_ENTITY_ID, HomeAssistantEffects
 from app.services.settings import get_runtime_config
@@ -29,7 +28,6 @@ from app.services.telemetry import (
     write_audit_log,
 )
 from app.services.type_helpers import as_dict
-from app.services.workflows.catalog import INTEGRATION_DEGRADED_EVENT_TYPE
 
 logger = get_logger(__name__)
 
@@ -535,7 +533,6 @@ class HomeAssistantIntegrationService:
         if previous_status == (self._connected, self._last_error):
             return
         await event_bus.publish("home_assistant.status", self._connection_status_payload())
-        await self._publish_degraded_notification_if_needed(previous_status)
 
     def _connection_status_payload(self) -> dict[str, Any]:
         return {
@@ -550,30 +547,6 @@ class HomeAssistantIntegrationService:
             "last_failure_at": self._last_failure_at.isoformat() if self._last_failure_at else None,
             "listener_running": bool(self._listener and not self._listener.done()),
         }
-
-    async def _publish_degraded_notification_if_needed(self, previous_status: tuple[bool, str | None]) -> None:
-        _previous_connected, previous_error = previous_status
-        if not self._last_error or previous_error:
-            return
-
-        reason = self._last_error
-        occurred_at = self._last_failure_at or datetime.now(tz=UTC)
-        context = NotificationContext(
-            event_type=INTEGRATION_DEGRADED_EVENT_TYPE,
-            subject="Home Assistant degraded",
-            severity="warning",
-            facts={
-                "integration_name": "Home Assistant",
-                "integration_status": "Degraded",
-                "integration_reason": reason,
-                "integration_last_connected_at": self._last_connected_at.isoformat() if self._last_connected_at else "",
-                "integration_last_failure_at": occurred_at.isoformat(),
-                "message": f"Home Assistant is degraded: {reason}",
-                "occurred_at": occurred_at.isoformat(),
-                "source": "home_assistant",
-            },
-        )
-        await self._effect_owner().degraded_notification(context)
 
     async def _record_gate_state_observation(
         self,

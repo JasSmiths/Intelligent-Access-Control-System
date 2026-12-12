@@ -872,7 +872,7 @@ async def test_authenticated_complete_candidate_api_pages_beyond_preview_and_rej
     app.include_router(events.router, prefix='/api/v1')
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://synthetic') as client:
         assert (await client.get(f'/api/v1/events/{event_id}/candidates')).status_code == 401
-        app.dependency_overrides[current_user] = lambda: SimpleNamespace(id=uuid.uuid4())
+        app.dependency_overrides[current_user] = lambda: SimpleNamespace(id=uuid.uuid4(), role="admin")
         first = await client.get(f'/api/v1/events/{event_id}/candidates')
         assert first.status_code == 200
         page = first.json()
@@ -905,6 +905,8 @@ async def test_health_reports_durable_queue_window_counts_and_original_oldest_ag
     monkeypatch.setattr(health, '_home_assistant_check', AsyncMock(return_value={'status': 'disabled'}))
     app = FastAPI()
     app.state.startup_complete = True
+    from app.api.dependencies import admin_user
+    app.dependency_overrides[admin_user] = lambda: object()
     app.include_router(health.router, prefix='/api/v1')
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://synthetic') as client:
         response = await client.get('/api/v1/health')

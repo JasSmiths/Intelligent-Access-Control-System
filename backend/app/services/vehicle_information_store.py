@@ -13,7 +13,7 @@ from sqlalchemy.dialects.postgresql import JSONPATH
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import Vehicle, VehicleInformationSnapshot
-from app.modules.dvla.vehicle_enquiry import normalize_registration_number
+from app.modules.lpr.base import normalize_registration_number
 from app.services.vehicle_information_contracts import (
     MotHistoryPage,
     MotTest,

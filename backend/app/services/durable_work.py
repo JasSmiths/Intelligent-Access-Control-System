@@ -27,7 +27,6 @@ class WorkTopic(StrEnum):
     COMPLETION = "completion"
     PUBLICATION = "publication"
     HA = "ha_presence"
-    CHART = "chart"
     NOTIFICATION = "notification"
     LOCATION_NOTIFICATION = "location_notification"
     AUTOMATION = "automation"

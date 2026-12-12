@@ -18,7 +18,7 @@ from app.services.notification_runs import NotificationRunStore
 from app.services.notifications import NotificationService
 
 pytestmark = pytest.mark.asyncio
-EVENT = "synthetic.recipient_binding"
+EVENT = "authorized_entry"
 
 
 @pytest_asyncio.fixture
@@ -130,10 +130,10 @@ async def test_stale_form_is_rejected_and_name_only_edit_does_not_rebind_old_sel
     assert saved.status_code == 201
     await bulk_urls(value, [URLS[1], URLS[2]])
     payload = {"actions": [action]}
-    body = await approval(value.api, "notification_rule.update", payload)
+    body = await approval(value.api, "notification_rule.update", {**payload, "rule_id": saved.json()["id"]})
     result = await value.api.client.patch("/api/v1/notifications/rules/" + saved.json()["id"], json=body)
     assert result.status_code == 409
-    body = await approval(value.api, "notification_rule.update", {"name": "Renamed"})
+    body = await approval(value.api, "notification_rule.update", {"name": "Renamed", "rule_id": saved.json()["id"]})
     result = await value.api.client.patch("/api/v1/notifications/rules/" + saved.json()["id"], json=body)
     assert result.status_code == 200 and result.json()["actions"][0]["apprise_revision"] == action["apprise_revision"]
     assert (await new_run(value)).status == "review_required" and not value.calls
@@ -215,7 +215,7 @@ async def test_notification_rule_crud_endpoints_use_db_workflow_shape(recipient_
     identity = saved.json()["id"]
     assert (await value.api.client.get("/api/v1/notifications/rules/" + identity)).json()["actions"][0]["target_ids"] == ["apprise:1"]
     assert [row["id"] for row in (await value.api.client.get("/api/v1/notifications/rules")).json()] == [identity]
-    body = await approval(value.api, "notification_rule.update", {"name": "Updated", "is_active": False})
+    body = await approval(value.api, "notification_rule.update", {"name": "Updated", "is_active": False, "rule_id": identity})
     result = await value.api.client.patch("/api/v1/notifications/rules/" + identity, json=body)
     assert result.status_code == 200 and not result.json()["is_active"] and result.json()["name"] == "Updated"
     body = await approval(value.api, "notification_rule.delete", {"rule_id": identity})

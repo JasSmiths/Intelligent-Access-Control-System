@@ -533,7 +533,7 @@ def worker(args) -> int:
 
         engine = create_mock_engine("postgresql://", capture)
         Base.metadata.create_all(engine, checkfirst=False)
-        upgrades = (["CREATE EXTENSION IF NOT EXISTS vector"] if args.ddl_model_fixture else []) + statements
+        upgrades = (["CREATE EXTENSION IF NOT EXISTS vector"] if args.ddl_model_fixture else ["CREATE EXTENSION IF NOT EXISTS pg_trgm"]) + statements
         statements.clear()
         downgrade_note = None
         if args.ddl_model_fixture == "initial":

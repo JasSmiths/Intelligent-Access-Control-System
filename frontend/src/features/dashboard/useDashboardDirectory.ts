@@ -3,7 +3,6 @@ import { dashboardEventMatches } from "./reads";
 import React from "react";
 import { listVehicles, lookupPeople, lookupVehicleRegistrations } from "../../api/directory";
 import type { AccessEvent, ExpectedPresenceSummary, Person, Presence, Vehicle } from "../../api/types";
-import { insideNowRoster, isToday } from "./model";
 
 const plateKey = (plate: string) => plate.replace(/[^a-zA-Z0-9]/g, "").toUpperCase();
 
@@ -17,14 +16,11 @@ export function useDashboardDirectory({ presence, expectedPresence, events }: {
   const [activeVehicleCount, setActiveVehicleCount] = React.useState<number | null>(null);
   const [error, setError] = React.useState("");
   const visiblePeopleKey = [...new Set([
-    ...insideNowRoster(presence, new Map()).slice(0, 6).map((person) => person.id),
+    ...presence.map((row) => row.person_id),
     ...(expectedPresence?.people ?? []).slice(0, 6).map((person) => person.person_id)
   ])].sort().join("|");
-  const visiblePlatesKey = [...new Set([
-    ...events.slice(0, 5),
-    ...events.filter((event) => event.direction === "exit" && isToday(event.occurred_at))
-      .slice().sort((left, right) => Date.parse(right.occurred_at) - Date.parse(left.occurred_at) || left.id.localeCompare(right.id)).slice(0, 6)
-  ].map((event) => plateKey(event.registration_number)).filter(Boolean))].sort().join("|");
+  const visiblePlatesKey = [...new Set(events.slice(0, 5)
+    .map((event) => plateKey(event.registration_number)).filter(Boolean))].sort().join("|");
 
   const read = React.useCallback(async (signal: AbortSignal) => {
     setError("");

@@ -16,13 +16,13 @@ from sqlalchemy.sql.elements import ColumnElement
 from app.core.config import settings
 from app.models import AccessEvent, Presence, ReportExport, User, VisitorPass
 from app.models.enums import AccessDecision, AccessDirection, UserRole
+from app.modules.lpr.base import normalize_registration_number
 from app.services.report_contracts import ReportDownload, ReportExportError
 from app.services.report_durations import (
     MovementPoint,
     MovementRecord,
     build_duration_lookup,
     is_movement_event,
-    normalize_plate,
 )
 from app.services.report_reads import (
     ReportEvent,
@@ -366,7 +366,7 @@ async def _collect_movement_report_events(
     # plate, plus the latest subject-wide pair for cross-vehicle departures.
     predecessors = await _load_duration_predecessors(
         session, selected_filter=selected_filter, period_start=period_start,
-        plates={normalize_plate(event.registration_number) for event in report_events
+        plates={normalize_registration_number(event.registration_number) for event in report_events
                 if event.direction == AccessDirection.ENTRY and is_movement_event(event)},
     )
     all_timeline_events = await load_report_timeline(

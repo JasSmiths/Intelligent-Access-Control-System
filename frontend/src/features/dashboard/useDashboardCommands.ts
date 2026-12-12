@@ -1,3 +1,4 @@
+import { useEditorLifetime } from "../../ui/useEditorLifetime";
 import React from "react";
 import { ApiError } from "../../api/client";
 import { integrationsApi, coverTargetReceipt, isDeviceCommandReceipt, isGateCommandReceipt, type DeviceCommandReceipt, type GateCommandReceipt } from "../../api/integrations";
@@ -35,7 +36,8 @@ export function useDashboardCommands({ currentUser, pendingCommand, maintenanceA
   const storageKey = `iacs-dashboard-commands:${currentUser.id}:${currentUser.role}`;
   const [savedCommands, setSavedCommands] = React.useState(() => loadSavedCommands(storageKey));
   const [receiptReads, setReceiptReads] = React.useState<Record<string, ReceiptRead>>({});
-  const [receiptRefresh, setReceiptRefresh] = React.useState(0);
+  const receiptLifetime = useEditorLifetime(storageKey);
+  const restoredCommands = React.useRef(savedCommands);
   const [receiptStorageError, setReceiptStorageError] = React.useState("");
   const commandAttemptRef = React.useRef(false);
   const commandAbortRef = React.useRef<AbortController | null>(null);
@@ -55,30 +57,28 @@ export function useDashboardCommands({ currentUser, pendingCommand, maintenanceA
     catch { setReceiptStorageError("This browser cannot retain action IDs across reloads. Open Command History in Settings to find saved server receipts."); }
     setSavedCommands(commands);
   };
-  React.useEffect(() => {
-    if (!isAdmin || commandLoading || !savedCommands.length) return;
-    const controller = new AbortController();
-    for (const command of savedCommands) {
-      setReceiptReads((reads) => ({ ...reads, [command.intentId]: { ...reads[command.intentId], loading: true } }));
-      const request = command.kind === "gate"
-        ? integrationsApi.getGateCommandByIntent(command.intentId, { signal: controller.signal })
-        : integrationsApi.getCoverCommandByIntent(command.intentId, { signal: controller.signal });
-      request.then((receipt) => {
-        if (controller.signal.aborted) return;
-        if (!(command.kind === "gate" ? isGateCommandReceipt(receipt) : isDeviceCommandReceipt(receipt))) {
-          throw new Error("The saved action result was incomplete.");
-        }
-        setReceiptReads((reads) => ({ ...reads, [command.intentId]: { receipt } }));
-      }).catch((error: unknown) => {
-        if (controller.signal.aborted) return;
-        const message = error instanceof ApiError && error.status === 404
-          ? "No recorded attempt is available yet. The request may still be processing; this does not establish that it was not sent."
-          : error instanceof Error ? error.message : "Unable to read the saved action result.";
-        setReceiptReads((reads) => ({ ...reads, [command.intentId]: { receipt: reads[command.intentId]?.receipt, error: message } }));
-      });
+  const checkResult = React.useCallback(async ({ intentId, kind }: SavedDashboardCommand) => {
+    if (!isAdmin || !receiptLifetime.isCurrent()) return;
+    setReceiptReads((reads) => ({ ...reads, [intentId]: { ...reads[intentId], loading: true } }));
+    try {
+      const receipt = await receiptLifetime.read<DashboardReceipt>((signal) => kind === "gate"
+        ? integrationsApi.getGateCommandByIntent(intentId, { signal })
+        : integrationsApi.getCoverCommandByIntent(intentId, { signal }));
+      if (!(kind === "gate" ? isGateCommandReceipt(receipt) : isDeviceCommandReceipt(receipt))) {
+        throw new Error("The saved action result was incomplete.");
+      }
+      setReceiptReads((reads) => ({ ...reads, [intentId]: { receipt } }));
+    } catch (error) {
+      if (!receiptLifetime.isCurrent()) return;
+      const message = error instanceof ApiError && error.status === 404
+        ? "No recorded attempt is available yet. The request may still be processing. Delivery is unknown."
+        : error instanceof Error ? error.message : "Unable to read the saved action result.";
+      setReceiptReads((reads) => ({ ...reads, [intentId]: { receipt: reads[intentId]?.receipt, error: message } }));
     }
-    return () => controller.abort();
-  }, [commandLoading, isAdmin, receiptRefresh, savedCommands]);
+  }, [isAdmin, receiptLifetime]);
+  React.useEffect(() => {
+    for (const command of restoredCommands.current) void checkResult(command);
+  }, [checkResult]);
 
   const awaitingResult = (kind: DashboardCommand["kind"], deviceKey?: string) => savedCommands.some((command) => {
     if (command.kind !== kind || (command.deviceKey && deviceKey && command.deviceKey !== deviceKey)) return false;
@@ -133,6 +133,7 @@ export function useDashboardCommands({ currentUser, pendingCommand, maintenanceA
         commandAbortRef.current = null;
         setCommandLoading(false);
         if (saved) {
+          void checkResult(saved);
           void closeCommand();
           refresh().catch(() => undefined);
           if (refreshTimerRef.current !== null) window.clearTimeout(refreshTimerRef.current);
@@ -145,6 +146,6 @@ export function useDashboardCommands({ currentUser, pendingCommand, maintenanceA
     }
   };
 
-  return { commandLoading, commandError, setCommandError, savedCommands, receiptReads, setReceiptRefresh,
+  return { commandLoading, commandError, setCommandError, savedCommands, receiptReads, checkResult,
     receiptStorageError, persistCommands, awaitingResult, runDashboardCommand };
 }

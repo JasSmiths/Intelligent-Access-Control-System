@@ -8,19 +8,15 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Awaitable, Callable
-from datetime import datetime
 from typing import Any, Protocol
 
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import NotificationRule, User
+from app.models import Anomaly, NotificationRule, User
+from app.models.enums import AnomalyType
 from app.services.access.authorization import assert_current_recognition_domain_authorization
 from app.services.automation_authorization import notification_origin_denial
-from app.services.leaderboard_notifications import (
-    chart_notification_denial,
-    chart_notification_requires_check,
-)
 from app.services.mutation_context import load_active_admin
 from app.services.notification_planning import notification_rule_origin
 from app.services.notification_recipient_binding import recipient_binding_error
@@ -29,6 +25,7 @@ from app.services.notification_runs import NotificationActionAuthorization
 from app.services.settings import RuntimeConfig
 from app.services.vehicle_information_authorization import vehicle_information_notice_denial
 from app.services.workflow_dispatch_ports import NotificationPolicy
+from app.services.workflows.catalog import ATTENTION_TRIGGER
 from app.services.workflows.execution_contracts import NotificationPlanItem
 
 
@@ -65,9 +62,6 @@ class NotificationAuthorization:
         item: NotificationPlanItem | None = None,
     ) -> str | NotificationActionAuthorization | None:
         """Current originating domain authority joins the durable attempt transaction."""
-        chart_denial = await self._chart_notice_denial(session, payload, run_id)
-        if chart_denial:
-            return chart_denial
         vehicle_denial = await vehicle_information_notice_denial(session, payload, run_id)
         if vehicle_denial:
             return vehicle_denial
@@ -96,6 +90,18 @@ class NotificationAuthorization:
             authorize_recognition=assert_current_recognition_domain_authorization,
         )
         if not denial and item is not None:
+            rule = item.get("rule") or {}
+            if rule.get("trigger_event") == ATTENTION_TRIGGER and item.get("rule_origin"):
+                facts = payload.get("facts") or {}
+                try:
+                    alert_id = uuid.UUID(str(facts.get("attention_alert_id")))
+                except ValueError:
+                    return NotificationActionAuthorization(action_skip="attention_origin_missing")
+                if rule.get("id") != facts.get("attention_rule_id") or not await session.scalar(
+                    select(Anomaly.id).where(Anomaly.id == alert_id, Anomaly.resolved_at.is_(None),
+                                             Anomaly.anomaly_type == AnomalyType.OPERATIONAL).with_for_update()
+                ):
+                    return NotificationActionAuthorization(action_skip="attention_resolved")
             action_skip = await self._ordinary_rule_action_skip(session, item)
             if action_skip:
                 return NotificationActionAuthorization(action_skip=action_skip)
@@ -129,10 +135,6 @@ class NotificationAuthorization:
                 payload=payload,
                 run_id=run_id,
             )
-            # Refresh after every potentially blocking authority/configuration
-            # read, immediately before the durable pending->attempting decision.
-            if policy is None:
-                policy = await self._chart_notice_denial(session, payload, run_id)
             return config, policy
         policy = await self.authorize_attempt(session, payload, run_id, action=action, item=item)
         if policy is not None:
@@ -152,16 +154,6 @@ class NotificationAuthorization:
             payload=payload,
             run_id=run_id,
         )
-
-    async def _chart_notice_denial(
-        self, session: AsyncSession, payload: dict[str, Any], run_id: uuid.UUID
-    ) -> str | None:
-        if not chart_notification_requires_check(payload):
-            return None
-        now = await session.scalar(select(func.clock_timestamp()))
-        if not isinstance(now, datetime):
-            return "leaderboard_origin_unavailable"
-        return chart_notification_denial(payload, run_id, now)
 
     async def _authorize_action_config_in_session(
         self,

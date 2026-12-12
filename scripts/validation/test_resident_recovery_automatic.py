@@ -34,7 +34,8 @@ from app.services import resident_phone_arrivals as arrivals
 from app.services import notifications
 from app.services.access import recovery_camera as motion_camera
 from app.modules.unifi_protect.client import ProtectMedia
-from app.services.access import authorization, evidence, execution, hardware
+from app.services.access import authorization, evidence, execution, hardware, recovery_evidence_lane
+from app.services.access.activity import activity_detail
 from app.services.access.execution import AccessExecution
 from app.services.access.reads import (GATE_OBSERVATION_PAYLOAD_KEY,
     KNOWN_VEHICLE_PLATE_MATCH_PAYLOAD_KEY, LPR_INGEST_EVENT_PAYLOAD_KEY)
@@ -142,12 +143,12 @@ async def connect(runtime):
 @pytest_asyncio.fixture(autouse=True)
 async def h(isolated_resources, monkeypatch):
     async with AsyncSessionLocal() as session:
-        await session.execute(text("TRUNCATE gate_state_observations, lpr_coordinator_state, ha_presence_effect_resolutions, ha_presence_effects, ha_presence_targets, ha_presence_desired, ha_presence_coordinator, access_chart_dirty_state, people, vehicles, access_events, movement_sagas, movement_sessions, lpr_ingest_events, notification_action_contexts, notification_runs CASCADE"))
+        await session.execute(text("TRUNCATE gate_state_observations, lpr_coordinator_state, ha_presence_effect_resolutions, ha_presence_effects, ha_presence_targets, ha_presence_desired, ha_presence_coordinator, people, vehicles, access_events, movement_sagas, movement_sessions, lpr_ingest_events, notification_action_contexts, notification_runs CASCADE"))
         session.add_all([SystemSetting(key=key, category="missed_exit_recovery", value={"plain": value},
             is_secret=False) for key, value in SETTINGS.items()])
         await session.commit()
     value = Harness()
-    for module in (recovery, execution, authorization, location):
+    for module in (recovery, execution, recovery_evidence_lane, authorization, location):
         monkeypatch.setattr(module, "get_runtime_config_for_session", value.runtime)
     monkeypatch.setattr(evidence, "get_runtime_config", value.current_runtime)
     monkeypatch.setattr(AccessDeviceConfiguration, "preview_gate_open", AsyncMock(return_value=target_plan()))
@@ -240,6 +241,12 @@ async def test_phone_timing_reaches_final_gate_authorization(h, arrival_age, cap
     assert len(h.intents) == 1
     attempt, = await rows(MissedExitRecoveryAttempt)
     assert attempt.method == "phone_automatic" and attempt.action_context_id is None
+    async with AsyncSessionLocal() as session:
+        family = await activity_detail(session, event_id, admin=False)
+        admin = await activity_detail(session, event_id, admin=True)
+        assert "phone" not in str(family).lower() and "evidence" not in family
+        assert any(step.text == "The return was confirmed." for step in family["activity"].steps)
+        assert any("Phone location" in step.text for step in admin["activity"].steps)
     assert not [run for run in await rows(NotificationRun) if run.trigger_event == location.TRIGGER]
     if capture_age > 60:
         async with AsyncSessionLocal() as session:
@@ -335,6 +342,12 @@ async def test_late_phone_fix_consumes_original_encounter_only_if_gate_stayed_cl
         assert send.await_count == 1
         assert send.await_args.args[0].metadata["authority"] == "phone_automatic"
         assert attempt.checks["latest_age_at_capture_s"] < -60
+        async with AsyncSessionLocal() as session:
+            original = await activity_detail(session, attempt.event_id, admin=True)
+            later = await activity_detail(session, attempt.recovery_event_id, admin=True)
+        assert original["activity"].related_event_id == attempt.recovery_event_id
+        assert "Access denied" in original["activity"].title
+        assert later["activity"].related_event_id == attempt.event_id
     await invoke_action(recovery.PREFIX + recovery.token_for(context_id))
     await complete(context_id)
     assert send.await_count == (0 if gate_cycle == "synthetic_entry" else 1)
@@ -372,7 +385,7 @@ async def test_new_read_after_gate_cycle_gets_its_own_approval(h, monkeypatch):
     await open_and_close("synthetic_entry")
     async def no_new_fix(refresh):
         return replace(refresh, expires_at=datetime.now(UTC))
-    monkeypatch.setattr(execution, "wait_for_location", no_new_fix)
+    monkeypatch.setattr(recovery_evidence_lane, "wait_for_location", no_new_fix)
     fresh_event = await h.execute(await plate_read(h, item))
     attempts = await rows(MissedExitRecoveryAttempt)
     previous = next(row for row in attempts if row.action_context_id == first_context)
@@ -485,7 +498,7 @@ async def test_requested_fix_completes_admission_and_request_is_single_use(h, mo
         await fresh_fix(item)
         return await original_wait(refresh)
 
-    monkeypatch.setattr(execution, "wait_for_location", respond)
+    monkeypatch.setattr(recovery_evidence_lane, "wait_for_location", respond)
     monkeypatch.setattr(location, "get_gate_controller", lambda _: SimpleNamespace(
         current_state=AsyncMock(return_value=GateState.CLOSED)))
     read = await plate_read(h, item)
@@ -523,7 +536,7 @@ async def test_held_refresh_falls_back_to_same_plate_motion_or_approval(h, monke
             assert await location.NotificationRunStore().claim(refresh.run_id) is None
             return await asyncio.wait_for(waiter, timeout=2)
 
-    monkeypatch.setattr(execution, "wait_for_location", rejected)
+    monkeypatch.setattr(recovery_evidence_lane, "wait_for_location", rejected)
     monkeypatch.setattr(evidence, "recovery_camera", motion_camera.recovery_camera)
     frames = AsyncMock(return_value=(ProtectMedia(b"synthetic-first", "image/jpeg"),
                                      ProtectMedia(b"synthetic-last", "image/jpeg")))
@@ -531,7 +544,9 @@ async def test_held_refresh_falls_back_to_same_plate_motion_or_approval(h, monke
     monkeypatch.setattr(motion_camera.telemetry, "store_artifact", AsyncMock(return_value={}))
     first = {"plate": plate, "box": [.1, .1, .8, .8]}
     last = first if movement == "stationary" else {"plate": plate, "box": [.3, .3, .65, .65]}
-    monkeypatch.setattr(motion_camera.OpenAIResponsesProvider, "analyze_images", AsyncMock(
+    monkeypatch.setattr(motion_camera, "get_fresh_runtime_config", AsyncMock(return_value=SimpleNamespace(
+        llm_provider="openai", automatic_openai_analysis_enabled=True, openai_api_key="synthetic")))
+    monkeypatch.setattr(motion_camera, "analyze_automatic_frames", AsyncMock(
         return_value=SimpleNamespace(text=json.dumps({"motion": "exit", "confidence": .99,
                                                       "first": first, "last": last}))))
     event_id = await h.execute(await plate_read(h, item))
@@ -558,12 +573,16 @@ async def test_location_timeout_uses_approval_without_outside_schedule_anomaly(h
     async def timeout(refresh):
         return await location.wait_for_location(replace(refresh, expires_at=datetime.now(UTC)))
 
-    monkeypatch.setattr(execution, "wait_for_location", timeout)
+    monkeypatch.setattr(recovery_evidence_lane, "wait_for_location", timeout)
     await h.execute(await plate_read(h, item))
     assert h.intents == []
     assert await rows(Anomaly) == []
     attempts = await rows(MissedExitRecoveryAttempt)
     assert len(attempts) == 1 and attempts[0].outcome == "awaiting_resident"
+    async with AsyncSessionLocal() as session:
+        story = await activity_detail(session, attempts[0].event_id, admin=False)
+        assert any("may have been missed" in step.text for step in story["activity"].steps)
+        assert any(step.tone == "pending" and step.kind == "recovery" for step in story["activity"].steps)
     runs = await rows(NotificationRun)
     assert len([run for run in runs if run.trigger_event == location.TRIGGER]) == 1
     assert not any(run.trigger_event == "outside_schedule" for run in runs)
@@ -583,7 +602,7 @@ async def test_cancelling_location_wait_closes_request_and_removes_wake_listener
         entered.set()
         return await original_wait(refresh)
 
-    monkeypatch.setattr(execution, "wait_for_location", waiting)
+    monkeypatch.setattr(recovery_evidence_lane, "wait_for_location", waiting)
     task = asyncio.create_task(h.execute(await plate_read(h, item)))
     try:
         await asyncio.wait_for(entered.wait(), 3)
@@ -603,7 +622,7 @@ async def test_request_never_extends_original_recognition_deadline(h, monkeypatc
     item = await stale_trip(h)
     read = await plate_read(h, item, capture_age=58)
     wait = AsyncMock()
-    monkeypatch.setattr(execution, "wait_for_location", wait)
+    monkeypatch.setattr(recovery_evidence_lane, "wait_for_location", wait)
     await h.execute(read)
     wait.assert_not_awaited()
     assert not [run for run in await rows(NotificationRun) if run.trigger_event == location.TRIGGER]
@@ -627,7 +646,7 @@ async def test_permission_revoked_during_refresh_cannot_open(h, monkeypatch):
         await fresh_fix(item)
         return await location.wait_for_location(replace(refresh, expires_at=datetime.now(UTC)))
 
-    monkeypatch.setattr(execution, "wait_for_location", revoke)
+    monkeypatch.setattr(recovery_evidence_lane, "wait_for_location", revoke)
     await h.execute(await plate_read(h, item))
     assert h.intents == []
 
@@ -909,7 +928,7 @@ async def test_parked_phone_preserves_resident_order_while_another_vehicle_passe
             return await h.execute_open(intent)
         # Retain a verified synthetic receipt so this ordinary entry can finish
         # without leaving an unresolved command to block the recovering resident.
-        from app.simulation.scenarios import _persist_synthetic_verified_gate_receipt
+        from test_support.access_scenarios import _persist_synthetic_verified_gate_receipt
         async with AsyncSessionLocal() as session:
             await intent.authorize_dispatch(session)
             event = await session.get(AccessEvent, uuid.UUID(intent.event_id))

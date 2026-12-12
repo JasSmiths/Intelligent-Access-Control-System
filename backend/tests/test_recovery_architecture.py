@@ -25,6 +25,10 @@ def test_cycle_inventory_keeps_only_edges_within_actual_components():
 
 def test_owner_guard_distinguishes_runtime_business_imports_and_route_writes(tmp_path):
     fixtures = {
+        "backend/app/api/v1/visitor_passes.py": "async def save(session): await session.commit()",
+        "backend/app/api/v1/notifications.py": "from app.services.action_confirmations import consume_action_confirmation",
+        "frontend/src/views/Edit.tsx": 'import {createActionConfirmation} from "../api/client"',
+        "frontend/src/api/confirmed.ts": 'import {createActionConfirmation} from "./client"',
         "backend/app/modules/vendor.py": """
 from typing import TYPE_CHECKING
 from app.services.settings import get_runtime_config
@@ -47,6 +51,9 @@ async def create(session, person):
     inventory = guard.inspect(tmp_path)
     assert inventory["violations"] == {
         "backend/app/api/v1/directory.py::domain_transaction_in_route": 3,
+        "backend/app/api/v1/visitor_passes.py::domain_transaction_in_route": 1,
+        "backend/app/api/v1/notifications.py::direct_confirmation": 1,
+        "frontend/src/views/Edit.tsx::direct_confirmation": 1,
         "backend/app/modules/vendor.py::business_service_import::app.services.domain": 1,
         "backend/app/modules/vendor.py::business_service_import::app.services.domain.mutate": 1,
         "backend/app/services/domain.py::api_import::app.api.v1.directory": 1,

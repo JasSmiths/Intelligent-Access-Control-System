@@ -58,6 +58,19 @@ async function fixtures(page: Page, initialDirectoryFailure?: "people" | "vehicl
   };
 }
 
+async function filterArrivals(page: Page) {
+  const selected = page.waitForRequest((request) => {
+    const { pathname, searchParams } = new URL(request.url());
+    return pathname === "/api/v1/events/history" && searchParams.get("decision") === "granted" && searchParams.get("direction") === "entry";
+  });
+  const picker = page.getByRole("combobox", { name: "Activity view" });
+  const tab = page.getByRole("button", { name: "Arrivals", exact: true });
+  await expect(picker.or(tab)).toBeVisible();
+  if (await picker.isVisible()) await picker.selectOption("arrivals");
+  else await tab.click();
+  await selected;
+}
+
 for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
   test(`people refresh from committed realtime updates despite another read failing at ${viewport.width}px`, async ({ page }, testInfo) => {
     const fixture = await fixtures(page);
@@ -93,21 +106,21 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
     expect(fixture.unexpected).toEqual([]);
   });
 
-  test(`events retain page two and offer the latest filtered activity at ${viewport.width}px`, async ({ page }, testInfo) => {
+  test(`Activity retains page two and offer the latest filtered activity at ${viewport.width}px`, async ({ page }, testInfo) => {
     const fixture = await fixtures(page);
     await page.setViewportSize(viewport);
     await page.goto("/events");
-    await page.getByRole("combobox", { name: "Decision", exact: true }).selectOption("granted");
-    await expect(page.locator(".events-table-card").getByText("ORIGINAL", { exact: true })).toBeVisible();
+    await filterArrivals(page);
+    await expect(page.locator(".activity-feed").getByText("ORIGINAL", { exact: true })).toBeVisible();
     await page.getByRole("button", { name: "Next page", exact: true }).click();
-    await expect(page.locator(".events-table-card").getByText("OLDER", { exact: true })).toBeVisible();
+    await expect(page.locator(".activity-feed").getByText("OLDER", { exact: true })).toBeVisible();
     await fixture.update("access_event.finalized", { event_id: "latest" });
     const activity = page.getByRole("button", { name: "New activity available. Return to latest." });
     await expect(activity).toBeVisible({ timeout: 10_000 });
-    await expect(page.locator(".events-table-card").getByText("OLDER", { exact: true })).toBeVisible();
-    await expect(page.getByRole("combobox", { name: "Decision", exact: true })).toHaveValue("granted");
+    await expect(page.locator(".activity-feed").getByText("OLDER", { exact: true })).toBeVisible();
+    await expect(page).toHaveURL(/\/activity\?filter=arrivals$/);
     await activity.click();
-    await expect(page.locator(".events-table-card").getByText("LATEST", { exact: true })).toBeVisible();
+    await expect(page.locator(".activity-feed").getByText("LATEST", { exact: true })).toBeVisible();
     await expect(activity).toHaveCount(0);
     await page.screenshot({ path: testInfo.outputPath(`events-realtime-${viewport.width}.png`), fullPage: true });
     expect(fixture.unexpected).toEqual([]);
@@ -117,11 +130,11 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
 test("an updated access event refreshes filtered history without resetting its filter", async ({ page }) => {
   const fixture = await fixtures(page);
   await page.goto("/events");
-  await page.getByRole("combobox", { name: "Decision", exact: true }).selectOption("granted");
-  await expect(page.locator(".events-table-card").getByText("ORIGINAL", { exact: true })).toBeVisible();
+  await filterArrivals(page);
+  await expect(page.locator(".activity-feed").getByText("ORIGINAL", { exact: true })).toBeVisible();
   await fixture.update("access_event.updated", { ...event, event_id: event.id, resource_revision: 2, anomaly_count: 1 });
-  await expect(page.locator(".events-table-card").getByText("LATEST", { exact: true })).toBeVisible({ timeout: 10_000 });
-  await expect(page.getByRole("combobox", { name: "Decision", exact: true })).toHaveValue("granted");
+  await expect(page.locator(".activity-feed").getByText("LATEST", { exact: true })).toBeVisible({ timeout: 10_000 });
+  await expect(page).toHaveURL(/\/activity\?filter=arrivals$/);
   expect(fixture.unexpected).toEqual([]);
 });
 

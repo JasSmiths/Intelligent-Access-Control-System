@@ -1,3 +1,4 @@
+import { LoadingState } from "../../ui/primitives";
 import React from "react";
 import { gateCommandReceiptUrl } from "../../api/integrations";
 import type { UserAccount } from "../../api/types";
@@ -70,7 +71,7 @@ function RunHistorySession({ rules }: { rules: AutomationRule[] }) {
     <div className="panel-header"><h2>Run history</h2><button className="secondary-button" type="button" onClick={() => load()}>Refresh run history</button></div>
     <p>Recorded attempts and outcomes. Opening a result does not run its actions again.</p>
     {error ? <p role="alert">{error}{runs.length ? " Displayed results may be older." : ""}</p> : null}
-    {loading ? <p role="status">Loading run history…</p> : null}
+    {loading ? <LoadingState compact label="Loading run history…" /> : null}
     {!runs.length && !loading && !error ? <p>No automation runs are available.</p> : null}
     <ul className="settings-list">
       {runs.map((run) => {
@@ -107,7 +108,7 @@ function RunInspection({ runId, onClose }: { runId: string; onClose: () => void 
   const refresh = useCoordinatedRead(read, automationRunEventMatches);
   return <section aria-label="Selected automation run">
     <div className="panel-header"><h3>Run result</h3><button className="secondary-button" type="button" onClick={onClose}>Close run result</button></div>
-    {error ? <p role="alert">{error} This does not establish whether any action was sent. Do not repeat an uncertain action.</p> : !run ? <p role="status">Loading run result…</p> : <AutomationRunDetails run={run} />}
+    {error ? <p role="alert">{error} This does not establish whether any action was sent. Do not repeat an uncertain action.</p> : !run ? <LoadingState compact label="Loading run result…" /> : <AutomationRunDetails run={run} />}
     <button className="secondary-button" type="button" onClick={() => void refresh().catch(() => undefined)}>Refresh run result</button>
   </section>;
 }

@@ -84,7 +84,7 @@ async function mockOperationalNetwork(page: Page): Promise<NetworkMock> {
         body = [visitorEvent];
         break;
       case "/api/v1/presence/summary":
-        body = { counts: { total: 0, present: 0, exited: 0, unknown: 0 }, inside: { people: [], hidden: 0 } };
+        body = { counts: { total: 0, present: 0, exited: 0, unknown: 0 }, tracked: 0, inside: { people: [], hidden: 0 }, exited_today: { people: [], hidden: 0 } };
         break;
       case "/api/v1/presence/expected-today/summary":
         body = {
@@ -120,7 +120,7 @@ async function mockOperationalNetwork(page: Page): Promise<NetworkMock> {
 
 async function openDashboard(page: Page) {
   await page.goto("/");
-  await expect(page.getByRole("heading", { name: "Recent Events" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Recent activity" })).toBeVisible();
 }
 
 async function expectNoPageOverflow(page: Page) {
@@ -280,7 +280,7 @@ test("animates snapshot hover entry and interrupted exit while Escape closes und
   await page.setViewportSize({ width: 1440, height: 1000 });
   await openDashboard(page);
   const row = page.getByRole("button", { name: "Toggle Snapshot for Snapshot Guest" });
-  const preview = row.locator(".dashboard-event-snapshot-preview");
+  const preview = page.locator(".event-feed-row").filter({ has: row }).locator(".dashboard-event-snapshot-preview");
   await expect(preview).toHaveAttribute("aria-hidden", "true");
   await expect(preview.locator("img")).toHaveCount(0);
 
@@ -319,7 +319,7 @@ test("animates inline snapshot expansion and collapse on touch and disables moti
   try {
     await openDashboard(page);
     const row = page.getByRole("button", { name: "Toggle Snapshot for Snapshot Guest" });
-    const preview = row.locator(".dashboard-event-snapshot-preview");
+    const preview = page.locator(".event-feed-row").filter({ has: row }).locator(".dashboard-event-snapshot-preview");
     await expect.poll(async () => (await preview.boundingBox())?.height ?? 0).toBe(0);
     await row.tap();
     const entry = await sampleSnapshotTransition(preview, "grid-template-rows");

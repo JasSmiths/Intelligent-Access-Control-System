@@ -34,7 +34,7 @@ from app.services.gate_malfunctions import get_gate_malfunction_service
 from app.services.ha_presence_attempts import HaPresenceAttemptStore
 from app.services.ha_presence_worker import HaPresenceWorker
 from app.services.home_assistant import get_home_assistant_service
-from app.services.leaderboard import get_leaderboard_service
+from app.services.integration_attention import STATUS_EVENTS, record_connection_status
 from app.services.lpr_webhook_security import verify_lpr_webhook_request
 from app.services.maintenance import is_maintenance_mode_active
 from app.services.movement_reconciliation import get_movement_reconciliation_service
@@ -152,7 +152,6 @@ async def lifespan(app: FastAPI):
                 ("gate_malfunctions", get_gate_malfunction_service()),
                 ("unifi_protect", get_unifi_protect_service()),
                 ("ha_presence", ha_presence),
-                ("leaderboard", get_leaderboard_service()),
                 ("vehicle_information", get_vehicle_information_worker()),
                 ("access_completion", completion),
                 ("access_events", get_access_event_service()),
@@ -168,6 +167,9 @@ async def lifespan(app: FastAPI):
                 )
                 owner.push_async_callback(_stop_owned_service, name, service.stop)
                 await service.start()
+                if name == "realtime":
+                    # EventBus.stop clears listeners, including on partial startup.
+                    event_bus.subscribe(record_connection_status, event_types=STATUS_EVENTS)
             startup_at = datetime.now(tz=UTC)
             previous_runtime_state = read_backend_runtime_state()
             for name, create_coroutine in (
@@ -241,7 +243,6 @@ app = FastAPI(
             "description": "Home Assistant, Apprise, DVLA, gate, cover, and announcement operations.",
         },
         {"name": "UniFi Protect", "description": "UniFi Protect cameras and media."},
-        {"name": "Top Charts", "description": "Leaderboard and access rhythm rankings."},
         {"name": "Maintenance", "description": "Maintenance mode status and controls."},
         {
             "name": "Notifications",
@@ -270,7 +271,6 @@ app = FastAPI(
         },
         {"name": "Users", "description": "Admin-managed local dashboard users."},
         {"name": "Webhooks", "description": "External event ingestion endpoints."},
-        {"name": "Simulation", "description": "Hardware-free LPR simulation endpoints."},
     ],
 )
 
@@ -304,7 +304,7 @@ MAINTENANCE_IGNORED_WEBHOOK_PATHS = {
 
 
 def _requires_auth(path: str) -> bool:
-    if path in {"/", "/health", "/api/v1/health", "/api/v1/health/ready"}:
+    if path in {"/", "/health", "/api/v1/health/ready"}:
         return False
     if path in PUBLIC_AUTH_PATHS:
         return False

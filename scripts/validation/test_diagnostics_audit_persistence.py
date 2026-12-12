@@ -122,3 +122,50 @@ async def test_unmatched_trigger_audit_joins_actual_reservation_transaction(isol
     assert await count(Person) == await count(AuditLog) == 1
     assert len(hints) == 1 and hints[0][0] == "audit.log.created"
     assert hints[0][1]["action"] == "automation_trigger.unmatched"
+
+
+@pytest.mark.parametrize("scope", ["full", "telemetry"])
+async def test_purge_records_database_before_files_and_truthful_partial_results(isolated_resources, tmp_path, monkeypatch, scope):
+    from app.api.v1.telemetry import purge_telemetry, TelemetryPurgeRequest
+    from app.models import ActionConfirmation, User
+    from app.models.enums import UserRole
+    from app.services.action_confirmations import create_action_confirmation
+    from app.services import telemetry_purge as owner
+
+    monkeypatch.setattr(owner, "settings", SimpleNamespace(data_dir=tmp_path, workspace_dir=tmp_path, log_dir=tmp_path / "logs"))
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    artifacts = tmp_path / "telemetry-artifacts"
+    artifacts.mkdir()
+    (artifacts / "test.jpg").write_bytes(b"image")
+    log = logs / "test.log"
+    log.write_bytes(b"entry")
+    other = tmp_path / "unrelated"
+    other.write_bytes(b"preserved")
+    (logs / "linked").symlink_to(other)
+    async with AsyncSessionLocal() as session:
+        user = User(username=uuid.uuid4().hex, full_name="Synthetic", password_hash="unused", role=UserRole.ADMIN)
+        session.add(user)
+        await session.flush()
+        request = await create_action_confirmation(session, user=user, action="telemetry.purge", payload={"scope": scope})
+        original = owner.clear_files
+        observations = []
+        def clear(root, *, truncate):
+            observations.append(not session.in_transaction())
+            return original(root, truncate=truncate)
+        monkeypatch.setattr(owner, "clear_files", clear)
+        result = await purge_telemetry(user, session, TelemetryPurgeRequest(scope=scope, confirmation_token=request["confirmation_token"]))
+        assert all(observations) and not (artifacts / "test.jpg").exists()
+        assert other.read_bytes() == b"preserved"
+        assert result["status"] == ("partial" if scope == "full" else "purged")
+        assert result["failed"]["log_files"] == int(scope == "full")
+        assert result["deleted"]["artifact_files"] == 1
+        assert log.read_bytes() == (b"" if scope == "full" else b"entry")
+        if scope == "telemetry":
+            assert result["deleted"]["audit_logs"] == 0 < result["deleted"]["audit_logs_preserved"]
+    async with AsyncSessionLocal() as session:
+        receipt = await session.get(ActionConfirmation, uuid.UUID(request["confirmation_id"]))
+        assert receipt.outcome == result["status"]
+        reports = (await session.scalars(select(AuditLog).where(AuditLog.target_id == request["confirmation_id"]))).all()
+        assert {row.action for row in reports} == {"telemetry.purge.database", "telemetry.purge"}
+        assert next(row for row in reports if row.action == "telemetry.purge").metadata_["failed"] == result["failed"]

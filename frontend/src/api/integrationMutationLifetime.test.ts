@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { confirmedDelete, confirmedPatch, confirmedPost, isMutationNotStarted, removeAppriseUrl } from "./integrations";
+import { confirmedDelete, confirmedPatch, confirmedPost, isMutationNotStarted } from "./confirmed";
+import { removeAppriseUrl } from "./integrations";
 
 function deferred<T>() { let resolve!: (value: T) => void; const promise = new Promise<T>((yes) => { resolve = yes; }); return { promise, resolve }; }
 const options = { target_entity: "Integration", target_label: "Inert provider", reason: "Inert lifetime check" };

@@ -23,6 +23,7 @@ from app.models import (
     VisitorPassReservationRecord,
 )
 from app.models.enums import AccessDecision, AccessDirection
+from app.modules.lpr.base import normalize_registration_number
 from app.services.access.completion_results import compact_text
 from app.services.access.completion_store import (
     assert_completion_before_commit,
@@ -31,7 +32,6 @@ from app.services.access.completion_store import (
 )
 from app.services.access.pipeline_contracts import CompletionClaim
 from app.services.access.publication import mark_public_event_changed_in_session
-from app.services.movement.sessions import normalize_registration_number
 from app.services.visitor_passes import get_visitor_pass_service
 
 

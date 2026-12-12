@@ -9,9 +9,7 @@ const PeopleView = React.lazy(() => import("../views/PeopleView").then((module) 
 const VehiclesView = React.lazy(() => import("../views/VehiclesView").then((module) => ({ default: module.VehiclesView })));
 const SchedulesView = React.lazy(() => import("../features/schedules/SchedulesView").then((module) => ({ default: module.SchedulesView })));
 const PassesView = React.lazy(() => import("../views/PassesView").then((module) => ({ default: module.PassesView })));
-const TopChartsView = React.lazy(() => import("../views/TopChartsView").then((module) => ({ default: module.TopChartsView })));
-const EventsView = React.lazy(() => import("../views/EventsView").then((module) => ({ default: module.EventsView })));
-const MovementsView = React.lazy(() => import("../views/MovementsView").then((module) => ({ default: module.MovementsView })));
+const ActivityView = React.lazy(() => import("../features/activity/ActivityView").then((module) => ({ default: module.ActivityView })));
 const AlertsView = React.lazy(() => import("../views/AlertsView").then((module) => ({ default: module.AlertsView })));
 const ReportsView = React.lazy(() => import("../views/ReportsView").then((module) => ({ default: module.ReportsView })));
 const IntegrationsView = React.lazy(() => import("../views/IntegrationsView").then((module) => ({ default: module.IntegrationsView })));
@@ -59,17 +57,14 @@ export function View(props: {
     case "vehicles":
       content = <VehiclesView canRefreshInformation={props.currentUser.role === "admin"} query={props.search} />;
       break;
-    case "top_charts":
-      content = <TopChartsView query={props.search} />;
-      break;
-    case "events":
-      content = <EventsView targetId={new URLSearchParams(props.locationSearch).get("event")} />;
-      break;
-    case "movements":
-      content = <MovementsView targetId={new URLSearchParams(props.locationSearch).get("movement")} />;
+    case "activity":
+      content = <ActivityView key={`${props.currentUser.id}:${props.currentUser.role}`} user={props.currentUser}
+        search={props.locationSearch} navigate={props.navigateToView} />;
       break;
     case "alerts":
-      content = <AlertsView refreshAlerts={props.refreshAlerts} targetId={new URLSearchParams(props.locationSearch).get("alert")} />;
+      content = <AlertsView key={props.locationSearch} admin={props.currentUser.role === "admin"} refreshAlerts={props.refreshAlerts}
+        attention={new URLSearchParams(props.locationSearch).get("type") === "operational"}
+        targetId={new URLSearchParams(props.locationSearch).get("alert")} />;
       break;
     case "reports":
       content = <ReportsView />;
@@ -78,7 +73,7 @@ export function View(props: {
       content = <IntegrationsView currentUser={props.currentUser} />;
       break;
     case "logs":
-      content = <LogsView currentUser={props.currentUser} />;
+      content = <LogsView currentUser={props.currentUser} episodeId={new URLSearchParams(props.locationSearch).get("episode")} />;
       break;
     case "settings_general":
       content = <DynamicSettingsView key={`${props.currentUser.id}:general`} category="general" title="General Settings" icon={SlidersHorizontal} currentUser={props.currentUser} maintenanceStatus={props.maintenanceStatus} onMaintenanceStatusChanged={props.onMaintenanceStatusChanged} />;
@@ -90,10 +85,12 @@ export function View(props: {
       content = <AccessDevicesSettingsView kind="garage_door" title="Garage Doors" icon={Warehouse} currentUser={props.currentUser} />;
       break;
     case "settings_missed_exit_recovery":
-      content = <MissedExitRecoveryView targetId={new URLSearchParams(props.locationSearch).get("attempt")} key={`${props.currentUser.id}:${props.currentUser.role}`} currentUser={props.currentUser} />;
+      content = new URLSearchParams(props.locationSearch).has("attempt")
+        ? <ActivityView user={props.currentUser} search={props.locationSearch} navigate={props.navigateToView} />
+        : <MissedExitRecoveryView key={`${props.currentUser.id}:${props.currentUser.role}`} currentUser={props.currentUser} />;
       break;
     case "settings_command_history":
-      content = <CommandHistoryView currentUser={props.currentUser} targetId={new URLSearchParams(props.locationSearch).get("command")} />;
+      content = <CommandHistoryView kind={new URLSearchParams(props.locationSearch).get("kind") === "cover" ? "cover" : "gate"} currentUser={props.currentUser} targetId={new URLSearchParams(props.locationSearch).get("command")} />;
       break;
     case "settings_auth":
       content = <DynamicSettingsView key={`${props.currentUser.id}:auth`} category="auth" title="Auth & Security" icon={Lock} currentUser={props.currentUser} />;

@@ -10,13 +10,14 @@ from app.api.confirmations import require_confirmed_action
 from app.api.dependencies import admin_user, current_user
 from app.db.session import get_db_session
 from app.models import User
-from app.modules.access_devices.registry import get_access_device_provider
 from app.services.access_devices import get_access_device_service
-from app.services.telemetry import (
-    TELEMETRY_CATEGORY_CRUD,
-    actor_from_user,
-    write_audit_log,
-)
+from app.services.mutation_context import MutationError
+
+
+def _edit_error(exc: LookupError | ValueError) -> HTTPException:
+    code = 403 if isinstance(exc, MutationError) else 404 if isinstance(exc, LookupError) else 400
+    return HTTPException(status_code=code, detail=str(exc))
+
 
 router = APIRouter()
 
@@ -83,20 +84,8 @@ async def create_access_device(
     )
     try:
         device = await get_access_device_service().create_device(payload, user=user)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    await write_audit_log(
-        session,
-        category=TELEMETRY_CATEGORY_CRUD,
-        action="access_device.create",
-        actor=actor_from_user(user),
-        actor_user_id=user.id,
-        target_entity="AccessDevice",
-        target_id=device.key,
-        target_label=device.name,
-        metadata={"kind": device.kind},
-    )
-    await session.commit()
+    except (LookupError, ValueError) as exc:
+        raise _edit_error(exc) from exc
     return serialize_access_device(device)
 
 
@@ -123,22 +112,8 @@ async def update_access_device(
     )
     try:
         device = await get_access_device_service().update_device(device_id, payload, user=user)
-    except LookupError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    await write_audit_log(
-        session,
-        category=TELEMETRY_CATEGORY_CRUD,
-        action="access_device.update",
-        actor=actor_from_user(user),
-        actor_user_id=user.id,
-        target_entity="AccessDevice",
-        target_id=device.key,
-        target_label=device.name,
-        metadata={"keys": sorted(payload.keys())},
-    )
-    await session.commit()
+    except (LookupError, ValueError) as exc:
+        raise _edit_error(exc) from exc
     return serialize_access_device(device)
 
 
@@ -157,19 +132,9 @@ async def delete_access_device(
         confirmation_token=request.confirmation_token if request else None,
     )
     try:
-        await get_access_device_service().delete_device(device_id)
-    except LookupError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    await write_audit_log(
-        session,
-        category=TELEMETRY_CATEGORY_CRUD,
-        action="access_device.delete",
-        actor=actor_from_user(user),
-        actor_user_id=user.id,
-        target_entity="AccessDevice",
-        target_id=device_id,
-    )
-    await session.commit()
+        await get_access_device_service().delete_device(device_id, user=user)
+    except (LookupError, ValueError) as exc:
+        raise _edit_error(exc) from exc
     return {"ok": True}
 
 
@@ -192,24 +157,9 @@ async def upsert_access_device_binding(
         confirmation_token=request.confirmation_token,
     )
     try:
-        get_access_device_provider(provider)
-        device = await get_access_device_service().upsert_binding(device_id, provider, payload)
-    except LookupError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    await write_audit_log(
-        session,
-        category=TELEMETRY_CATEGORY_CRUD,
-        action="access_device.binding.update",
-        actor=actor_from_user(user),
-        actor_user_id=user.id,
-        target_entity="AccessDevice",
-        target_id=device.key,
-        target_label=device.name,
-        metadata={"provider": provider, "configured": bool(request.external_id.strip())},
-    )
-    await session.commit()
+        device = await get_access_device_service().upsert_binding(device_id, provider, payload, user=user)
+    except (LookupError, ValueError) as exc:
+        raise _edit_error(exc) from exc
     return serialize_access_device(device)
 
 

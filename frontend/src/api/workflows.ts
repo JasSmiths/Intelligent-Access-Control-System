@@ -1,4 +1,5 @@
-import { api, createActionConfirmation, type ApiRequestOptions } from "./client";
+import { confirmedPost, confirmedPatch, confirmedDelete, type MutationStartGuard } from "./confirmed";
+import { api, type ApiRequestOptions } from "./client";
 import type { NotificationChannelId, NotificationTriggerOption, UnifiProtectCamera } from "./types";
 import type { NotificationActionConfig, NotificationChannelType } from "./generated/workflows";
 export type { ActionConfigByType, AutomationActionType, KnownAutomationAction } from "./generated/workflows";
@@ -49,20 +50,13 @@ export type AutomationCatalogResponse = { triggers: AutomationCatalogGroup[]; co
 export type AutomationRulePayload = Pick<AutomationRule, "name" | "description" | "triggers" | "conditions" | "actions" | "is_active">;
 export type NotificationRulePayload = Pick<NotificationRule, "name" | "trigger_event" | "conditions" | "actions" | "is_active">;
 
-type ConfirmationTarget = { target_entity: string; target_id?: string; target_label?: string; reason: string };
-
-async function confirmedPost<T>(path: string, action: string, payload: Record<string, unknown>, target: ConfirmationTarget): Promise<T> {
-  const confirmation = await createActionConfirmation(action, payload, target);
-  return api.post<T>(path, { ...payload, confirmation_token: confirmation.confirmation_token });
-}
-async function confirmedPatch<T>(path: string, action: string, payload: Record<string, unknown>, target: ConfirmationTarget): Promise<T> {
-  const confirmation = await createActionConfirmation(action, payload, target);
-  return api.patch<T>(path, { ...payload, confirmation_token: confirmation.confirmation_token });
-}
-async function confirmedDelete(path: string, action: string, payload: Record<string, unknown>, target: ConfirmationTarget): Promise<void> {
-  const confirmation = await createActionConfirmation(action, payload, target);
-  await api.delete(path, { confirmation_token: confirmation.confirmation_token });
-}
+export type AutomationDryRun = {
+  message: string;
+  error?: string;
+  would_run: boolean;
+  executable_count: number;
+  action_previews: Array<{ id: string; type: string; would_execute: boolean; detail: string; rendered_reason: string }>;
+};
 
 export type NotificationRunReceipt = {
   id: string; status: string; trigger_event: string; review_reason: string | null;
@@ -87,17 +81,17 @@ export const workflowApi = {
   saveAutomationRule(rule: AutomationRule, payload: AutomationRulePayload): Promise<AutomationRule> {
     const isCreate = rule.id.startsWith("draft-");
     const target = { target_entity: "AutomationRule", target_id: isCreate ? undefined : rule.id, target_label: payload.name, reason: isCreate ? "Create automation rule" : "Update automation rule" };
-    return isCreate ? confirmedPost("/api/v1/automations/rules", "automation_rule.create", payload, target) : confirmedPatch(`/api/v1/automations/rules/${rule.id}`, "automation_rule.update", payload, target);
+    return isCreate ? confirmedPost("/api/v1/automations/rules", "automation_rule.create", payload, target) : confirmedPatch(`/api/v1/automations/rules/${rule.id}`, "automation_rule.update", { ...payload, rule_id: rule.id }, target, payload);
   },
   deleteAutomationRule(rule: AutomationRule): Promise<void> {
     return confirmedDelete(`/api/v1/automations/rules/${rule.id}`, "automation_rule.delete", { rule_id: rule.id }, { target_entity: "AutomationRule", target_id: rule.id, target_label: rule.name, reason: "Delete automation rule" });
   },
   toggleAutomationRule(rule: AutomationRule, isActive: boolean): Promise<AutomationRule> {
     const payload = { is_active: isActive };
-    return confirmedPatch(`/api/v1/automations/rules/${rule.id}`, "automation_rule.update", payload, { target_entity: "AutomationRule", target_id: rule.id, target_label: rule.name, reason: isActive ? "Resume automation rule" : "Pause automation rule" });
+    return confirmedPatch(`/api/v1/automations/rules/${rule.id}`, "automation_rule.update", { ...payload, rule_id: rule.id }, { target_entity: "AutomationRule", target_id: rule.id, target_label: rule.name, reason: isActive ? "Resume automation rule" : "Pause automation rule" }, payload);
   },
-  runAutomationDryRun(payload: AutomationRulePayload): Promise<Record<string, unknown>> {
-    return api.post<Record<string, unknown>>("/api/v1/automations/dry-run", payload);
+  runAutomationDryRun(payload: AutomationRulePayload, options: ApiRequestOptions = {}) {
+    return api.post<AutomationDryRun>("/api/v1/automations/dry-run", payload, options);
   },
   async getNotificationData(options: ApiRequestOptions = {}): Promise<{ catalog: NotificationCatalogResponse; rules: NotificationRule[] }> {
     const [catalog, rules] = await Promise.all([
@@ -113,7 +107,7 @@ export const workflowApi = {
   saveNotificationRule(rule: NotificationRule, payload: NotificationRulePayload): Promise<NotificationRule> {
     const isCreate = rule.id.startsWith("draft-");
     const target = { target_entity: "NotificationRule", target_id: isCreate ? undefined : rule.id, target_label: payload.name, reason: isCreate ? "Create notification workflow" : "Update notification workflow" };
-    return isCreate ? confirmedPost("/api/v1/notifications/rules", "notification_rule.create", payload, target) : confirmedPatch(`/api/v1/notifications/rules/${rule.id}`, "notification_rule.update", payload, target);
+    return isCreate ? confirmedPost("/api/v1/notifications/rules", "notification_rule.create", payload, target) : confirmedPatch(`/api/v1/notifications/rules/${rule.id}`, "notification_rule.update", { ...payload, rule_id: rule.id }, target, payload);
   },
   deleteNotificationRule(rule: NotificationRule): Promise<void> {
     return confirmedDelete(`/api/v1/notifications/rules/${rule.id}`, "notification_rule.delete", { rule_id: rule.id }, { target_entity: "NotificationRule", target_id: rule.id, target_label: rule.name, reason: "Delete notification workflow" });
@@ -123,10 +117,10 @@ export const workflowApi = {
   },
   toggleNotificationRule(rule: NotificationRule, isActive: boolean): Promise<NotificationRule> {
     const payload = { is_active: isActive };
-    return confirmedPatch(`/api/v1/notifications/rules/${rule.id}`, "notification_rule.update", payload, { target_entity: "NotificationRule", target_id: rule.id, target_label: rule.name, reason: isActive ? "Resume notification workflow" : "Pause notification workflow" });
+    return confirmedPatch(`/api/v1/notifications/rules/${rule.id}`, "notification_rule.update", { ...payload, rule_id: rule.id }, { target_entity: "NotificationRule", target_id: rule.id, target_label: rule.name, reason: isActive ? "Resume notification workflow" : "Pause notification workflow" }, payload);
   },
-  testNotificationRule(rule: NotificationRule, payload: NotificationRulePayload): Promise<void> {
+  testNotificationRule(rule: NotificationRule, payload: NotificationRulePayload, beforeWrite: MutationStartGuard) {
     const body = { rule: payload };
-    return confirmedPost("/api/v1/notifications/rules/test", "notification_rule.test", body, { target_entity: "NotificationRule", target_id: rule.id.startsWith("draft-") ? undefined : rule.id, target_label: rule.name || "Draft notification workflow", reason: "Send notification workflow test" });
+    return confirmedPost("/api/v1/notifications/rules/test", "notification_rule.test", body, { target_entity: "NotificationRule", target_id: rule.id.startsWith("draft-") ? undefined : rule.id, target_label: rule.name || "Draft notification workflow", reason: "Send notification workflow test" }, body, beforeWrite);
   }
 };

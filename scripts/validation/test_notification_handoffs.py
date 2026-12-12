@@ -161,7 +161,7 @@ async def test_variable_audience_is_audited_and_survives_rule_and_run_roundtrips
         user = User(username="audience-" + uuid.uuid4().hex, full_name="Synthetic Admin", password_hash="synthetic-unused", role=UserRole.ADMIN, is_active=True)
         session.add(user)
         await session.flush()
-        rule = await create_rule(session, {"name": "Synthetic scoped arrival", "trigger_event": "synthetic.audience", "actions": [{
+        rule = await create_rule(session, {"name": "Synthetic scoped arrival", "trigger_event": "authorized_entry", "actions": [{
             "id": "scoped", "type": "mobile", "target_mode": "selected", "target_ids": [jason, other],
             "message_template": "@FirstName arrived @VehicleTimeAway.", "variable_recipients": restriction,
         }]}, user=user, source="API")
@@ -172,7 +172,7 @@ async def test_variable_audience_is_audited_and_survives_rule_and_run_roundtrips
         audit = await observer.scalar(select(AuditLog).where(AuditLog.target_id == str(identity)))
         assert "variable_recipients" in str(audit.diff)
     store = NotificationRunStore()
-    run_id, claimed = await store.reserve({"event_type": "synthetic.audience", "subject": "Arrival", "severity": "info", "facts": {
+    run_id, claimed = await store.reserve({"event_type": "authorized_entry", "subject": "Arrival", "severity": "info", "facts": {
         "first_name": "Sam", "vehicle_time_away_seconds": "8400",
     }})
     row = await store.get(run_id)

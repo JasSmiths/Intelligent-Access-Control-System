@@ -247,7 +247,10 @@ DEFAULT_DYNAMIC_SETTINGS: dict[str, tuple[str, Any, str]] = {
         720,
         "Default UniFi Protect snapshot height.",
     ),
-    "llm_provider": ("llm", settings.llm_provider, "Active LLM provider."),
+    "llm_provider": ("llm", settings.llm_provider, "Provider for manual camera analysis."),
+    "automatic_openai_analysis_enabled": (
+        "llm", False, "Allow automatic OpenAI direction checks using gate camera images. Local blocks all analysis."
+    ),
     "llm_timeout_seconds": ("llm", settings.llm_timeout_seconds, "LLM HTTP timeout."),
     "openai_api_key": ("llm", settings.openai_api_key or "", "OpenAI API key."),
     "openai_model": ("llm", "gpt-4o", "OpenAI model."),
@@ -318,6 +321,7 @@ class RuntimeConfig:
     unifi_protect_snapshot_width: int
     unifi_protect_snapshot_height: int
     llm_provider: str
+    automatic_openai_analysis_enabled: bool
     llm_timeout_seconds: float
     openai_api_key: str
     openai_model: str
@@ -490,16 +494,19 @@ async def get_runtime_config() -> RuntimeConfig:
     ):
         return _RUNTIME_CONFIG_CACHE
 
-    session = AsyncSessionLocal()
-    try:
-        config = await get_runtime_config_for_session(session)
-    finally:
-        # Cancel active SQL normally, but retain the actual connection/session
-        # close even when a caller is cancelled during a normal context exit.
-        await drain_owned(session.close())
+    config = await get_fresh_runtime_config()
     _RUNTIME_CONFIG_CACHE = config
     _RUNTIME_CONFIG_CACHE_LOADED_AT = now
     return config
+
+
+async def get_fresh_runtime_config() -> RuntimeConfig:
+    """Recheck authority and release the database connection before provider I/O."""
+    session = AsyncSessionLocal()
+    try:
+        return await get_runtime_config_for_session(session)
+    finally:
+        await drain_owned(session.close())
 
 
 async def get_runtime_config_for_session(session: AsyncSession) -> RuntimeConfig:
@@ -601,6 +608,7 @@ def runtime_config_from_values(values: dict[str, Any]) -> RuntimeConfig:
         unifi_protect_snapshot_width=int(values["unifi_protect_snapshot_width"] or 1280),
         unifi_protect_snapshot_height=int(values["unifi_protect_snapshot_height"] or 720),
         llm_provider=str(values["llm_provider"]),
+        automatic_openai_analysis_enabled=values["automatic_openai_analysis_enabled"],
         llm_timeout_seconds=float(values["llm_timeout_seconds"]),
         openai_api_key=str(values["openai_api_key"] or ""),
         openai_model=str(values["openai_model"]),
@@ -686,6 +694,8 @@ async def update_settings(
         # value enters the transaction; the operation runs only after fresh locks.
         updates = {integration_edit.key: None}
     validate_dynamic_setting_keys(updates)
+    if "automatic_openai_analysis_enabled" in updates and (user is None or len(updates) != 1):
+        raise ValueError("Automatic OpenAI analysis requires its own confirmed Admin change.")
 
     accepted: SettingsUpdateResult | None = None
     try:

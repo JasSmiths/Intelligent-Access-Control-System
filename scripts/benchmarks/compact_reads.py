@@ -26,7 +26,6 @@ from sqlalchemy.engine import make_url
 from app.api.v1.events import list_presence
 from app.db.session import AsyncSessionLocal, engine
 from app.services.expected_presence import expected_presence_today
-from app.services.leaderboard import LeaderboardService
 
 NOW = datetime(2026, 10, 8, 12, tzinfo=UTC)
 
@@ -40,7 +39,7 @@ def assert_isolated() -> None:
 
 
 async def seed(args: argparse.Namespace) -> dict[str, int | str]:
-    people = args.people if args.suite != "charts" else (100 if args.events == 10_000 else 1000)
+    people = args.people
     photo_bytes = 256 * 1024 if args.fat_unused else 1024
     raw_bytes = 4096 if args.fat_unused else 64
     async with AsyncSessionLocal() as session:
@@ -70,23 +69,7 @@ async def seed(args: argparse.Namespace) -> dict[str, int | str]:
             SELECT md5('compact-vehicle-'||n)::uuid,md5('compact-person-'||n)::uuid,CAST(:now AS timestamptz),CAST(:now AS timestamptz)
             FROM generate_series(1,CAST(:people AS integer)) n WHERE n%3=0
         """), {"now": NOW, "people": people})
-        if args.suite == "charts":
-            await session.execute(text("""
-                INSERT INTO access_events (id,vehicle_id,person_id,registration_number,direction,decision,confidence,source,timing_classification,occurred_at,created_at,updated_at,raw_payload,snapshot_path,snapshot_bytes)
-                SELECT md5('compact-chart-event-'||n)::uuid,
-                       CASE WHEN n%2=0 THEN md5('compact-vehicle-'||(1+(n/2)%:people))::uuid ELSE NULL END,
-                       CASE WHEN n%2=0 THEN md5('compact-person-'||(1+(n/2)%:people))::uuid ELSE NULL END,
-                       CASE WHEN n%2=0 THEN 'KNOWN' ELSE 'UNKNOWN' END||lpad((1+(n/2)%:people)::text,6,'0'),
-                       CASE WHEN n%2=0 THEN 'ENTRY'::accessdirection ELSE 'DENIED'::accessdirection END,
-                       CASE WHEN n%2=0 THEN 'GRANTED'::accessdecision ELSE 'DENIED'::accessdecision END,
-                       .99,'synthetic-compact','UNKNOWN'::timingclassification,CAST(:now AS timestamptz)-(n||' seconds')::interval,CAST(:now AS timestamptz)-(n||' seconds')::interval,CAST(:now AS timestamptz),
-                       jsonb_build_object('unused',repeat('D',:raw_bytes)),
-                       CASE WHEN n%17=0 THEN 'synthetic/no-file-'||n||'.jpg' ELSE NULL END,
-                       CASE WHEN n%34=0 THEN 100 ELSE NULL END
-                FROM generate_series(1,CAST(:events AS integer)) n
-            """), {"people": people, "now": NOW, "raw_bytes": raw_bytes, "events": args.events})
-            count = args.events
-        elif args.suite == "forecast":
+        if args.suite == "forecast":
             days, movements = (1, 2) if args.density == "low" else (5, 4)
             await session.execute(text("""
                 INSERT INTO access_events (id,vehicle_id,person_id,registration_number,direction,decision,confidence,source,timing_classification,occurred_at,created_at,updated_at,raw_payload)
@@ -116,14 +99,10 @@ async def seed(args: argparse.Namespace) -> dict[str, int | str]:
             await session.execute(text(f"ANALYZE {table}"))
         await session.commit()
     return {"people": people, "events": count, "density": args.density,
-            "unused_photo_string_bytes_each": photo_bytes, "unused_raw_string_bytes_each": raw_bytes,
-            "chart_limit": 25, "snapshot_files": "deliberately absent; latest metadata query still executes"}
+            "unused_photo_string_bytes_each": photo_bytes, "unused_raw_string_bytes_each": raw_bytes}
 
 
 async def operation(suite: str):
-    if suite == "charts":
-        result = await LeaderboardService().get_leaderboard(limit=25, enrich_unknowns=False)
-        return {key: value for key, value in result.items() if key != "generated_at"}
     if suite == "presence":
         return await list_presence()
     async with AsyncSessionLocal() as session:
@@ -181,21 +160,11 @@ async def run(args: argparse.Namespace) -> None:
                 if isinstance(plan, str):
                     plan = json.loads(plan)
                 actual_rows = int(plan[0]["Plan"]["Actual Rows"])
-                if args.suite == "charts":
-                    assert actual_rows == 25, (actual_rows, sql)
                 if args.suite == "forecast" and "from access_events" in sql.lower():
                     expected_rows = int(workload["events"]) - (int(workload["people"]) if args.density == "high" else 0)
                     assert actual_rows == expected_rows, (actual_rows, expected_rows, sql)
                 plans.append({"sql": sql, "executed_parameters": parameter_value(parameters),
                               "actual_root_rows": actual_rows, "plan": plan})
-        # Compare the entire public response, including all unknown-row keys;
-        # a renamed latest_snapshot must fail even when every image file is absent.
-        public_keys = None
-        if args.suite == "charts":
-            public_keys = {"response": sorted(output),
-                           "known": [sorted(row) for row in output["known"]],
-                           "unknown": [sorted(row) for row in output["unknown"]]}
-            assert all("latest_snapshot" in row and "snapshot" not in row for row in output["unknown"])
         encoded = json.dumps(output, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
         path = Path(args.output)
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -204,22 +173,20 @@ async def run(args: argparse.Namespace) -> None:
             "fixture_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
             "workload": workload, "samples": samples, "queries_and_plans": plans,
             "output_bytes": len(encoded), "output_sha256": hashlib.sha256(encoded).hexdigest(),
-            "public_response_keys": public_keys,
-            "limits": "Python allocation only; same supported public output, generated_at removed for charts only. Full-history chart aggregation and population/density-dependent prediction/public presence remain. Source SQL plans are actual driver statement+parameters."})
+            "limits": "Python allocation only. Includes population/density-dependent prediction/public presence remain. Source SQL plans are actual driver statement+parameters."})
     finally:
         await engine.dispose()
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--suite", choices=("charts", "presence", "forecast"), required=True)
+    parser.add_argument("--suite", choices=("presence", "forecast"), required=True)
     parser.add_argument("--phase", choices=("baseline", "candidate"), required=True)
-    parser.add_argument("--events", type=int, choices=(10_000, 1_000_000), default=10_000)
     parser.add_argument("--people", type=int, choices=(20, 2000), default=20)
     parser.add_argument("--density", choices=("low", "high"), default="low")
     parser.add_argument("--fat-unused", action="store_true")
     parser.add_argument("--output", required=True)
     arguments = parser.parse_args()
-    if arguments.fat_unused and (arguments.events == 1_000_000 or arguments.people == 2000):
+    if arguments.fat_unused and arguments.people == 2000:
         parser.error("Fat-unused-column experiment is deliberately small, not a baseline OOM stress")
     asyncio.run(run(arguments))

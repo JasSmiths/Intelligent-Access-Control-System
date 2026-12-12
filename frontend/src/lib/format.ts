@@ -27,6 +27,9 @@ export function visitorEventDisplayName(event: Pick<AccessEvent, "visitor_name">
   const parts = name.split(":").map((part) => part.trim()).filter(Boolean);
   return parts.length > 1 ? parts[parts.length - 1] : name;
 }
+export function alertTypeLabel(type: string) {
+  return type === "operational" ? "Needs attention" : titleCase(type);
+}
 export function isActionableAlert(alert: Anomaly) {
   return alert.status === "open" && (alert.severity === "warning" || alert.severity === "critical");
 }

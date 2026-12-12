@@ -1,3 +1,4 @@
+import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Protocol
@@ -22,6 +23,11 @@ class LprAdapter(Protocol):
 
     def to_plate_read(self, payload: object) -> PlateRead:
         """Normalize a vendor payload into a `PlateRead`."""
+
+
+def normalize_registration_number(value: str | None) -> str:
+    """Canonical comparison key shared by live and historical observations."""
+    return re.sub(r"[^A-Za-z0-9]", "", value or "").upper()
 
 
 def now_utc() -> datetime:

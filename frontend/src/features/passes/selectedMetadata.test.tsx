@@ -77,7 +77,7 @@ it("keeps a selected failure local and blocks details actions while allowing clo
   expect(screen.queryByText("Selected Visitor Pass needs attention")).not.toBeInTheDocument();
 });
 
-it("does not replace a full cancelled realtime row with a late active selected GET, retaining its draft", async () => {
+it.each(["cancelled", "deleted"])("keeps a %s pass draft inert through a late active selected GET", async (status) => {
   const { signals, wrapper } = setup(); let reads = 0; let resolve!: (row: VisitorPass) => void;
   const blocked = new Promise<VisitorPass>((yes) => { resolve = yes; });
   vi.spyOn(api, "get").mockImplementation(async (path) => {
@@ -90,8 +90,10 @@ it("does not replace a full cancelled realtime row with a late active selected G
   fireEvent.click(within(screen.getByRole("dialog", { name: visitor.visitor_name })).getByRole("button", { name: /Edit/ }));
   await waitFor(() => expect(reads).toBe(2));
   const field = screen.getByLabelText("Visitor name"); fireEvent.change(field, { target: { value: "Retained full-event draft" } });
-  await act(async () => { signals.publish({ type: "realtime", message: { type: "visitor_pass.cancelled", payload: { visitor_pass: { ...visitor, status: "cancelled" } } } }); });
+  await act(async () => { signals.publish({ type: "realtime", message: { type: `visitor_pass.${status}`, payload: { visitor_pass: status === "deleted" ? { id: visitor.id } : { ...visitor, status } } } }); });
   expect(screen.getByRole("button", { name: "Save Pass" })).toBeDisabled();
+  expect(screen.queryByRole("button", { name: "Create Pass" })).toBeNull();
+  if (status === "deleted") expect(within(screen.getByRole("dialog")).getByRole("alert")).toHaveTextContent("no longer exists");
   await act(async () => resolve(visitor));
   expect(field).toHaveValue("Retained full-event draft"); expect(screen.getByRole("button", { name: "Save Pass" })).toBeDisabled();
 });

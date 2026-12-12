@@ -49,7 +49,7 @@ it("supports keyboard inspection, reset, changing time windows, and opening even
   expect(screen.getByText("60-min slices")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "6h" }));
   expect(screen.getByLabelText("Time window event counts").textContent).toContain("2Entry");
-  fireEvent.click(screen.getByRole("button", { name: "Events" }));
+  fireEvent.click(screen.getByRole("button", { name: "Activity" }));
   expect(onOpenEvents).toHaveBeenCalledOnce();
 });
 

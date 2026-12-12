@@ -74,7 +74,7 @@
 .schedule-swipe-hint { display: none; margin: 0; color: var(--muted); font-size: 12px; }
 .assignment-search { width: 100%; min-height: 36px; padding: 7px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--text); }
 .users-card, .people-card, .groups-card, .vehicles-card { min-height: 0; }
-.top-charts-scope, .zone-filter-explainer { margin: 0; color: var(--muted); font-size: 13px; }
+.zone-filter-explainer { margin: 0; color: var(--muted); font-size: 13px; }
 .report-help { padding: 16px 18px; }
 .report-help h2 { margin: 0 0 6px; font-size: 15px; }
 .report-help p { margin: 0 0 6px; max-width: 76ch; color: var(--muted-strong); font-size: 13px; }

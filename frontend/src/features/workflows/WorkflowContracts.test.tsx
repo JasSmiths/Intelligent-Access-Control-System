@@ -3,11 +3,25 @@ import {fireEvent, render, screen} from "@testing-library/react";
 import {describe, expect, it, vi} from "vitest";
 import {ACTION_METADATA, defaultActionConfig, defaultNotificationConfig, NOTIFICATION_CHANNELS} from "../../api/generated/workflows";
 import type {NotificationAction, NotificationRule} from "../../api/workflows";
+import {AutomationPreviewPanel} from "./AutomationEditor";
 import {AutomationActionConfigEditor} from "./AutomationActionConfigEditor";
 import {NotificationWorkflowEditor} from "./NotificationEditor";
 import {cloneNotificationRule, createWorkflowAction, notificationActionWithSupportedActionable, renderWorkflowPreview, workflowRulePayload} from "./notificationModel";
 
 describe("generated workflow contracts", () => {
+  it("shows the executable count and why an individual action is blocked", () => {
+    const actions = ["gate.open", "garage_door.open"].map((type) => ({id: type, type, config: {}, renderedReason: "Requested"}));
+    render(<AutomationPreviewPanel actions={actions} dryRun={{
+      message: "Conditions matched", would_run: true, executable_count: 1,
+      action_previews: actions.map(({id, type}, index) => ({
+        id, type, would_execute: index === 0, detail: index === 0 ? "" : "Garage unavailable", rendered_reason: "Requested",
+      })),
+    }} />);
+    expect(screen.getByText("1 of 2 actions can run.")).toBeVisible();
+    expect(screen.getByText("Skipped").closest("article")).toHaveTextContent("Garage unavailable");
+    expect(screen.getByText("Can run").closest("article")).toHaveTextContent("Requested");
+  });
+
   it("returns fresh nested defaults and retains each channel's existing templates", () => {
     const targets = defaultActionConfig("garage_door.open");
     targets.target_entity_ids.push("cover.modified");

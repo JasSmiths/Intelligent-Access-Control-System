@@ -32,8 +32,14 @@ export async function saveAccessDevice(
       phase = `${provider.label} binding`;
       if (!current()) return receipt;
       const binding = device.bindings.find((item) => item.provider === provider.key);
-      const bindingPayload = { external_id: binding?.external_id ?? "", enabled: Boolean(binding?.external_id), config: binding?.config ?? {} };
+      if (!binding) continue;
       const saved = receipt.saved!;
+      const existing = saved.bindings.find((item) => item.provider === provider.key);
+      const external_id = binding.external_id.trim();
+      if (!external_id && !existing) continue;
+      if (existing && external_id === existing.external_id && binding.enabled === existing.enabled &&
+          JSON.stringify(binding.config) === JSON.stringify(existing.config)) continue;
+      const bindingPayload = { external_id, enabled: Boolean(external_id && binding.enabled), config: binding.config };
       const bindingConfirmation = await createActionConfirmation("access_device.binding.update", { device_id: saved.id, provider: provider.key, ...bindingPayload }, { target_entity: "AccessDevice", target_id: saved.id, target_label: saved.name, reason: provider.confirmationReason });
       if (!current()) return receipt;
       accept(await api.put<AccessDevice>(provider.bindingPath(saved.id), { ...bindingPayload, confirmation_token: bindingConfirmation.confirmation_token }));

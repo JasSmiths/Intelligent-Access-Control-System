@@ -4,9 +4,12 @@ import uuid
 from datetime import UTC, datetime
 from typing import Any
 
+from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
+
 from app.core.logging import get_logger
 from app.db.session import AsyncSessionLocal
-from app.models import Person, Vehicle
+from app.models import AccessDeviceCommandRecord, Person
 from app.modules.gate.base import GateState
 from app.services.access.authorization import (
     RecognitionAuthorizationDenied,
@@ -14,13 +17,16 @@ from app.services.access.authorization import (
     recognition_deadline_for_event,
 )
 from app.services.access.delivery import reserve_garage_outcome_outputs
+from app.services.access.event_reads import automatic_garages
 from app.services.access_devices import get_access_device_service
+from app.services.attention import Problem, commit_with_alerts, report_problem
 from app.services.event_bus import event_bus
 from app.services.gate_commands import (
     GateCommandIntent,
     GateCommandOutcome,
     get_gate_command_coordinator,
 )
+from app.services.notification_runs import NotificationRunStore
 from app.services.telemetry import (
     TELEMETRY_CATEGORY_INTEGRATIONS,
     audit_log_event_payload,
@@ -32,9 +38,7 @@ async def open_gate_for_access_event(
     event: Any,
     person: Any | None,
     *,
-    open_garage_doors: bool,
     trace: Any | None = None,
-    vehicle_information: dict[str, str | None] | None = None,
     movement_saga_id: str | None = None,
 ) -> GateCommandOutcome:
     reason = f"Automatic LPR grant for {event.registration_number}{f' ({person.display_name})' if person else ''}"
@@ -89,16 +93,10 @@ async def open_gate_for_access_event(
             output_payload=outcome.as_payload(),
             error=None if completed_without_failure else outcome.detail,
         )
-    await _record_gate_outcome(event, person, reason, outcome, vehicle_information)
-    precondition = outcome.metadata.get("automatic_entry_precondition") or {}
-    if outcome.admission_verified and open_garage_doors and precondition.get("mode") == "fanout":
-        await open_garage_doors_for_access_event(
-            event,
-            person,
-            reason,
-            trace=trace,
-            vehicle_information=vehicle_information,
-        )
+    await _publish(
+        "gate.open_requested" if outcome.accepted or outcome.admission_verified else "gate.open_failed",
+        {"event_id": str(event.id), "registration_number": event.registration_number, **outcome.as_payload()},
+    )
     return outcome
 
 
@@ -154,17 +152,20 @@ async def open_garage_doors_for_access_event(
     reason: str,
     *,
     trace: Any | None = None,
-    vehicle_information: dict[str, str | None] | None = None,
 ) -> None:
     if not person or not person.garage_door_entity_ids:
         return
     selected_ids = set(person.garage_door_entity_ids)
-    service = get_access_device_service()
-    devices = [
-        device
-        for device in await service.list_devices(kind="garage_door", enabled_only=True)
-        if device.key in selected_ids
-    ]
+    try:
+        service = get_access_device_service()
+        devices = [
+            device
+            for device in await service.list_devices(kind="garage_door", enabled_only=True)
+            if device.key in selected_ids
+        ]
+    except (OSError, RuntimeError, ValueError, SQLAlchemyError) as exc:
+        await _record_interrupted_garage(event, person, exc)
+        return
     for device in devices:
         span = (
             trace.start_span(
@@ -178,28 +179,54 @@ async def open_garage_doors_for_access_event(
         )
         async def authorize_dispatch(session, selected_key=device.key):
             await assert_current_recognition_authorization(session, event_id=event.id)
-            current_person = await session.get(Person, event.person_id, populate_existing=True)
-            if current_person is None or selected_key not in (current_person.garage_door_entity_ids or []):
+            assignments = await session.scalar(select(Person.garage_door_entity_ids).where(Person.id == event.person_id))
+            if selected_key not in (assignments or []):
                 raise ValueError("The garage is no longer assigned to the recognized person.")
 
-        operation_id = str(uuid.uuid5(uuid.UUID(str(event.id)), f"automatic-garage-open:{device.device_id}"))
-        outcome = await service.command_device(
-            device.key, "open", reason, schedule_source="garage_door", intent_id=operation_id,
-            idempotency_key=f"garage-command:open:{device.device_id}:event:{event.id}",
-            expires_at=await _recognition_expiry(event), authorize_dispatch=authorize_dispatch,
-            origin_context={"kind": "automatic_access_garage", "access_event_id": str(event.id),
-                            "target_label": device.name},
-        )
-        if span:
-            completed_without_failure = outcome.accepted or (
-                outcome.delivery == "not_sent" and outcome.verified
+        try:
+            operation_id = str(uuid.uuid5(uuid.UUID(str(event.id)), f"automatic-garage-open:{device.device_id}"))
+            outcome = await service.command_device(
+                device.key, "open", reason, schedule_source="garage_door", intent_id=operation_id,
+                idempotency_key=f"garage-command:open:{device.device_id}:event:{event.id}",
+                expires_at=await _recognition_expiry(event), authorize_dispatch=authorize_dispatch,
+                origin_context={"kind": "automatic_access_garage", "access_event_id": str(event.id),
+                                "target_label": device.name},
             )
-            span.finish(
-                status="ok" if completed_without_failure else "error",
-                output_payload=outcome.as_payload(),
-                error=None if completed_without_failure else outcome.detail,
-            )
-        await _record_garage_outcome(event, person, device, outcome, reason, vehicle_information)
+            if span:
+                completed_without_failure = outcome.accepted or (
+                    outcome.delivery == "not_sent" and outcome.verified
+                )
+                span.finish(
+                    status="ok" if completed_without_failure else "error",
+                    output_payload=outcome.as_payload(),
+                    error=None if completed_without_failure else outcome.detail,
+                )
+        except (OSError, RuntimeError, ValueError, SQLAlchemyError) as exc:
+            if span:
+                span.finish(status="error", error="Garage operation incomplete.")
+            await _record_interrupted_garage(event, person, exc, device)
+            continue
+        await _record_garage_outcome(event, person, device, outcome)
+
+
+async def _record_interrupted_garage(
+    event: Any, person: Any, error: Exception, device: Any | None = None,
+) -> None:
+    # A retained command has a recovery owner, even if the caller lost its
+    # response. Leave its audit and alert to that owner without a second send.
+    if device:
+        async with AsyncSessionLocal() as session:
+            if await session.scalar(automatic_garages(uuid.UUID(str(event.id))).where(
+                AccessDeviceCommandRecord.target_device_id == uuid.UUID(str(device.device_id)),
+            )):
+                return
+    await audit_automatic_hardware_command(
+        action="garage_door.automatic.interrupted", event=event, person=person,
+        target_entity="AccessEvent", target_id=str(event.id),
+        target_label=device.name if device else "Assigned garages",
+        outcome="uncertain" if device else "not_sent", level="warning",
+        metadata={"exception_class": type(error).__name__},
+    )
 
 
 async def audit_automatic_hardware_command(
@@ -217,7 +244,6 @@ async def audit_automatic_hardware_command(
     vehicle_id = getattr(event, "vehicle_id", None)
     person_id = getattr(person, "id", None) or getattr(event, "person_id", None)
     async with AsyncSessionLocal() as session:
-        vehicle = await session.get(Vehicle, vehicle_id) if vehicle_id else None
         row = await write_audit_log(
             session,
             category=TELEMETRY_CATEGORY_INTEGRATIONS,
@@ -237,31 +263,19 @@ async def audit_automatic_hardware_command(
                 "person_id": str(person_id) if person_id else None,
                 "person": person.display_name if person else None,
                 "vehicle_id": str(vehicle_id) if vehicle_id else None,
-                "vehicle_registration_number": getattr(vehicle, "registration_number", None),
+                "vehicle_registration_number": event.registration_number if vehicle_id else None,
                 "event_source": getattr(event, "source", None),
                 "occurred_at": event.occurred_at.isoformat() if event.occurred_at else None,
                 **(metadata or {}),
             },
         )
-        await session.commit()
-        await session.refresh(row)
+        if action == "garage_door.automatic.interrupted":
+            await session.flush()
+            await report_problem(session, Problem.GARAGE, row.id,
+                f"{target_label or 'Garage'} could not be checked after entry.",
+                event_id=uuid.UUID(str(event.id)), queue=NotificationRunStore())
+        await commit_with_alerts(session)
     await _publish("audit.log.created", audit_log_event_payload(row))
-
-
-async def _record_gate_outcome(
-    event: Any,
-    person: Any | None,
-    reason: str,
-    outcome: GateCommandOutcome,
-    vehicle_information: dict[str, str | None] | None,
-) -> None:
-    # Required audit/notice is recovered by the admission transaction participant.
-    # Realtime is a projection of the receipt and cannot reinterpret its boolean.
-    await _publish(
-        "gate.open_requested" if outcome.accepted or outcome.admission_verified else "gate.open_failed",
-        {"event_id": str(event.id), "registration_number": event.registration_number,
-         **outcome.as_payload()},
-    )
 
 
 async def _record_garage_outcome(
@@ -269,15 +283,13 @@ async def _record_garage_outcome(
     person: Any,
     device: Any,
     outcome: Any,
-    reason: str,
-    vehicle_information: dict[str, str | None] | None,
 ) -> None:
     delivery = str(outcome.delivery)
     verified = bool(getattr(outcome, "verified", False) or outcome.metadata.get("verified"))
     command_id = uuid.UUID(str(outcome.metadata["command_id"]))
     async with AsyncSessionLocal() as session:
         await reserve_garage_outcome_outputs(session, command_id=command_id)
-        await session.commit()
+        await commit_with_alerts(session)
     await _publish(
         "garage_door.open_requested" if outcome.accepted or verified else "garage_door.open_failed",
         {

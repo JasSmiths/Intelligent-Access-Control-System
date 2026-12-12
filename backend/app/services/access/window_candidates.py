@@ -14,7 +14,7 @@ from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import LprDebounceWindow, LprIngestEvent, LprWindowMember
-from app.services.movement.sessions import normalize_registration_number
+from app.modules.lpr.base import normalize_registration_number
 
 CANDIDATE_PAGE_SIZE = 50
 TRACE_TEXT_FIELDS = {
@@ -29,6 +29,7 @@ TRACE_TEXT_FIELDS = {
 }
 TRACE_NUMBER_FIELDS = ("version", "payload_shape_version", "captured_to_webhook_ms")
 KNOWN_TEXT_FIELDS = (
+    "outcome",
     "detected_registration_number",
     "registration_number",
     "normalized_registration_number",

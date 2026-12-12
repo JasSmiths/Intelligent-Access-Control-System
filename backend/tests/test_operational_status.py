@@ -37,17 +37,6 @@ def _ha_runtime(**overrides):
 
 
 async def test_home_assistant_status_reports_degraded_refresh_without_leaking_token(monkeypatch) -> None:
-    from app.services import notifications as notification_owner
-
-    queued = []
-
-    async def enqueue(context):
-        queued.append(context)
-
-    monkeypatch.setattr(
-        notification_owner, "get_notification_service",
-        lambda: SimpleNamespace(enqueue_notification=enqueue),
-    )
     async def fake_runtime():
         return _ha_runtime()
 
@@ -65,10 +54,9 @@ async def test_home_assistant_status_reports_degraded_refresh_without_leaking_to
     assert status["degraded"] is True
     assert "Unauthorized" in status["last_error"]
     assert "secret-token" not in json.dumps(status)
-    assert len(queued) == 1
 
 
-async def test_home_assistant_degraded_transition_publishes_notification_trigger(monkeypatch) -> None:
+async def test_home_assistant_degraded_transition_publishes_once(monkeypatch) -> None:
     async def fake_runtime():
         return _ha_runtime()
 
@@ -81,12 +69,6 @@ async def test_home_assistant_degraded_transition_publishes_notification_trigger
     async def fake_publish(event_type: str, payload: dict):
         published.append((event_type, payload))
 
-    from app.services import notifications as notification_owner
-
-    async def enqueue(context):
-        published.append(("notification.trigger", notification_owner.notification_context_payload(context)))
-
-    monkeypatch.setattr(notification_owner, "get_notification_service", lambda: SimpleNamespace(enqueue_notification=enqueue))
     monkeypatch.setattr(home_assistant_module, "get_runtime_config", fake_runtime)
     monkeypatch.setattr(home_assistant_module, "event_bus", SimpleNamespace(publish=fake_publish))
     service = HomeAssistantIntegrationService(cast(Any, FailingClient()))
@@ -95,16 +77,9 @@ async def test_home_assistant_degraded_transition_publishes_notification_trigger
     await service.status(refresh=True)
 
     status_events = [payload for event_type, payload in published if event_type == "home_assistant.status"]
-    notification_events = [payload for event_type, payload in published if event_type == "notification.trigger"]
     assert len(status_events) == 1
-    assert len(notification_events) == 1
-    payload = notification_events[0]
-    assert payload["event_type"] == "integration_degraded"
-    assert payload["subject"] == "Home Assistant degraded"
-    assert payload["severity"] == "warning"
-    assert payload["facts"]["integration_name"] == "Home Assistant"
-    assert payload["facts"]["integration_reason"] == "Unable to reach Home Assistant: All connection attempts failed"
-    assert "secret-token" not in json.dumps(payload)
+    assert status_events[0]["degraded"] is True
+    assert "secret-token" not in json.dumps(status_events)
 
 
 async def test_home_assistant_status_reports_connected_after_state_refresh(monkeypatch) -> None:
@@ -207,7 +182,7 @@ async def test_health_rollup_surfaces_degraded_integrations(monkeypatch) -> None
     assert result["checks"]["access_events"]["oldest_pending_age_seconds"] is None
     assert result["checks"]["maintenance"]["status"] == "maintenance"
     assert result["checks"]["home_assistant"]["status"] == "degraded"
-    assert result["checks"]["home_assistant"]["last_error"] == "Home Assistant returned 401: Unauthorized"
+    assert result["checks"]["home_assistant"]["last_error"] == "Connection unavailable"
 
 
 async def test_home_assistant_client_wraps_network_failures_without_leaking_token(monkeypatch) -> None:

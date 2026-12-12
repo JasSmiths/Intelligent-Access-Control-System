@@ -1,7 +1,7 @@
 import { AlertTriangle, CheckCircle2, ChevronRight, RefreshCcw } from "lucide-react";
 import React from "react";
 import type { Anomaly } from "../api/types";
-import { alertSeverityLabel, alertSeverityTone, formatDate, isActionableAlert, titleCase } from "../lib/format";
+import { alertSeverityLabel, alertSeverityTone, formatDate, isActionableAlert, alertTypeLabel } from "../lib/format";
 import { Badge, EmptyState } from "../ui/primitives";
 export const AlertTray = React.forwardRef<HTMLDivElement, {
   anomalies: Anomaly[];
@@ -29,7 +29,7 @@ export const AlertTray = React.forwardRef<HTMLDivElement, {
             </span>
             <div>
               <div className="alert-tray-row-head">
-                <strong>{titleCase(anomaly.type)}</strong>
+                <strong>{alertTypeLabel(anomaly.type)}</strong>
                 <Badge tone={alertSeverityTone(anomaly.severity)}>{alertSeverityLabel(anomaly.severity)}</Badge>
               </div>
               <p>{anomaly.message}</p>

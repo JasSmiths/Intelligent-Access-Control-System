@@ -78,10 +78,11 @@ owner explicitly; vendor modules never construct business services.
    listener uses a 60-second repair check; listener outages restore the former
    500 ms fallback. The 10-second coordinator renewal remains. See
    [background workers](background-workers.md) for ownership and recovery details.
-   [Pure candidate ranking](../backend/app/services/access/plate_matching.py)
-   preserves exact/fuzzy priority. The worker queries normalized active exact
-   candidates through a partial index before loading registrations for fuzzy
-   fallback; recognition authority is still checked at dispatch.
+   [Registration matching](../backend/app/services/access/plate_matching.py)
+   preserves the camera reading. Indexed exact lookup includes inactive vehicles
+   so a denied identity cannot fall through to an unrelated pass. A unique exact
+   identity wins. Otherwise the best active match must exceed the configured
+   similarity threshold. Equal best identities across any batches are unresolved.
 2. [Evidence resolution](../backend/app/services/access/evidence.py) loads
    identity, schedules, movement history, and applicable camera/recovery evidence.
    The pure movement FSM resolves direction, recovery eligibility, conflict and
@@ -90,7 +91,7 @@ owner explicitly; vendor modules never construct business services.
    [pure access policy](../backend/app/services/access/decision.py) builds the plan.
 3. [Execution](../backend/app/services/access/execution.py) persists the event,
    movement saga, session/pass state, anomalies, required delivery intents,
-   optional completion reservations, publication and chart dirty work in the same
+   optional completion reservations and publication in the same
    transaction that terminalizes every window member. HA reservation is the last
    domain participant. The decision commits before any hardware dispatch.
 4. If a gate command is required, the hardware stage uses the command coordinator
@@ -156,7 +157,9 @@ delivery is reconcilable, not a claim of exactly-once delivery.
 The ledger supplies durable idempotency; duplicate reads and retries cannot renew
 recognition authority. Suppressed movements remain in history. Reconciliation
 resolves pending receipts and admission, while historical/backfill processing
-never replays hardware. Unknown plates never actuate devices.
+never replays hardware. An unmatched registration alone grants no access.
+A supplied visitor registration must match. A unique, valid time-only pass
+can authorise an unregistered vehicle. See [visitor authority](integrations.md#visitor-admission).
 
 [Historical candidates](../backend/app/services/historical_candidates.py) reserve
 one canonical Protect-provider/event identity before domain mutation. The first
@@ -166,8 +169,8 @@ candidates before checking discovery availability or its current time window.
 One token-owned thumbnail preparation runs outside database sessions with a
 20-second budget; settled media is reused across complete transaction retries.
 Interrupted preparation becomes an explicit hold. A final 30-second transaction
-commits candidate completion, event, movement, audit, initial publication and silent
-chart dirty work together, with HA invalidation as its last domain participant.
+commits candidate completion, event, movement, audit and initial publication
+together, with HA invalidation as its last domain participant.
 Five failed historical-candidate attempts produce a durable hold; this budget is
 separate from the core pipeline's attempt policy. Old differently keyed candidate
 rows remain readable during drain. Before P6 activation, any pre-cutover rows for
@@ -235,6 +238,32 @@ direction history. Pending commands continue to hold recovery and remain
 reconcilable. Records predating admission tracking retain their original
 direction semantics. Recovery checks the outstanding admission index once
 per evidence evaluation, and rechecks current authority at hardware dispatch.
+
+## Reviewing a visit
+
+[Activity](../frontend/src/features/activity/ActivityView.tsx) combines events
+and movement history. `/events` and `/movements` open the corresponding views.
+Use `/activity?event=<id>` or `/activity?movement=<id>` to select a record.
+The [detail response](../backend/app/services/access/activity.py) extends
+`GET /api/v1/events/{event_id}` with a deterministic account of the visit.
+It follows stored event, saga, recovery, command and delivery identifiers.
+Missing evidence stays unknown. Current presence and nearby timestamps cannot
+prove what happened. Only Admin responses include phone evidence, delivery
+details and links to technical records. Photos load on request.
+[Movement review](../backend/app/services/movement/review.py) handles both
+movement and historical event requests. The audit and review request commit
+together. Realtime delivery is advisory and review cannot issue a command.
+
+[Needs attention](../backend/app/services/attention.py) uses existing anomalies.
+A stable identity per original record and problem prevents duplicates. Critical
+decisions record failures alongside their durable outcomes. Reconciliation
+can close an issue without repeating the command. [Integration status](../backend/app/services/integration_attention.py)
+uses committed connection changes. Alerts stays the action list, while
+Investigations retains diagnostic evidence.
+
+[Global search](../backend/app/services/search.py) ranks matching keys in SQL
+before applying the result limit. Only winning records supply previews. Use
+public fields for Standard searches and exact identifiers for visit links.
 
 ## Other application flows
 
@@ -312,8 +341,10 @@ if later cleanup fails. An unresolved commit retains its artifact for reconcilia
 and returns an explicit unknown outcome instead of inviting a blind retry.
 
 Camera AI analyzes images through [provider implementations](../backend/app/ai/providers.py).
-Access evidence and UniFi snapshot analysis consume this interface. Reports and
-Top Charts query recorded activity; Investigations uses structured filters and
+Manual analysis uses the selected provider. Automatic checks require a separate
+Admin opt-in and recheck it before sending frames. Local excludes external
+analysis in both cases. Reports query
+recorded activity. Investigations uses structured filters and
 retained evidence. Missed Exit Recovery is an optional bounded admission-recovery
 flow; its policy and safety limits are in [integrations](integrations.md).
 
@@ -383,8 +414,7 @@ read signals, shared operational indicators, toast delivery and realtime transpo
 [Navigation](../frontend/src/app/navigation.tsx) owns URLs, labels and role gates;
 [routes](../frontend/src/app/routes.tsx) lazily compose feature views. Collections,
 queries, selected identities, cursors, errors and event predicates belong to their
-features rather than shell state or navigation requirements. The dashboard
-prototype is a separate fixture app.
+features rather than shell state or navigation requirements.
 
 The [document head](../frontend/index.html) selects the saved light/dark/system
 appearance synchronously and owns the critical canvas colors and color-scheme
@@ -396,7 +426,11 @@ them to React or an application stylesheet.
 
 [API types and domain clients](../frontend/src/api/) define frontend contracts.
 Use [client.ts](../frontend/src/api/client.ts) for HTTP and the existing
-confirmation helpers for protected mutations. Backend permission and confirmation
+[confirmed writes](../frontend/src/api/confirmed.ts) for protected mutations.
+Check the editor lifetime again before starting a write after confirmation.
+Hardware receipts, staged device saves and grouped alert confirmations have
+their own protocols. [Draft protection](../frontend/src/ui/useEditorDismiss.ts)
+covers modal dismissal, search and [navigation](../frontend/src/app/useNavigation.ts). Backend permission and confirmation
 checks remain authoritative even when the UI hides an action.
 
 The [read signal port](../frontend/src/lib/readSignals.ts) transports realtime
@@ -419,16 +453,17 @@ preserve local drafts and selected chips outside matching search rows. Groups an
 schedules retain their existing unpaged catalog API contracts without client
 truncation; no bounded-response claim is made for those APIs. Dashboard uses the
 [compact presence owner](../backend/app/services/presence_reads.py) for global
-state counts and at most six inside names from one statement snapshot, plus the
-same forecast's six-name internal summary. Both responses include explicit hidden
-counts. Visible plate/owner metadata, these selected person IDs and active vehicle
-counts use bounded directory queries. Exited Today still derives from the recent
-40 events. Public `/presence` remains population-sized and keeps its existing
+state counts, the directory total and two six-name rosters in one statement.
+Exited Today counts distinct identified people who left during the site-local
+day, using their latest departure even if they subsequently returned. Repeated
+and anonymous trips remain in Activity. The forecast also returns at most six
+names with a hidden count. Visible details and active vehicle totals come from
+bounded directory queries. Public `/presence` remains population-sized and keeps its existing
 updated-time order; it projects only its four public fields. Internal equal-change
 name ties use deterministic PostgreSQL C collation, followed by updated-time and
 person-ID ties, rather than browser locale ordering.
 
-[History reads](../frontend/src/views/useHistoryPage.ts) preserve filters and the
+[History reads](../frontend/src/lib/useHistoryPage.ts) preserve filters and the
 page-two as-of snapshot on realtime/connection signals, exposing new activity
 without jumping pages. Explicit latest refresh resets history. Reports search
 visitor subjects on the server with `q` and `limit=8`, then hydrate the selected
@@ -639,13 +674,12 @@ action-specific branch belongs in a dispatcher, run store or facade.
 The current application has no Alfred assistant, dedicated WhatsApp or Discord
 providers, conversational visitor workflows, or AI-authored automation actions.
 Camera image analysis, Home Assistant and general Apprise notifications remain.
-The dashboard prototype follows the same feature boundary.
 
 Historical migrations and checksum-pinned schema fixtures retain the old names
 to prove upgrades from earlier releases. Retained audit categories and redaction
 rules preserve readable, safe historical records. These are historical data
 handling, not available operations. Keep them with their migration and audit
-tests; remove unused runtime adapters, mock conversations and prototype controls.
+tests. [Archived handovers](archive/README.md) preserve the original evidence.
 
 [Runtime retirement tests](../backend/tests/test_retired_feature_contracts.py)
 check routes, settings, models and workflow catalogs alongside retained provider
@@ -702,7 +736,7 @@ with summaries; raw provider responses never become API or audit data.
 The pure contracts also own DVSA model presentation: first word in title case,
 with make-specific exceptions for known two-word names. Resolution applies this
 to fresh, cached and retained records while preserving complete provider labels.
-The same summary reaches setup, arrivals, charts and notification enrichment.
+The same summary reaches setup, arrivals and notification enrichment.
 
 
 ### Accepted optional results and visitor arrival hydration
@@ -877,28 +911,7 @@ reentrant status/read observers. Application shutdown must stop UniFi before
 stopping event delivery/diagnostics or disposing the database.
 
 
-## Compact chart and forecast reads
-
-[Chart reads](../backend/app/services/leaderboard_reads.py) share one typed known
-leader aggregate with the durable evaluator; winner policy, claims and notification
-intents belong to [LeaderboardService](../backend/app/services/leaderboard.py) and
-its [dirty store](../backend/app/services/leaderboard_dirty.py). Participant writes
-join the access/directory mutation; the inertly constructed worker starts through
-application lifecycle composition. It waits for two quiet seconds, capped at ten
-seconds from the first mark, and runs one calculation plus one trailing generation.
-A valid claimed result commits leader progress and its deterministic notification
-intent atomically, acknowledges only that claim, and preserves later dirty work.
-Continuous arrivals cannot discard every result. Silent historical/directory marks
-create no notification authority; a live claim keeps its original five-minute
-origin/deadline even when later live or silent marks arrive. Dispatch checks that
-deadline again after blocking authorization/configuration work. Legacy unattempted
-chart notices without origin are retired; confirmed manual sends and attempted
-receipt recovery retain their existing authority. Ranking still aggregates full history. Only
-selected scalar person/vehicle fields and small media references leave SQL; data
-URL bodies are not transferred. Unknown plates rank first, then a lateral latest
-snapshot lookup examines only those selected plates. A path with unknown byte size
-remains eligible; an unavailable latest file does not fall back to older media.
-Exact snapshot timestamp ties now use event ID descending as the final tie.
+## Compact forecast reads
 
 [Expected presence](../backend/app/services/expected_presence.py) keeps its existing
 12-week local-midnight horizon and predictor. Its source query projects only person
@@ -951,12 +964,8 @@ owned even when shutdown cancellation repeats. Observed external admissions use
 AccessExecution.persist_external_gate_open_admission in the coordinator's existing
 transaction; this supported port does not add a second admission path.
 
-Chart notifications reserve the existing NotificationRunStore directly in the
-chart transaction. The run store emits a transactional wake hint so the dispatcher discovers
-committed intents immediately. A full bounded batch continues after yielding;
-backlog and provider work can still delay delivery. Original deadline checks remain
-authoritative. A 60-second healthy repair check and two-second degraded fallback
-recover missed hints without a chart-to-notification-service back-import.
+The notification run store emits transactional wake hints for the dispatcher.
+A bounded batch yields before continuing. Periodic checks recover missed hints.
 HA configuration reads and invalidation share the
 existing database owner's setting-lock helper. Only the connection reader decodes
 values; configuration invalidation needs the same locks and generation update.

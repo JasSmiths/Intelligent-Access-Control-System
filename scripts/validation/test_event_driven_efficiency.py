@@ -20,15 +20,14 @@ from app.services.access.pipeline_store import AccessPipelineStore
 from app.services.automation_execution import AutomationRunStore
 from app.services.automations import AutomationService
 from app.services.ha_presence_attempts import HaPresenceAttemptStore
-from app.services.leaderboard_dirty import LeaderboardDirtyStore
 from app.services.movement_work import movement_readiness
 from app.services.notification_runs import NotificationRunStore
 from app.services.vehicle_information_jobs import VehicleInformationWorker
 from app.services.visitor_lifecycle import lifecycle_readiness
 
 pytestmark = pytest.mark.asyncio
-TABLES = ("access_events", "access_completion_work", "vehicle_information_jobs", "notification_runs", "automation_runs", "lpr_ingest_events", "visitor_passes", "automation_rules", "ha_presence_targets", "ha_presence_effects", "gate_command_records", "access_chart_dirty_state")
-TASKS = {"access-completion", "access-publication", "ha-presence-worker", "leaderboard-refresh", "vehicle-information", "notification-general", "notification-location", "automation-dispatch", "automation-scheduler", "visitor-pass-lifecycle-worker", "movement-reconciliation", "access-event-worker"}
+TABLES = ("access_events", "access_completion_work", "vehicle_information_jobs", "notification_runs", "automation_runs", "lpr_ingest_events", "visitor_passes", "automation_rules", "ha_presence_targets", "ha_presence_effects", "gate_command_records")
+TASKS = {"access-completion", "access-publication", "ha-presence-worker", "vehicle-information", "notification-general", "notification-location", "automation-dispatch", "automation-scheduler", "visitor-pass-lifecycle-worker", "movement-reconciliation", "access-event-worker"}
 
 
 async def seed_history(size):
@@ -59,12 +58,11 @@ async def seed_history(size):
         SELECT md5('wake-command-'||g)::uuid,'synthetic-wake-'||g,'RECONCILED','open','synthetic','synthetic_gate','synthetic','Synthetic retained receipt',false,true,false,'{}' FROM generate_series(1,:size) g""",
     )
     async with AsyncSessionLocal() as session:
-        await session.execute(text("TRUNCATE access_completion_work,vehicle_information_jobs,lpr_ingest_events,lpr_debounce_windows,lpr_coordinator_state,access_chart_dirty_state,ha_presence_coordinator,ha_presence_targets,ha_presence_effects,access_events,automation_runs,notification_runs,visitor_passes,automation_rules,gate_command_records CASCADE"))
+        await session.execute(text("TRUNCATE access_completion_work,vehicle_information_jobs,lpr_ingest_events,lpr_debounce_windows,lpr_coordinator_state,ha_presence_coordinator,ha_presence_targets,ha_presence_effects,access_events,automation_runs,notification_runs,visitor_passes,automation_rules,gate_command_records CASCADE"))
         for statement in sql:
             await session.execute(text(statement), {"size":size})
         await session.execute(text("INSERT INTO lpr_coordinator_state(id,epoch,next_open_ordinal,handled_ready_ordinal) VALUES(1,0,1,:size)"), {"size":size})
         await session.execute(text("SELECT setval('lpr_ready_ordinal_seq',:size,true)"), {"size":size})
-        await session.execute(text("INSERT INTO access_chart_dirty_state(id,requested_generation,acknowledged_generation) VALUES(1,:size,:size)"), {"size":size})
         for table in TABLES:
             await session.execute(text("ANALYZE " + table))
         await session.commit()
@@ -76,7 +74,6 @@ def probes():
         "completion": AccessCompletionStore().readiness,
         "publication": AccessPublicationStore().readiness,
         "ha": HaPresenceAttemptStore().readiness,
-        "chart": LeaderboardDirtyStore().readiness,
         "information": VehicleInformationWorker().readiness,
         "notification": NotificationRunStore().readiness,
         "automation": AutomationRunStore().readiness,
@@ -123,7 +120,6 @@ async def test_readiness_is_one_read_only_indexed_statement_for_empty_future_and
                 await session.execute(text("UPDATE automation_rules SET is_active=true,next_run_at=now()+CAST(:delay AS interval) WHERE id IN (SELECT id FROM automation_rules ORDER BY id LIMIT :active)"), {"delay":delay,"active":size if scenario == "future" else 45})
                 await session.execute(text("UPDATE ha_presence_effects SET state='attempting',lease_until=now()+CAST(:delay AS interval) WHERE id IN (SELECT id FROM ha_presence_effects ORDER BY id LIMIT :active)"), {"delay":delay,"active":size if scenario == "future" else 45})
                 await session.execute(text("UPDATE gate_command_records SET state='LEASED',lease_expires_at=now()+CAST(:delay AS interval) WHERE id IN (SELECT id FROM gate_command_records ORDER BY id LIMIT :active)"), {"delay":delay,"active":size if scenario == "future" else 45})
-                await session.execute(text("UPDATE access_chart_dirty_state SET requested_generation=acknowledged_generation+1,first_dirty_at=now()+CAST(:delay AS interval),last_dirty_at=now()+CAST(:delay AS interval)"), {"delay":timedelta(hours=1) if scenario == "future" else timedelta(seconds=-11)})
                 if scenario == "future":
                     await session.execute(text("UPDATE lpr_ingest_events SET status='pending',observation_state='observing',ready_ordinal=NULL,capture_until=now()+interval '1 hour'"))
                 else:
@@ -148,7 +144,7 @@ async def test_readiness_is_one_read_only_indexed_statement_for_empty_future_and
             retain(tmp_path, f"event-readiness-{size}", evidence)
             if scenario in ("empty", "future"):
                 assert all(not result.ready for result in results)
-            if scenario == "multibatch" and name in {"completion", "publication", "information", "notification", "automation", "visitor", "lpr", "ha", "chart", "movement", "automation_clock"}:
+            if scenario == "multibatch" and name in {"completion", "publication", "information", "notification", "automation", "visitor", "lpr", "ha", "movement", "automation_clock"}:
                 assert all(result.ready for result in results)
             for plan in captured.values():
                 for node in nodes(plan["Plan"]):

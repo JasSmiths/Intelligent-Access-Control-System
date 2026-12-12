@@ -22,11 +22,11 @@ function deferred<T>() {
   const promise = new Promise<T>((yes) => { resolve = yes; });
   return { promise, resolve };
 }
-function fetches(read: (signal: AbortSignal) => Promise<AccessEvent[]>) {
+function fetches(read: (signal: AbortSignal) => Promise<AccessEvent[]>, zone?: string) {
   return vi.fn(async (path: string, options: RequestInit) => {
     if (path.startsWith("/api/v1/events?")) return new Response(JSON.stringify(await read(options.signal as AbortSignal)));
-    if (path === "/api/v1/presence/summary") return new Response(JSON.stringify({ counts: { total: 0, present: 0, exited: 0, unknown: 0 }, inside: { people: [], hidden: 0 } }));
-    if (path === "/api/v1/presence/expected-today/summary") return new Response("null");
+    if (path === "/api/v1/presence/summary") return new Response(JSON.stringify({ counts: { total: 0, present: 0, exited: 0, unknown: 0 }, tracked: 0, inside: { people: [], hidden: 0 }, exited_today: { people: [], hidden: 0 } }));
+    if (path === "/api/v1/presence/expected-today/summary") return new Response(JSON.stringify(zone ? { timezone: zone } : null));
     throw new Error(`Unexpected URL: ${path}`);
   });
 }
@@ -36,6 +36,22 @@ function expectDashboardRequests(request: ReturnType<typeof fetches>) {
   ]);
 }
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.useRealTimers(); });
+
+it("refreshes today’s summaries once at site midnight without reloading activity", async () => {
+  const request = fetches(async () => [], "Europe/London");
+  vi.stubGlobal("fetch", request);
+  const { rerender } = renderHook((time: string) => useDashboardReads(new Date(time)), {
+    initialProps: "2026-06-05T22:59:58Z"
+  });
+  await act(async () => {});
+  rerender("2026-06-05T22:59:59Z");
+  expect(request).toHaveBeenCalledTimes(3);
+  await act(async () => { rerender("2026-06-05T23:00:00Z"); });
+  rerender("2026-06-05T23:00:01Z");
+  expect(request.mock.calls.slice(3).map(([path]) => path).sort()).toEqual([
+    "/api/v1/presence/expected-today/summary", "/api/v1/presence/summary"
+  ]);
+});
 
 it("keeps newer realtime rows through a blocked actual GET, legacy delivery and one trailing refetch", async () => {
   vi.useFakeTimers();

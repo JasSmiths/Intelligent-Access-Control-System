@@ -30,8 +30,6 @@ from app.services.access.publication import AccessPublicationStore
 from app.services.access.publication_worker import AccessPublicationLane
 from app.services.ha_presence_attempts import HaPresenceAttemptStore
 from app.services.ha_presence_worker import HaPresenceWorker
-from app.services.leaderboard_dirty import LeaderboardDirtyStore
-from app.services.leaderboard_worker import LeaderboardWorker
 from app.services.movement_reconciliation import MovementReconciliationService
 from app.services.notifications import NotificationService
 from app.services.vehicle_information_jobs import VehicleInformationWorker
@@ -109,7 +107,6 @@ async def main(args):
             completion = AccessCompletionOwner(AccessCompletionStore(), CompletionStageOwners(no_effect, no_effect, no_effect, no_effect), publication)
             notification, automation = NotificationService(), automations.AutomationService()
             for owner in (completion, HaPresenceWorker(HaPresenceAttemptStore()),
-                          LeaderboardWorker(LeaderboardDirtyStore(), no_effect),
                           VehicleInformationWorker(), VisitorPassService(), MovementReconciliationService()):
                 await owner.start()
                 stops.append(owner.stop)

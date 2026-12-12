@@ -236,6 +236,7 @@ async def _reserve(
     visitor = (event.raw_payload or {}).get("visitor_pass")
     visitor_id = visitor.get("id") if isinstance(visitor, dict) else None
     visitor_mode = visitor.get("mode") if isinstance(visitor, dict) else None
+    rows: list[dict[str, Any]] = []
     for stage in COMPLETION_STAGES:
         valid = origin_at is not None
         waiting = (
@@ -265,32 +266,33 @@ async def _reserve(
                     "make": {"state": "never_owned", "baseline": visitor_target.make},
                     "colour": {"state": "never_owned", "baseline": visitor_target.colour},
                 }
-        await session.execute(
-            insert(AccessCompletionWork)
-            .values(
-                id=uuid.uuid5(event.id, "access:completion:" + stage),
-                event_id=event.id,
-                window_id=window_id,
-                stage=stage,
-                origin=origin,
-                origin_at=origin_at,
-                deadline=origin_at + timedelta(seconds=OPTIONAL_SECONDS)
+        rows.append(
+            {
+                "id": uuid.uuid5(event.id, "access:completion:" + stage),
+                "event_id": event.id,
+                "window_id": window_id,
+                "stage": stage,
+                "origin": origin,
+                "origin_at": origin_at,
+                "deadline": origin_at + timedelta(seconds=OPTIONAL_SECONDS)
                 if origin_at is not None
                 else None,
-                readiness=readiness,
-                state=state,
-                due_at=now,
-                attempt_count=0,
-                expected_revision=1,
-                outcome=outcome,
-                result=result,
-                completed_at=now if state in {"held", "skipped"} else None,
-            )
-            .on_conflict_do_nothing(
-                index_elements=[AccessCompletionWork.event_id, AccessCompletionWork.stage]
-            )
+                "readiness": readiness,
+                "state": state,
+                "due_at": now,
+                "attempt_count": 0,
+                "expected_revision": 1,
+                "outcome": outcome,
+                "result": result,
+                "completed_at": now if state in {"held", "skipped"} else None,
+            }
         )
-    await session.flush()
+    # Preserve each stage's original receipt, attempt count and deadline on replay.
+    await session.execute(
+        insert(AccessCompletionWork).values(rows).on_conflict_do_nothing(
+            index_elements=[AccessCompletionWork.event_id, AccessCompletionWork.stage]
+        )
+    )
     await notify_work(session, WorkTopic.COMPLETION)
 
 

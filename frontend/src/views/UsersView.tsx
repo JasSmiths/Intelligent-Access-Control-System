@@ -1,18 +1,20 @@
+import { LoadingState } from "../ui/primitives";
 import { useCoordinatedRead } from "../lib/useCoordinatedRead";
 import { auditResource } from "../lib/realtime";
 import type { RealtimeMessage } from "../api/types";
 const usersEventMatches = (event: RealtimeMessage) => ["user", "person"].includes(auditResource(event));
-import { useModalFocus } from "../ui/useModalFocus";
+import { EditorForm } from "../ui/EditorDialog";
 import { useModalClose } from "../ui/useModalClose";
 import { useEditorDismiss } from "../ui/useEditorDismiss";
 import { useConfirm } from "../ui/useConfirm";
-import { Camera, Key, MessageCircle, Smartphone, Trash2, UserPlus, UserRound, X } from "lucide-react";
+import { Camera, Key, MessageCircle, Smartphone, Trash2, UserPlus, UserRound } from "lucide-react";
 import React from "react";
 import { lookupPeople } from "../api/directory";
 import { useDirectoryOptions } from "../features/directory/reads";
 import { DirectoryPagination } from "../features/directory/DirectoryPagination";
 
-import { api, createActionConfirmation } from "../api/client";
+import { api } from "../api/client";
+import { confirmedDelete, confirmedPatch, confirmedPost } from "../api/confirmed";
 import { displayUserName, formatDate } from "../lib/format";
 import { fileToDataUrl, mediaSource, UserAvatar } from "../lib/media";
 import { Badge, PanelHeader } from "../ui/primitives";
@@ -80,13 +82,12 @@ export function UsersView({
     if (!(await askConfirm({ title: `Delete ${displayUserName(user)}?`, message: "This user account will be permanently deleted.", confirmLabel: "Delete", tone: "danger" }))) return;
     setError("");
     try {
-      const confirmation = await createActionConfirmation("user.delete", { user_id: user.id }, {
+      await confirmedDelete(`/api/v1/users/${user.id}`, "user.delete", { user_id: user.id }, {
         target_entity: "User",
         target_id: user.id,
         target_label: displayUserName(user),
         reason: "Delete user"
       });
-      await api.delete(`/api/v1/users/${user.id}`, { confirmation_token: confirmation.confirmation_token });
       setUsers((current) => current.filter((item) => item.id !== user.id));
       try { await loadUsers(); } catch { setError("User deleted, but the list could not be refreshed. Refresh to retry the read."); }
     } catch (deleteError) {
@@ -100,13 +101,12 @@ export function UsersView({
     setError("");
     try {
       const payload = { is_active: !user.is_active };
-      const confirmation = await createActionConfirmation("user.update", { user_id: user.id, ...payload }, {
+      const savedUser = await confirmedPatch<UserAccount>(`/api/v1/users/${user.id}`, "user.update", { user_id: user.id, ...payload }, {
         target_entity: "User",
         target_id: user.id,
         target_label: displayUserName(user),
         reason: payload.is_active ? "Activate user" : "Deactivate user"
-      });
-      const savedUser = await api.patch<UserAccount>(`/api/v1/users/${user.id}`, { ...payload, confirmation_token: confirmation.confirmation_token });
+      }, payload);
       if (savedUser.id === currentUser.id) {
         onCurrentUserUpdated(savedUser);
       }
@@ -122,16 +122,12 @@ export function UsersView({
     setError("");
     try {
       const confirmationPayload = { user_id: user.id, generate_password: true };
-      const confirmation = await createActionConfirmation("user.reset_password", confirmationPayload, {
+      const result = await confirmedPost<{ temporary_password: string }>(`/api/v1/users/${user.id}/reset-password`, "user.reset_password", confirmationPayload, {
         target_entity: "User",
         target_id: user.id,
         target_label: displayUserName(user),
         reason: "Reset user password"
-      });
-      const result = await api.post<{ temporary_password: string }>(`/api/v1/users/${user.id}/reset-password`, {
-        generate_password: true,
-        confirmation_token: confirmation.confirmation_token
-      });
+      }, { generate_password: true });
       setSelectedUser(user);
       setTemporaryPassword(result.temporary_password);
     } catch (resetError) {
@@ -169,7 +165,7 @@ export function UsersView({
       <div className="card users-card">
         <PanelHeader title="User Roster" action={`${users.length} accounts`} actionKind="select" />
         {loading ? (
-          <div className="empty-state">Loading users</div>
+          <LoadingState compact label="Loading users" />
         ) : (
           <div className="users-table">
             {users.map((user) => (
@@ -255,7 +251,6 @@ function UserModal({
   const [submitting, setSubmitting] = React.useState(false);
   const initialForm = React.useRef(JSON.stringify(form));
   const requestClose = useEditorDismiss(onClose, JSON.stringify(form) !== initialForm.current, submitting, "user changes");
-  useModalFocus(modalRef, true, requestClose);
 
   const update = (field: keyof typeof form, value: string | boolean) => setForm((current) => ({ ...current, [field]: value }));
 
@@ -297,12 +292,11 @@ function UserModal({
         const confirmationPayload = { ...payload };
         delete confirmationPayload.temporary_password;
         delete confirmationPayload.profile_photo_data_url;
-        const confirmation = await createActionConfirmation("user.create", confirmationPayload, {
+        const result = await confirmedPost<{ user: UserAccount; temporary_password: string | null }>("/api/v1/users", "user.create", confirmationPayload, {
           target_entity: "User",
           target_label: form.username,
           reason: "Create user"
-        });
-        const result = await api.post<{ user: UserAccount; temporary_password: string | null }>("/api/v1/users", { ...payload, confirmation_token: confirmation.confirmation_token });
+        }, payload);
         await onSaved(result.temporary_password, result.user);
         await onClose(result.user);
       } else if (user) {
@@ -321,13 +315,12 @@ function UserModal({
         }
         const confirmationPayload = { ...payload };
         delete confirmationPayload.profile_photo_data_url;
-        const confirmation = await createActionConfirmation("user.update", { user_id: user.id, ...confirmationPayload }, {
+        const savedUser = await confirmedPatch<UserAccount>(`/api/v1/users/${user.id}`, "user.update", { user_id: user.id, ...confirmationPayload }, {
           target_entity: "User",
           target_id: user.id,
           target_label: displayUserName(user),
           reason: "Update user"
-        });
-        const savedUser = await api.patch<UserAccount>(`/api/v1/users/${user.id}`, { ...payload, confirmation_token: confirmation.confirmation_token });
+        }, payload);
         await onSaved(null, savedUser);
         await onClose(savedUser);
       }
@@ -339,17 +332,11 @@ function UserModal({
   };
 
   return (
-    <div className="modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) requestClose(); }}>
-      <form ref={modalRef} role="dialog" aria-modal="true" aria-label={mode === "create" ? "Add User" : "Edit User"} className="modal-card" onSubmit={submit}>
-        <div className="modal-header">
-          <div>
-            <h2>{mode === "create" ? "Add User" : "Edit User"}</h2>
-            <p>{mode === "create" ? "Create a dashboard login." : "Update account access."}</p>
-          </div>
-          <button className="icon-button" onClick={requestClose} type="button" aria-label="Close">
-            <X size={16} />
-          </button>
-        </div>
+    <EditorForm modalRef={modalRef}
+      title={mode === "create" ? "Add User" : "Edit User"}
+      description={mode === "create" ? "Create a dashboard login." : "Update account access."}
+      onClose={requestClose} onSubmit={submit} saving={submitting}
+      submitLabel={"Save User"}>
         {error ? <div className="auth-error">{error}</div> : null}
         <div className="profile-upload-row">
           <UserAvatar
@@ -474,13 +461,6 @@ function UserModal({
             ) : null}
           </>
         ) : null}
-        <div className="modal-actions">
-          <button className="secondary-button" onClick={requestClose} type="button">Cancel</button>
-          <button className="primary-button" disabled={submitting} type="submit">
-            {submitting ? "Saving..." : "Save User"}
-          </button>
-        </div>
-      </form>
-    </div>
+    </EditorForm>
   );
 }

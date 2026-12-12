@@ -2,7 +2,7 @@ import { AlertTriangle, Car, Lock, LogOut } from "lucide-react";
 import type React from "react";
 import type { AccessEvent, AlertSeverity, Anomaly, ExpectedPresencePerson, HomeAssistantManagedCover, Person, Presence, Vehicle } from "../../api/types";
 import type { BadgeTone } from "../../ui/primitives";
-import { titleCase, visitorEventDisplayName } from "../../lib/format";
+import { alertTypeLabel, visitorEventDisplayName } from "../../lib/format";
 import { mediaSource } from "../../lib/media";
 import type { DashboardCommand, DoorCommandAction } from "./types";
 
@@ -66,72 +66,14 @@ export type PresenceRosterPerson = {
   detail: string;
 };
 
-export function insideNowRoster(rows: Presence[], peopleById: Map<string, Person>, now = new Date()): PresenceRosterPerson[] {
-  return rows
-    .filter((row) => row.state === "present")
-    // The bounded summary already supplies the deterministic server roster order.
-    .map((row) => ({
-      id: row.person_id,
-      display_name: row.display_name,
-      profilePhotoDataUrl: profilePhotoForPerson(peopleById.get(row.person_id)),
-      detail: insideSinceLabel(row.last_changed_at, now)
-    }));
-}
-
-export function exitedTodayRoster(events: AccessEvent[], vehicles: Vehicle[], people: Person[], now = new Date()): PresenceRosterPerson[] {
-  const peopleById = new Map(people.map((person) => [person.id, person]));
-  const vehiclesByRegistration = new Map(vehicles.map((vehicle) => [vehicle.registration_number.toUpperCase(), vehicle]));
-  return events
-    .filter((event) => event.direction === "exit" && isToday(event.occurred_at, now))
-    .slice()
-    .sort((left, right) => timeValue(right.occurred_at) - timeValue(left.occurred_at) || left.id.localeCompare(right.id))
-    .map((event) => exitRosterPerson(event, vehiclesByRegistration.get(event.registration_number.toUpperCase()), people, peopleById));
-}
-
-export function exitRosterPerson(
-  event: AccessEvent,
-  vehicle: Vehicle | undefined,
-  people: Person[],
-  peopleById: Map<string, Person>
-): PresenceRosterPerson {
-  const time = formatTime(event.occurred_at);
-  const visitorName = visitorEventDisplayName(event);
-  if (visitorName) {
-    return { id: event.id, display_name: visitorName, profilePhotoDataUrl: null, detail: `Exited at ${time}` };
-  }
-  const owners = ownersForExit(event.registration_number, vehicle, people, peopleById);
-  if (owners.length) {
-    return {
-      id: event.id,
-      display_name: owners.map((person) => person.display_name).join(", "),
-      profilePhotoDataUrl: owners.length === 1 ? profilePhotoForPerson(owners[0]) : null,
-      detail: `Exited at ${time}`
-    };
-  }
-  const ownerLabel = vehicle?.owners?.filter(Boolean).join(", ") || vehicle?.owner || "";
-  if (ownerLabel) {
-    return { id: event.id, display_name: ownerLabel, profilePhotoDataUrl: null, detail: `Exited at ${time}` };
-  }
-  return {
-    id: event.id,
-    display_name: "Unknown",
-    profilePhotoDataUrl: null,
-    detail: event.registration_number ? `${event.registration_number} · ${time}` : `Exited at ${time}`
-  };
-}
-
-export function ownersForExit(registration: string, vehicle: Vehicle | undefined, people: Person[], peopleById: Map<string, Person>) {
-  const owners = new Map<string, Person>();
-  const add = (person: Person | undefined) => {
-    if (person) owners.set(person.id, person);
-  };
-  for (const personId of vehicle?.person_ids ?? []) add(peopleById.get(personId));
-  if (vehicle?.person_id) add(peopleById.get(vehicle.person_id));
-  const key = registration.toUpperCase();
-  for (const person of people) {
-    if ((person.vehicles ?? []).some((item) => item.registration_number.toUpperCase() === key)) add(person);
-  }
-  return [...owners.values()].sort((left, right) => left.display_name.localeCompare(right.display_name));
+export function presenceRoster(rows: Presence[], peopleById: Map<string, Person>, now = new Date()): PresenceRosterPerson[] {
+  return rows.map((row) => ({
+    id: row.person_id,
+    display_name: row.display_name,
+    profilePhotoDataUrl: profilePhotoForPerson(peopleById.get(row.person_id)),
+    detail: row.state === "exited" && row.last_changed_at
+      ? `Exited at ${formatTime(row.last_changed_at)}` : insideSinceLabel(row.last_changed_at, now)
+  }));
 }
 
 export function insideSinceLabel(value: string | null, now: Date) {
@@ -145,19 +87,9 @@ export function personCountLabel(count: number) {
   return `${count} ${count === 1 ? "person" : "people"}`;
 }
 
-export function exitCountLabel(count: number) {
-  return `${count} ${count === 1 ? "exit" : "exits"}`;
-}
-
 export function profilePhotoForPerson(person: Person | undefined) {
   if (!person) return null;
   return mediaSource(person.profile_photo_url, person.profile_photo_data_url, "thumb") || null;
-}
-
-export function timeValue(value: string | null) {
-  if (!value) return 0;
-  const parsed = Date.parse(value);
-  return Number.isFinite(parsed) ? parsed : 0;
 }
 
 export function expectedPresenceTimingLabel(person: ExpectedPresenceTooltipPerson) {
@@ -237,7 +169,7 @@ export function getDashboardAnomalies(anomalies: Anomaly[]): DashboardAnomaly[] 
   return anomalies.slice(0, 4).map((item) => ({
     id: item.id,
     alertId: item.grouped ? item.alert_ids[0] : item.id,
-    title: titleCase(item.type),
+    title: alertTypeLabel(item.type),
     detail: item.message,
     time: formatTime(item.last_seen_at || item.created_at),
     severity: item.severity

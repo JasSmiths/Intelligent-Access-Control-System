@@ -183,13 +183,9 @@ async def test_committed_resolution_hints_wait_for_close_even_when_next_declarat
         assert session.closed and session.commits == 2
         observed.append(event_type)
 
-    async def queued(actual, stage, *_args):
-        assert actual == identity and stage == 'resolved' and session.closed
-        observed.append('queued.resolved')
-
     monkeypatch.setattr(malfunction_owner.event_bus, 'publish', publish)
-    monkeypatch.setattr(service, '_queue_notification', queued)
+    monkeypatch.setattr(service, '_reserve_notification', AsyncMock())
     snapshot = malfunction_owner.GateSnapshot('fixture.gate', 'Fixture', GateState.OPEN,
         now-timedelta(minutes=10), now)
     await service._declare_if_needed(snapshot, now)
-    assert observed == ['gate_malfunction.resolved', 'gate_malfunction.updated', 'queued.resolved']
+    assert observed == ['gate_malfunction.resolved', 'gate_malfunction.updated']

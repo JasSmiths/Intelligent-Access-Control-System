@@ -92,11 +92,16 @@ def inspect(root: Path) -> dict:
                     violations[relative + "::business_service_import::" + target] += 1
                 if name.startswith("app.services.") and target.startswith("app.api."):
                     violations[relative + "::api_import::" + target] += 1
+                # Only grouped alerts consume a frozen selection in the route transaction.
+                if (name.startswith("app.api.v1.") and name != "app.api.v1.events"
+                        and target == "app.services.action_confirmations.consume_action_confirmation"):
+                    violations[relative + "::direct_confirmation"] += 1
                 if target in modules and target != name:
                     graph[name].add(target)
             if not isinstance(node, ast.Call):
                 continue
-            if (relative == "backend/app/api/v1/directory.py" and isinstance(node.func, ast.Attribute)
+            if (name in {"app.api.v1.directory", "app.api.v1.automations", "app.api.v1.notifications",
+                         "app.api.v1.visitor_passes", "app.api.v1.access_devices", "app.api.v1.access"} and isinstance(node.func, ast.Attribute)
                     and isinstance(node.func.value, ast.Name) and node.func.value.id == "session"
                     and node.func.attr in {"add", "delete", "commit", "flush", "begin"}):
                 violations[relative + "::domain_transaction_in_route"] += 1
@@ -116,7 +121,14 @@ def inspect(root: Path) -> dict:
     front_graph = {p.relative_to(root).as_posix(): set() for p in files}
     for path in files:
         origin = path.relative_to(root).as_posix()
-        for specifier in imports.findall(path.read_text()):
+        source = path.read_text()
+        # Hardware receipts and multi-stage device saves deliberately split confirmation from execution.
+        if origin not in {
+            "frontend/src/api/client.ts", "frontend/src/api/confirmed.ts",
+            "frontend/src/api/integrations.ts", "frontend/src/features/settings/accessDeviceSave.ts",
+        } and re.search(r"\bcreateActionConfirmation\b", source):
+            violations[origin + "::direct_confirmation"] += 1
+        for specifier in imports.findall(source):
             if not specifier.startswith("."):
                 continue
             base = path.parent / specifier

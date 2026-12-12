@@ -27,7 +27,8 @@ async function installFixtures(page: Page) {
     const local = url.origin === "http://127.0.0.1:5174";
     if (local && request.method() === "GET" && Object.hasOwn(reads, url.pathname)) {
       await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(reads[url.pathname]) });
-    } else if (local && request.method() === "GET" && !url.pathname.startsWith("/api/") && ["document", "script", "stylesheet", "image", "font"].includes(request.resourceType())) {
+    } else if (local && request.method() === "GET" && !url.pathname.startsWith("/api/") &&
+        (url.pathname === "/favicon.svg" || ["document", "script", "stylesheet", "image", "font"].includes(request.resourceType()))) {
       await route.continue();
     } else {
       unexpected.push(`${request.method()} ${url.origin}${url.pathname}`);

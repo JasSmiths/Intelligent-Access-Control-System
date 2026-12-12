@@ -1,16 +1,17 @@
-import { useModalFocus } from "../ui/useModalFocus";
+import { useEditorLifetime } from "../ui/useEditorLifetime";
+import { EditorForm } from "../ui/EditorDialog";
 import { useModalClose } from "../ui/useModalClose";
 import { useEditorDismiss } from "../ui/useEditorDismiss";
-import { Check, CircleDot, Plus, Users, X } from "lucide-react";
+import { CircleDot, Plus, Users } from "lucide-react";
 import React from "react";
 import { useGroups } from "../features/directory/catalogs";
 import { useDirectoryPage } from "../features/directory/reads";
 import { DirectoryPagination } from "../features/directory/DirectoryPagination";
 
-import { api, createActionConfirmation } from "../api/client";
+import { confirmedPatch, confirmedPost } from "../api/confirmed";
 import { matches, titleCase } from "../lib/format";
 import { Badge, EmptyState, ErrorState, LoadingState, PanelHeader } from "../ui/primitives";
-import type { Group, Person } from "../api/types";
+import type { Group } from "../api/types";
 
 import { groupCategoryTone } from "../features/directory/model";
 import { PersonAvatar } from "../features/directory/components";
@@ -132,6 +133,7 @@ export function GroupModal({
   const memberPage = useDirectoryPage("people", { groupId: group?.id, enabled: Boolean(group) });
   const members = memberPage.items;
   const modalRef = React.useRef<HTMLFormElement>(null);
+  const lifetime = useEditorLifetime(group?.id);
   const onClose = useModalClose(modalRef, finishClose);
   const onSaved = useModalClose(modalRef, finishSaved);
   const [form, setForm] = React.useState({
@@ -144,8 +146,7 @@ export function GroupModal({
   const [submitting, setSubmitting] = React.useState(false);
   const submittingRef = React.useRef(false);
   const originalForm = React.useRef(JSON.stringify(form));
-  const requestClose = useEditorDismiss(onClose, JSON.stringify(form) !== originalForm.current, submitting, "group changes");
-  useModalFocus(modalRef, true, requestClose);
+  const requestClose = useEditorDismiss(() => { lifetime.dispose(); return onClose(); }, JSON.stringify(form) !== originalForm.current, submitting, "group changes");
 
   const update = (field: keyof typeof form, value: string) => setForm((current) => ({ ...current, [field]: value }));
 
@@ -163,30 +164,20 @@ export function GroupModal({
         subtype: form.subtype || null,
         description: form.description || null
       };
-      if (mode === "edit" && group) {
-        const confirmation = await createActionConfirmation("group.update", { ...payload, group_id: group.id }, {
-          target_entity: "Group",
-          target_id: group.id,
-          target_label: payload.name,
-          reason: "Update directory group"
-        });
-        await api.patch<Group>(`/api/v1/groups/${group.id}`, {
-          ...payload,
-          confirmation_token: confirmation.confirmation_token
-        });
+      const id = mode === "edit" ? group?.id : undefined;
+      const target = { target_entity: "Group", target_id: id,
+        target_label: payload.name, reason: id ? "Update directory group" : "Create directory group" };
+      if (id) {
+        await confirmedPatch(`/api/v1/groups/${id}`, "group.update", { ...payload, group_id: id },
+          target, payload, lifetime.isCurrent);
       } else {
-        const confirmation = await createActionConfirmation("group.create", payload, {
-          target_entity: "Group",
-          target_label: payload.name,
-          reason: "Create directory group"
-        });
-        await api.post<Group>("/api/v1/groups", {
-          ...payload,
-          confirmation_token: confirmation.confirmation_token
-        });
+        await confirmedPost("/api/v1/groups", "group.create", payload, target, payload, lifetime.isCurrent);
       }
+      if (!lifetime.isCurrent()) return;
+      lifetime.dispose();
       await onSaved();
     } catch (saveError) {
+      if (!lifetime.isCurrent()) return;
       const message = saveError instanceof Error ? saveError.message : "Unable to save group";
       setError(message);
       setPageError(message);
@@ -197,17 +188,11 @@ export function GroupModal({
   };
 
   return (
-    <div className="modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) requestClose(); }}>
-      <form ref={modalRef} role="dialog" aria-modal="true" aria-label="Group" className="modal-card group-modal" onSubmit={submit}>
-        <div className="modal-header">
-          <div>
-            <h2>{mode === "edit" ? "Edit Group" : "Add Group"}</h2>
-            <p>{mode === "edit" ? "Update group details and review assigned members." : "Define a membership bucket for access schedules and directory profiles."}</p>
-          </div>
-          <button className="icon-button" onClick={requestClose} type="button" aria-label="Close">
-            <X size={16} />
-          </button>
-        </div>
+    <EditorForm modalRef={modalRef} className="group-modal" label="Group"
+      title={mode === "edit" ? "Edit Group" : "Add Group"}
+      description={mode === "edit" ? "Update group details and review assigned members." : "Define a membership bucket for access schedules and directory profiles."}
+      onClose={requestClose} onSubmit={submit} saving={submitting}
+      submitLabel={mode === "edit" ? "Save Changes" : "Save Group"}>
       {error ? <div className="auth-error">{error}</div> : null}
         <label className="field">
           <span>Group name</span>
@@ -262,14 +247,6 @@ export function GroupModal({
             )}
           </div>
         ) : null}
-        <div className="modal-actions">
-          <button className="secondary-button" onClick={requestClose} type="button">Cancel</button>
-          <button className="primary-button" disabled={submitting} type="submit">
-            {mode === "edit" ? <Check size={16} /> : <Plus size={16} />}
-            {submitting ? "Saving..." : mode === "edit" ? "Save Changes" : "Save Group"}
-          </button>
-        </div>
-      </form>
-    </div>
+    </EditorForm>
   );
 }

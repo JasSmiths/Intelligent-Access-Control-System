@@ -10,7 +10,7 @@ from sqlalchemy.orm import selectinload
 from app.core.logging import get_logger
 from app.db.session import AsyncSessionLocal
 from app.models import AccessCompletionWork, AccessEvent, Anomaly
-from app.modules.dvla.vehicle_enquiry import normalize_registration_number
+from app.modules.lpr.base import normalize_registration_number
 from app.modules.unifi_protect.client import UnifiProtectError
 from app.services.access.publication import mark_public_event_changed_in_session
 from app.services.access.snapshot_identity import protect_event_id_from_payload

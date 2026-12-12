@@ -131,13 +131,13 @@ def test_explicit_visitor_pass_uses_asymmetric_valid_window() -> None:
     row.valid_from = start - timedelta(minutes=30)
     row.valid_until = end
 
-    assert service.window_start(row) == datetime(2026, 4, 29, 10, 30, tzinfo=UTC)
-    assert service.window_end(row) == end
+    detail = serialize_visitor_pass(row)
+    assert datetime.fromisoformat(detail["window_start"]) == datetime(2026, 4, 29, 10, 30, tzinfo=UTC)
+    assert datetime.fromisoformat(detail["window_end"]) == end
     assert service.status_for(row, start - timedelta(minutes=31)) == VisitorPassStatus.SCHEDULED
     assert service.status_for(row, start - timedelta(minutes=30)) == VisitorPassStatus.ACTIVE
     assert service.status_for(row, end - timedelta(seconds=1)) == VisitorPassStatus.ACTIVE
     assert service.status_for(row, end) == VisitorPassStatus.EXPIRED
-    assert not service.is_within_window(row, end)
 
 
 def test_duration_visitor_pass_uses_explicit_window() -> None:
@@ -205,8 +205,9 @@ async def test_update_one_time_visitor_pass_clears_explicit_window_when_nulls_ar
 
     assert row.valid_from is None
     assert row.valid_until is None
-    assert service.window_start(row) == expected - timedelta(minutes=45)
-    assert service.window_end(row) == expected + timedelta(minutes=45)
+    detail = serialize_visitor_pass(row)
+    assert datetime.fromisoformat(detail["window_start"]) == expected - timedelta(minutes=45)
+    assert datetime.fromisoformat(detail["window_end"]) == expected + timedelta(minutes=45)
 
 
 @pytest.mark.asyncio
@@ -465,39 +466,12 @@ async def test_update_visitor_plate_saves_dvla_vehicle_details_and_clears_stale_
     assert row.vehicle_colour is None
 
 
-def test_overlap_matching_prefers_closest_expected_time_then_oldest_created() -> None:
-    service = VisitorPassService()
-    now = datetime(2026, 4, 29, 15, 0, tzinfo=UTC)
-    older = visitor_pass(
-        name="Older",
-        expected_time=now + timedelta(minutes=5),
-        status=VisitorPassStatus.ACTIVE,
-        created_at=now - timedelta(hours=2),
-    )
-    newer = visitor_pass(
-        name="Newer",
-        expected_time=now + timedelta(minutes=5),
-        status=VisitorPassStatus.ACTIVE,
-        created_at=now - timedelta(hours=1),
-    )
-    closer = visitor_pass(
-        name="Closer",
-        expected_time=now + timedelta(minutes=2),
-        status=VisitorPassStatus.ACTIVE,
-        created_at=now,
-    )
-
-    assert service.select_best_active_match([older, newer, closer], now) is closer
-    assert service.select_best_active_match([newer, older], now) is older
-
-
-def test_expired_and_cancelled_passes_do_not_match() -> None:
-    service = VisitorPassService()
-    now = datetime(2026, 4, 29, 15, 0, tzinfo=UTC)
-    expired = visitor_pass(expected_time=now, status=VisitorPassStatus.EXPIRED)
-    cancelled = visitor_pass(expected_time=now, status=VisitorPassStatus.CANCELLED)
-
-    assert service.select_best_active_match([expired, cancelled], now) is None
+@pytest.mark.parametrize("plate", ["", "   ", "---", "x" * 33])
+async def test_invalid_supplied_registration_never_becomes_a_time_pass(plate):
+    with pytest.raises(VisitorPassError, match="valid vehicle registration"):
+        await VisitorPassService().create_pass(
+            SimpleNamespace(), visitor_name="Visitor", expected_time=datetime.now(UTC), number_plate=plate
+        )
 
 
 @pytest.mark.asyncio
@@ -609,3 +583,13 @@ async def test_conversion_to_duration_requires_manual_plate(monkeypatch):
         await service.update_pass(SimpleNamespace(), row, pass_type=VisitorPassType.DURATION,
             valid_from=start, valid_until=start + timedelta(hours=2))
     assert row.pass_type == VisitorPassType.ONE_TIME
+
+
+@pytest.mark.asyncio
+async def test_edit_cannot_turn_half_a_window_into_automatic_access(monkeypatch):
+    service = VisitorPassService()
+    expected = datetime.now(UTC) + timedelta(hours=1)
+    row = visitor_pass(expected_time=expected)
+    monkeypatch.setattr(service, "_lock_for_mutation", AsyncMock(return_value=row))
+    with pytest.raises(VisitorPassError, match="Both valid_from and valid_until"):
+        await service.update_pass(SimpleNamespace(), row, valid_from=expected)

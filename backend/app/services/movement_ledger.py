@@ -542,7 +542,14 @@ class MovementLedgerRepository:
             else:
                 row.state = GateCommandState.REJECTED
             await notify_work(session, WorkTopic.MOVEMENT)
-            await session.commit()
+            if row.access_event_id is None and not row.mechanically_confirmed:
+                from app.services.access_device_commands import review_standalone_gate
+                from app.services.attention import commit_with_alerts
+
+                await review_standalone_gate(session, row, now)
+                await commit_with_alerts(session)
+            else:
+                await session.commit()
             await session.refresh(row)
             return row
 

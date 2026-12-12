@@ -85,3 +85,28 @@ for(const viewport of [{width:1440,height:900},{width:390,height:844}]) {
     expect(fixture.unexpected).toEqual([]);
   });
 }
+
+test("closing a notification draft before confirmation prevents a late test send", async ({ page }) => {
+  const fixture = await fixtures(page);
+  let finish!: () => void;
+  const ready = new Promise<void>((resolve) => { finish = resolve; });
+  await page.route("**/api/v1/action-confirmations", async (route) => {
+    await ready;
+    await route.fulfill({ json: { confirmation_token: "inert" } });
+  });
+  await page.goto("/settings/notifications");
+  await page.getByRole("button", { name: "Saved B", exact: true }).click();
+  const editor = page.getByRole("dialog");
+  const confirming = page.waitForRequest("**/api/v1/action-confirmations");
+  await editor.getByRole("button", { name: "Send Test" }).click();
+  await confirming;
+  await editor.getByRole("button", { name: "Cancel" }).click();
+  const sent = page.waitForResponse("**/api/v1/action-confirmations");
+  finish();
+  await (await sent).finished();
+  await expect(editor).toHaveCount(0);
+  await page.getByRole("button", { name: "Saved B", exact: true }).click();
+  await expect(editor.getByRole("button", { name: "Send Test" })).toBeEnabled();
+  expect(fixture.unexpected).toEqual([]);
+  expect(fixture.writes).toHaveLength(0);
+});

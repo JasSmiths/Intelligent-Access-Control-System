@@ -14,10 +14,12 @@ Read only the guides relevant to the task:
 - Gate commands use `GateCommandCoordinator` in `backend/app/services/gate_commands.py`.
   Garage and access-device commands use `AccessDeviceService` in
   `backend/app/services/access_devices.py`. Never bypass those owners.
-- Validate untrusted LPR input before durable effects. Unknown plates never
-  actuate hardware; suppressions remain durable and explainable.
-- Commit access and movement decisions before hardware. Presence follows eligible
-  committed admission. Realtime logs are not audit history.
+- Validate untrusted LPR input before durable effects. An unregistered arrival
+  needs a unique eligible visitor pass to authorise automatic access. An ambiguous
+  or denied identity must never inherit that authority. Retain suppressions.
+- Commit access and movement decisions before hardware. Presence follows verified
+  admission. Build Activity from linked durable records. Phone evidence, technical
+  receipts, delivery detail and controls are Admin-only. Realtime hints are transient.
 - Provider rejection is failure. Accepted-but-unverified or uncertain commands
   remain reconcilable; restart/backfill and historical repair never replay hardware.
 - Preserve Admin confirmation and durable audit for hardware, announcements,
@@ -26,7 +28,8 @@ Read only the guides relevant to the task:
 - Live hardware commands require a user-requested supervised test and explicit
   local confirmation as described in the integrations guide. Deployment,
   production migrations, and live provider sends/tests require separate authorization.
-  Simulation endpoints can actuate hardware. Never expose secrets or raw provider payloads.
+  Use isolated test support for simulated arrivals. Never expose secrets or raw
+  provider payloads. Local camera diagnostics excludes all external analysis.
 
 ## Working rules
 
@@ -39,6 +42,14 @@ Read only the guides relevant to the task:
 - Complete the requested change, update affected docs, and run relevant checks.
   Resolve routine choices from existing owners; ask when missing intent changes
   scope or requires live access.
+- When the user challenges your work, weigh their feedback against the evidence.
+  Investigate if unsure. If your conclusion holds, explain why. If you were
+  wrong, identify the specific mistake and correct it.
+- If your approach blocks progress, change it and continue within scope unless
+  the user's instructions, applicable policy, or a genuine technical dependency
+  require a pause.
+- During longer tasks, aim to give the user a brief progress update about every
+  60 seconds. Send it at a natural break after a step, then keep working.
 - Local edits, read-only inspection, and isolated validation are authorized
   development work. Application confirmation requirements do not block edits or
   inert fixture tests. Use exact locked dependencies and explicit harness
@@ -126,6 +137,6 @@ Read only the guides relevant to the task:
   `python3 scripts/validation/test_source_snapshot.py` and
   `python3 scripts/validation/test_harness_configuration.py`.
 
-Do not use `scripts/backend-pytest` for isolated regression; it can select the
-running Compose backend. Report failed or unattempted checks and their limits.
+Use the isolated harness for backend regression. Report failed or unattempted
+checks and their limits.
 Repeat checks only after relevant changes or to resolve a failure.

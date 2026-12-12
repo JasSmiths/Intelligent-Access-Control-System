@@ -270,7 +270,7 @@ class CIEvidenceTests(unittest.TestCase):
         restore_input = data["on"]["workflow_dispatch"]["inputs"]["database_restore"]
         self.assertEqual(restore_input["type"], "boolean")
         self.assertEqual(restore_input["default"], "false")
-        self.assertEqual(set(data["jobs"]), {"isolated-contracts", "dependency-audits", "image-builds"})
+        self.assertEqual(set(data["jobs"]), {"isolated-contracts", "dependency-audits", "frontend-audit", "image-builds"})
         self.assertEqual(data["permissions"], {"contents": "read"})
         job = data["jobs"]["isolated-contracts"]
         self.assertEqual(job["timeout-minutes"], "60")

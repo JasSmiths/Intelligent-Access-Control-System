@@ -1,10 +1,11 @@
 import asyncio
 from typing import Any
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
+from app.api.dependencies import admin_user
 from app.db.session import AsyncSessionLocal
 from app.services.access_events import get_access_event_service
 from app.services.durable_work import durable_work_listener
@@ -31,7 +32,7 @@ async def readiness(request: Request) -> JSONResponse:
     return JSONResponse({"ready": ready}, status_code=200 if ready else 503)
 
 
-@router.get("/health")
+@router.get("/health", dependencies=[Depends(admin_user)])
 async def health() -> dict[str, object]:
     database = await _database_check()
     realtime = _realtime_check()
@@ -67,7 +68,8 @@ async def _database_check() -> dict[str, Any]:
 
 
 def _realtime_check() -> dict[str, Any]:
-    status = event_bus.status()
+    status = {key: ("Unavailable" if value else None) if key.endswith("_error") else value
+              for key, value in event_bus.status().items()}
     return {
         "status": "ok" if status["started"] else "down",
         **status,
@@ -79,7 +81,7 @@ def _access_events_check() -> dict[str, Any]:
         status = get_access_event_service().status()
     except Exception as exc:  # noqa: BLE001 - Readiness reports any subsystem failure without interrupting other probes.
         return {"status": "degraded", "detail": _safe_error(exc)}
-    return status
+    return {**status, "last_error": "Processing failed" if status.get("last_error") else None}
 
 
 async def _maintenance_check() -> dict[str, Any]:
@@ -122,7 +124,7 @@ async def _home_assistant_check() -> dict[str, Any]:
         "configured": configured,
         "connected": connected,
         "degraded": bool(status.get("degraded")),
-        "last_error": last_error,
+        "last_error": "Connection unavailable" if last_error else None,
         "state_refreshed_at": status.get("state_refreshed_at"),
         "listener_running": bool(status.get("listener_running")),
     }
@@ -138,4 +140,4 @@ def _overall_status(checks: dict[str, dict[str, Any]]) -> str:
 
 
 def _safe_error(exc: Exception) -> str:
-    return str(exc)[:500]
+    return type(exc).__name__

@@ -12,9 +12,9 @@ from sqlalchemy.exc import IntegrityError
 from starlette.requests import Request
 
 from app.api.v1 import automations as automations_api
-from app.models import AutomationRule, AutomationRun, Presence
+from app.models import AutomationRule, AutomationRun, Presence, User
 from app.models.enums import PresenceState, UserRole
-from app.services import automations, automation_webhooks, automation_errors
+from app.services import automations, automation_webhooks, automation_errors, automation_rules
 from app.services.automations import AutomationService
 from app.services.automation_scheduling import cron_from_recurrence, due_time_trigger, next_run_for_trigger
 from app.services.workflows.automation_definition import (
@@ -633,7 +633,7 @@ async def test_run_response_serializes_payload_before_session_closes(monkeypatch
 
 
 def _policy_admin():
-    return automations.User(id=uuid.uuid4(), username="synthetic-policy-admin",
+    return User(id=uuid.uuid4(), username="synthetic-policy-admin",
                             full_name="Synthetic Policy Admin", password_hash="not-used",
                             role=UserRole.ADMIN, is_active=True)
 
@@ -651,10 +651,10 @@ def _policy_rule(trigger="vehicle.known_plate", action="gate.open", *, active=Tr
 @pytest.mark.parametrize("action", ["gate.open", "garage_door.open", "garage_door.close"])
 async def test_unknown_hardware_rule_is_rejected_before_add_or_audit(monkeypatch, action):
     audit = AsyncMock()
-    monkeypatch.setattr(automations, "write_audit_log", audit)
+    monkeypatch.setattr(automation_rules, "write_audit_log", audit)
     session = SimpleNamespace(add=lambda row: pytest.fail("Rejected rule was added"))
     with pytest.raises(automation_errors.AutomationError, match="Unknown plates"):
-        await AutomationService().create_rule(
+        await automation_rules.create_rule(
             session, name="Synthetic unsafe rule", created_by=_policy_admin(),
             triggers=[{"type": "vehicle.unknown_plate", "config": {}}], conditions=[],
             actions=[{"id": "hardware", "type": action, "config": {}}],
@@ -677,9 +677,9 @@ async def test_unknown_hardware_update_validates_merged_rule_before_mutation(mon
     before = automations.serialize_rule(rule)
     audit = AsyncMock()
     session = SimpleNamespace(refresh=AsyncMock())
-    monkeypatch.setattr(automations, "write_audit_log", audit)
+    monkeypatch.setattr(automation_rules, "write_audit_log", audit)
     with pytest.raises(automation_errors.AutomationError, match="Unknown plates"):
-        await AutomationService().update_rule(session, rule, actor=_policy_admin(), **changes)
+        await automation_rules.update_rule(session, rule, actor=_policy_admin(), **changes)
     assert automations.serialize_rule(rule) == before
     session.refresh.assert_awaited_once_with(rule, with_for_update=True)
     audit.assert_not_awaited()
@@ -690,9 +690,9 @@ async def test_existing_unsafe_rule_can_be_disabled_without_deleting_its_configu
     rule = _policy_rule("vehicle.unknown_plate")
     triggers, actions = rule.triggers, rule.actions
     audit = AsyncMock()
-    monkeypatch.setattr(automations, "write_audit_log", audit)
-    session = SimpleNamespace(refresh=AsyncMock(), flush=AsyncMock(), execute=AsyncMock())
-    result = await AutomationService().update_rule(session, rule, actor=_policy_admin(), is_active=False)
+    monkeypatch.setattr(automation_rules, "write_audit_log", audit)
+    session = SimpleNamespace(refresh=AsyncMock(), flush=AsyncMock(), execute=AsyncMock(), commit=AsyncMock())
+    result = await automation_rules.update_rule(session, rule, actor=_policy_admin(), is_active=False)
     assert result is rule and not rule.is_active
     assert rule.triggers == triggers and rule.actions == actions
     assert audit.await_args.kwargs["action"] == "automation_rule.update"

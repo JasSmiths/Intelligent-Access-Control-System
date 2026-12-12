@@ -1,10 +1,12 @@
-import { useModalFocus } from "../../ui/useModalFocus";
+import { EditorForm } from "../../ui/EditorDialog";
 import { useModalClose } from "../../ui/useModalClose";
+import { useConfirm } from "../../ui/useConfirm";
+import { useEditorLifetime } from "../../ui/useEditorLifetime";
 import { useEditorDismiss } from "../../ui/useEditorDismiss";
-import { Car, ChevronDown, ChevronRight, Save, Smartphone, UserPlus, X } from "lucide-react";
+import { Car, ChevronDown, ChevronRight, Smartphone, UserPlus } from "lucide-react";
 import React from "react";
 
-import { api, createActionConfirmation } from "../../api/client";
+import { confirmedPatch, confirmedPost } from "../../api/confirmed";
 import { formatDate, fromDateTimeLocal, scheduleDays, toDateTimeLocal } from "../../lib/format";
 
 
@@ -28,12 +30,15 @@ export function VisitorPassModal({
   onSaved: () => Promise<void>;
   metadataError?: string;
 }) {
+  const askConfirm = useConfirm();
+  const lifetime = useEditorLifetime(visitorPass?.id);
   const modalRef = React.useRef<HTMLFormElement>(null);
   const onClose = useModalClose(modalRef, finishClose);
   const onSaved = useModalClose(modalRef, finishSaved);
   const [visitorName, setVisitorName] = React.useState(visitorPass?.visitor_name ?? "");
   const [passType, setPassType] = React.useState<VisitorPassType>(visitorPass?.pass_type ?? "one-time");
   const [numberPlate, setNumberPlate] = React.useState(visitorPass?.number_plate ?? "");
+  const [timeOnly, setTimeOnly] = React.useState(visitorPass?.pass_type === "one-time" && !visitorPass.number_plate);
   const [visitorPhone, setVisitorPhone] = React.useState(visitorPass?.visitor_phone ? `+${visitorPass.visitor_phone}` : "");
   const [expectedTime, setExpectedTime] = React.useState(() => visitorPass ? new Date(visitorPass.expected_time) : nextVisitorPassDate());
   const [windowMinutes, setWindowMinutes] = React.useState(visitorPass?.window_minutes ?? 30);
@@ -46,11 +51,12 @@ export function VisitorPassModal({
   });
   const [error, setError] = React.useState("");
   const [submitting, setSubmitting] = React.useState(false);
-  const draftSnapshot = JSON.stringify([visitorName, passType, visitorPhone, numberPlate, expectedTime.toISOString(), windowMinutes, validFrom.toISOString(), validUntil.toISOString()]);
+  const draftSnapshot = JSON.stringify([visitorName, passType, visitorPhone, numberPlate, timeOnly, expectedTime.toISOString(), windowMinutes, validFrom.toISOString(), validUntil.toISOString()]);
   const initialDraft = React.useRef(draftSnapshot);
-  const requestClose = useEditorDismiss(onClose, draftSnapshot !== initialDraft.current, submitting, "visitor pass changes");
-  useModalFocus(modalRef, true, requestClose);
+  const requestClose = useEditorDismiss(() => { lifetime.dispose(); return onClose(); }, draftSnapshot !== initialDraft.current, submitting, "visitor pass changes");
   const isDuration = passType === "duration";
+  const admitsByTime = !isDuration && timeOnly;
+  const legacyDuration = isDuration && visitorPass?.pass_type === "duration" && !visitorPass.number_plate;
   const updateDateFromInput = (value: string, setter: (date: Date) => void) => {
     const iso = fromDateTimeLocal(value);
     if (!iso) return;
@@ -62,9 +68,9 @@ export function VisitorPassModal({
     event.preventDefault();
     if (metadataError) { setError(metadataError); return; }
     setError("");
-    const normalizedPlate = numberPlate.replace(/[^A-Za-z0-9]/g, "").toUpperCase();
-    if (isDuration && (mode === "create" || visitorPass?.pass_type !== "duration" || Boolean(visitorPass?.number_plate)) && !normalizedPlate) {
-      setError("Duration passes need a number plate.");
+    const normalizedPlate = admitsByTime ? "" : numberPlate.replace(/[^A-Za-z0-9]/g, "").toUpperCase();
+    if (!admitsByTime && ((!normalizedPlate && (!legacyDuration || numberPlate)) || normalizedPlate.length > 32)) {
+      setError(isDuration ? "Duration passes need a number plate." : "Enter a valid number plate or choose Time-only visitor.");
       return;
     }
     if (isDuration && validUntil <= validFrom) {
@@ -95,30 +101,27 @@ export function VisitorPassModal({
       payload.number_plate = normalizedPlate || null;
     }
     try {
-      if (mode === "edit" && visitorPass) {
-        const confirmation = await createActionConfirmation("visitor_pass.update", { ...payload, pass_id: visitorPass.id }, {
-          target_entity: "VisitorPass",
-          target_id: visitorPass.id,
-          target_label: payload.visitor_name,
-          reason: "Update visitor pass"
-        });
-        await api.patch<VisitorPass>(`/api/v1/visitor-passes/${visitorPass.id}`, {
-          ...payload,
-          confirmation_token: confirmation.confirmation_token
-        });
+      if (admitsByTime && !await askConfirm({
+        title: "Allow a time-only visitor?",
+        message: `${payload.visitor_name}'s pass can admit an unregistered vehicle automatically within ${windowMinutes} minutes either side of the expected time. No plate is required.`,
+        confirmLabel: "Allow time-only access"
+      })) return;
+      if (!lifetime.isCurrent()) return;
+      const reason = admitsByTime ? "Allow one time-only visitor" : normalizedPlate ? "Restrict access to the supplied vehicle" : "Update duration pass";
+      const id = mode === "edit" ? visitorPass?.id : undefined;
+      const target = { target_entity: "VisitorPass", target_id: id,
+        target_label: payload.visitor_name, reason };
+      if (id) {
+        await confirmedPatch(`/api/v1/visitor-passes/${id}`, "visitor_pass.update", { ...payload, pass_id: id },
+          target, payload, lifetime.isCurrent);
       } else {
-        const confirmation = await createActionConfirmation("visitor_pass.create", payload, {
-          target_entity: "VisitorPass",
-          target_label: payload.visitor_name,
-          reason: "Create visitor pass"
-        });
-        await api.post<VisitorPass>("/api/v1/visitor-passes", {
-          ...payload,
-          confirmation_token: confirmation.confirmation_token
-        });
+        await confirmedPost("/api/v1/visitor-passes", "visitor_pass.create", payload, target, payload, lifetime.isCurrent);
       }
+      if (!lifetime.isCurrent()) return;
+      lifetime.dispose();
       await onSaved();
     } catch (saveError) {
+      if (!lifetime.isCurrent()) return;
       setError(saveError instanceof Error ? saveError.message : "Unable to save Visitor Pass");
     } finally {
       setSubmitting(false);
@@ -126,32 +129,18 @@ export function VisitorPassModal({
   };
 
   return (
-    <div className="modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) requestClose(); }}>
-      <form ref={modalRef} role="dialog" aria-modal="true" aria-label="Visitor pass" className="modal-card visitor-pass-modal" onSubmit={submit}>
-        <div className="modal-header">
-          <div>
-            <h2>{mode === "edit" ? "Edit Visitor Pass" : "New Visitor Pass"}</h2>
-            <p>{isDuration ? `${formatDate(validFrom.toISOString())} to ${formatDate(validUntil.toISOString())}` : `${formatDate(expectedTime.toISOString())} · +/- ${windowMinutes} minutes`}</p>
-          </div>
-          <button className="icon-button" onClick={requestClose} type="button" aria-label="Close">
-            <X size={16} />
-          </button>
-        </div>
-        {error ? <div className="auth-error">{error}</div> : null}
+    <EditorForm modalRef={modalRef} className="visitor-pass-modal" label="Visitor pass"
+      title={mode === "edit" ? "Edit Visitor Pass" : "New Visitor Pass"}
+      description={isDuration ? `${formatDate(validFrom.toISOString())} to ${formatDate(validUntil.toISOString())}` : `${formatDate(expectedTime.toISOString())} · +/- ${windowMinutes} minutes`}
+      onClose={requestClose} onSubmit={submit} saving={submitting} disabled={Boolean(metadataError)}
+      submitLabel={mode === "edit" ? "Save Pass" : "Create Pass"}>
+        {metadataError || error ? <div className="auth-error" role="alert">{metadataError || error}</div> : null}
 
         <label className="field">
           <span>Visitor name</span>
           <div className="field-control">
             <UserPlus size={17} />
             <input value={visitorName} onChange={(event) => setVisitorName(event.target.value)} required />
-          </div>
-        </label>
-
-        <label className="field">
-          <span>Number plate{isDuration ? "" : " (optional)"}</span>
-          <div className="field-control">
-            <Car size={17} />
-            <input value={numberPlate} onChange={(event) => setNumberPlate(event.target.value.toUpperCase())} required={isDuration && (mode === "create" || visitorPass?.pass_type !== "duration" || Boolean(visitorPass?.number_plate))} autoCapitalize="characters" />
           </div>
         </label>
 
@@ -171,6 +160,23 @@ export function VisitorPassModal({
             ))}
           </div>
         </div>
+
+        {!isDuration && <div className="visitor-pass-window-select visitor-pass-type-select">
+          <span>Automatic admission</span>
+          <div>
+            <button type="button" className={!timeOnly ? "active" : ""} aria-pressed={!timeOnly} onClick={() => setTimeOnly(false)}>Specific vehicle</button>
+            <button type="button" className={timeOnly ? "active" : ""} aria-pressed={timeOnly} onClick={() => setTimeOnly(true)}>Time-only visitor</button>
+          </div>
+        </div>}
+        {admitsByTime ? <p className="visitor-time-notice">An unregistered vehicle can enter automatically during this window. The pass is used once entry is confirmed.</p> : (
+          <label className="field">
+            <span>Number plate</span>
+            <div className="field-control">
+              <Car size={17} />
+              <input value={numberPlate} onChange={(event) => setNumberPlate(event.target.value.toUpperCase())} required={!legacyDuration} maxLength={40} autoCapitalize="characters" />
+            </div>
+          </label>
+        )}
 
         {isDuration ? (
           <section className="visitor-pass-duration-fields">
@@ -229,15 +235,7 @@ export function VisitorPassModal({
           </>
         )}
 
-        <div className="modal-actions">
-          <button className="secondary-button" onClick={requestClose} type="button">Cancel</button>
-          <button className="primary-button" disabled={submitting || Boolean(metadataError)} type="submit">
-            <Save size={16} />
-            {submitting ? "Saving..." : mode === "edit" ? "Save Pass" : "Create Pass"}
-          </button>
-        </div>
-      </form>
-    </div>
+    </EditorForm>
   );
 }
 

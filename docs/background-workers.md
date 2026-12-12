@@ -36,7 +36,6 @@ transactions recheck authorization, lease identity and original deadlines.
 | Event completion | Reserved stages, retries, visitor-link release and claim/eligibility expiry |
 | Event publication | Changed event generations, retries and claim expiry |
 | Home Assistant presence | Desired generations, barrier release, invalidation and claim expiry |
-| Charts | Dirty generations, quiet/max debounce and claim expiry |
 | Vehicle information | Reservations, retry not-before, original deadline and capacity release |
 | Notifications | Reserved runs, resumable interruption and claim expiry |
 | Automations | Reserved/deferred runs, claim expiry and pending completion audits |

@@ -3,7 +3,7 @@ import { Camera, CircleDot, Clock3, DoorOpen, Plus, Save, Send, Trash2, Volume2 
 import React from "react";
 import { useDirectoryOptions } from "../directory/reads";
 import { DirectoryPagination } from "../directory/DirectoryPagination";
-import type { NotificationTriggerOption, Person, Schedule, UnifiProtectCamera } from "../../api/types";
+import type { NotificationTriggerOption, Schedule, UnifiProtectCamera } from "../../api/types";
 import type { NotificationAction, NotificationActionableOption, NotificationCondition, NotificationGateMalfunctionStageOption, NotificationIntegration, NotificationRule, NotificationVariable, PresenceConditionMode } from "../../api/workflows";
 import { notificationEventLabel, titleCase } from "../../lib/format";
 import { notificationChannelMeta } from "../../lib/notifications";

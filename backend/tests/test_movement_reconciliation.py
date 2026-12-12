@@ -1,4 +1,5 @@
 from datetime import UTC, datetime, timedelta
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
@@ -93,6 +94,8 @@ async def test_reconcile_stale_leased_command_holds_unknown_when_gate_stays_clos
     async def fake_publish_failed(row, detail):
         published.append((str(row.id), detail))
 
+    incident = AsyncMock()
+    monkeypatch.setattr("app.services.movement_reconciliation.report_problem", incident)
     monkeypatch.setattr(service, "_publish_saga_failed", fake_publish_failed)
 
     count = await service._reconcile_saga(FakeFlushSession(), saga, ha_reservations=[])
@@ -106,6 +109,7 @@ async def test_reconcile_stale_leased_command_holds_unknown_when_gate_stays_clos
     assert saga.state == MovementSagaState.RECONCILIATION_REQUIRED
     assert saga.reconciliation_required is True
     assert published == []
+    incident.assert_awaited_once()
 
 
 @pytest.mark.asyncio

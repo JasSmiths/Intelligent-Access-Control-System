@@ -1,4 +1,4 @@
-import { MessageCircle, Monitor, Smartphone, Volume2 } from "lucide-react";
+import { Monitor, Smartphone, Volume2 } from "lucide-react";
 import React from "react";
 import type { NotificationChannelId } from "../api/types";
 import type { BadgeTone } from "../ui/primitives";

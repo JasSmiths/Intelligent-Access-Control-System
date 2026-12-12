@@ -1,52 +1,39 @@
 """Required isolated checks shared by the local harness and CI.
 
-This is an explicit inventory, not a second runner. Each PostgreSQL pytest file
+Each PostgreSQL pytest file
 gets a fresh clone of the migrated template, its own Redis database and retained
-pytest temporary directory. Adding a validation test requires classifying it here.
+pytest temporary directory. The suffix or an explicit entry classifies each file.
 """
 
+from pathlib import Path
 import re
+
+
+def database_suites(directory):
+    """Only explicitly named database suites auto-register. Reject other new files."""
+    return sorted(f'scripts/validation/{path.name}' for path in directory.glob('test_*.py')
+                  if re.fullmatch(r'test_\w+_(upgrade|persistence)\.py', path.name))
 
 
 PERSISTENCE_TESTS = [
     "scripts/validation/test_event_driven_workers.py",
-    "scripts/validation/test_event_driven_upgrade.py",
     "scripts/validation/test_event_driven_efficiency.py",
     "scripts/validation/test_idle_background_work.py",
-    "scripts/validation/test_idle_background_upgrade.py",
     "scripts/validation/test_idle_query_efficiency.py",
     "scripts/validation/test_query_efficiency.py",
-    "scripts/validation/test_historical_discovery_upgrade.py",
-    "scripts/validation/test_historical_discovery_persistence.py",
-    "scripts/validation/test_notification_binding_upgrade.py",
     "scripts/validation/test_notification_recipient_binding.py",
     "scripts/validation/test_account_authority.py",
     "scripts/validation/test_realtime_authority.py",
-    "scripts/validation/test_auth_root_persistence.py",
     "scripts/validation/test_calendar_retirement.py",
     "scripts/validation/test_settings_configuration.py",
     "scripts/validation/test_integration_mutations.py",
-    "scripts/validation/test_access_evidence_persistence.py",
     "scripts/validation/test_access_efficiency.py",
     "scripts/validation/test_compact_auth_access.py",
     "scripts/validation/test_initial_setup_concurrency.py",
     "scripts/validation/test_ha_presence_store.py",
     "scripts/validation/test_ha_presence_resolutions.py",
     "scripts/validation/test_confirmation_rejections.py",
-    "scripts/validation/test_access_media_persistence.py",
     "scripts/validation/test_vehicle_information_worker.py",
-    "scripts/validation/test_compact_reads_persistence.py",
-    "scripts/validation/test_leaderboard_coalescer_persistence.py",
-    "scripts/validation/test_historical_candidates_persistence.py",
-    "scripts/validation/test_diagnostics_audit_persistence.py",
-    "scripts/validation/test_access_result_persistence.py",
-    "scripts/validation/test_report_persistence.py",
-    'scripts/validation/test_access_completion_persistence.py',
-    "scripts/validation/test_access_publication_persistence.py",
-    "scripts/validation/test_access_window_persistence.py",
-    "scripts/validation/test_access_intake_persistence.py",
-    "scripts/validation/test_access_pipeline_persistence.py",
-    "scripts/validation/test_provider_binding_persistence.py",
     "scripts/validation/test_vehicle_information.py",
     "scripts/validation/test_plate_lookup_index.py",
     "scripts/validation/test_directory_operations.py",
@@ -55,7 +42,6 @@ PERSISTENCE_TESTS = [
     'backend/tests/test_access_device_command_journal.py',
     'scripts/validation/test_persistence.py',
     'scripts/validation/test_schedule_operations.py',
-    'scripts/validation/test_history_persistence.py',
     'scripts/validation/test_feature_operations.py',
     'scripts/validation/test_notification_recovery.py',
     'scripts/validation/test_access_pipeline.py',
@@ -78,10 +64,9 @@ PERSISTENCE_TESTS = [
     'scripts/validation/test_notification_dispatch_truth.py',
     'scripts/validation/test_actionable_recovery.py',
     'scripts/validation/test_recovery_discovery.py',
-    'scripts/validation/test_recovery_hold_persistence.py',
     'scripts/validation/test_delivery_schema_compatibility.py',
     'scripts/validation/test_feature_retirement.py',
-]
+] + database_suites(Path(__file__).parent)
 DIAGNOSTIC_TESTS = ['scripts/validation/test_recovery_boundaries.py']
 SCHEMA_CHECKS = ['scripts/validation/test_schema_contract.py']
 HOST_CHECKS: dict[str, str] = {
@@ -145,7 +130,7 @@ def pytest_arguments(name, paths=()):
 def inventory_errors(root):
     """Fail the host check when new tests have no explicit execution class."""
     classified = PERSISTENCE_TESTS + DIAGNOSTIC_TESTS + SCHEMA_CHECKS + list(HOST_CHECKS.values())
-    present = {str(path.relative_to(root)) for path in (root / 'scripts/validation').glob('test_*.py')}
+    present = {str(path.relative_to(root)) for path in (root / 'scripts/validation').rglob('test_*.py')}
     errors = []
     if len(classified) != len(set(classified)):
         errors.append('A validation test is classified more than once')

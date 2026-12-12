@@ -6,15 +6,17 @@ bounded two-row probe exposes conflicting legacy links without selecting a winne
 
 from __future__ import annotations
 
+import uuid
 from collections.abc import Mapping
 from datetime import datetime
 from enum import Enum
-from typing import Any, TypedDict
+from typing import Any
 
-from sqlalchemy import String, case, cast, func, select
+from sqlalchemy import String, case, cast, func, literal_column, select
 from sqlalchemy.sql import Select
+from typing_extensions import TypedDict
 
-from app.models import AccessEvent, Anomaly, MovementSagaRecord
+from app.models import AccessDeviceCommandRecord, AccessEvent, Anomaly, MovementSagaRecord
 from app.services.snapshots import access_event_snapshot_url
 
 
@@ -56,7 +58,6 @@ def public_event_query() -> Select[Any]:
             MovementSagaRecord.reconciliation_required,
             MovementSagaRecord.gate_command_required,
             MovementSagaRecord.presence_committed,
-            MovementSagaRecord.failure_detail,
             MovementSagaRecord.updated_at,
         )
         .where(MovementSagaRecord.access_event_id == AccessEvent.id)
@@ -72,7 +73,7 @@ def public_event_query() -> Select[Any]:
             "reconciliation_required", journals.c.reconciliation_required,
             "gate_command_required", journals.c.gate_command_required,
             "presence_committed", journals.c.presence_committed,
-            "failure_detail", journals.c.failure_detail,
+            "failure_detail", None,
             "updated_at", journals.c.updated_at,
         )))
         .select_from(journals)
@@ -164,3 +165,18 @@ def public_event_payload(row: Mapping[str, Any]) -> PublicAccessEvent:
         "snapshot_camera": row["snapshot_camera"] if has_snapshot else None,
         "movement_saga": movement,
     }
+
+
+def automatic_garages(event_id: uuid.UUID) -> Select[Any]:
+    """Exact origin only. Keep the JSON key literal for prepared index seeks."""
+    command = AccessDeviceCommandRecord
+    return (
+        select(command.id, command.origin_context["target_label"].astext.label("label"),
+               command.state, command.accepted, command.reason_code, command.gate_state, command.completed_at,
+               command.verification_observation_id, command.attempted_at)
+        .where(command.origin_context.is_not(None),
+               literal_column("(origin_context ->> 'access_event_id')") == str(event_id),
+               command.origin_context["kind"].astext == "automatic_access_garage",
+               command.action == "open", command.gate_command_id.is_(None))
+        .order_by(command.created_at, command.id).limit(33)
+    )

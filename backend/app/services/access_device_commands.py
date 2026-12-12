@@ -21,6 +21,7 @@ from app.db.session import AsyncSessionLocal
 from app.models import (
     AccessDevice,
     AccessDeviceCommandRecord,
+    AccessEvent,
     AuditLog,
     GateCommandRecord,
     GateStateObservation,
@@ -28,7 +29,9 @@ from app.models import (
 from app.models.enums import GateCommandState
 from app.modules.access_devices.base import gate_receipt_projection
 from app.modules.gate.base import CommandDelivery, GateState
+from app.services.attention import Problem, commit_with_alerts, report_problem, resolve_problem
 from app.services.durable_work import WorkTopic, notify_work
+from app.services.notification_runs import NotificationRunStore
 from app.services.telemetry import (
     TELEMETRY_CATEGORY_INTEGRATIONS,
     audit_log_event_payload,
@@ -100,7 +103,56 @@ def device_command_receipt(row: AccessDeviceCommandRecord) -> dict[str, Any]:
         "attempted_at": row.attempted_at.isoformat() if row.attempted_at else None,
         "completed_at": row.completed_at.isoformat() if row.completed_at else None,
         "provider_receipts": list(row.provider_receipts or []), "detail": row.detail,
+        **({"reason_code": row.reason_code} if row.reason_code else {}),
     }
+
+
+async def _review_device_outcome(
+    session: AsyncSession, row: AccessDeviceCommandRecord, now: datetime,
+) -> None:
+    # Each gate parent owns its aggregate result. The initial automatic garage
+    # outcome belongs to access delivery, including its specific rules.
+    if row.gate_command_id or row.state in {"prepared", "attempting"}:
+        return
+    origin = row.origin_context or {}
+    garage = origin.get("kind") == "automatic_access_garage"
+    if garage and not row.outcome_recorded_at:
+        return
+    problem = Problem.GARAGE if garage else Problem.DEVICE
+    if row.state == "verified":
+        await resolve_problem(session, problem, row.id, "Device movement was confirmed.")
+        return
+    if row.reason_code == "outside_schedule" or (not garage and row.state == "not_sent"):
+        return
+    if row.state == "accepted" and row.attempted_at and now <= row.attempted_at + timedelta(
+        seconds=DEVICE_COMMAND_EVIDENCE_WINDOW_SECONDS
+    ):
+        return
+    event_id = None
+    if garage:
+        event_id = await session.scalar(select(AccessEvent.id).where(
+            AccessEvent.id == uuid.UUID(origin["access_event_id"])
+        ))
+    label = origin.get("target_label") or row.device_key
+    message = f"{label} rejected the command." if row.state == "rejected" else f"The command for {label} could not be verified."
+    await report_problem(session, problem, row.id, message, event_id=event_id, queue=NotificationRunStore())
+
+
+async def review_standalone_gate(
+    session: AsyncSession, parent: GateCommandRecord, now: datetime,
+) -> None:
+    if parent.access_event_id:
+        return
+    if parent.mechanically_confirmed:
+        await resolve_problem(session, Problem.GATE, parent.id, "Gate movement was confirmed.")
+    elif parent.accepted and parent.completed_at and now <= parent.completed_at + timedelta(
+        seconds=DEVICE_COMMAND_EVIDENCE_WINDOW_SECONDS
+    ):
+        return
+    elif (parent.command_metadata or {}).get("delivery") != "not_sent":
+        await report_problem(session, Problem.GATE, parent.id,
+            "The gate controller rejected a command." if parent.state == GateCommandState.REJECTED
+            else "A gate command could not be verified.", queue=NotificationRunStore())
 
 
 class AccessDeviceCommandJournal:
@@ -456,7 +508,8 @@ class AccessDeviceCommandJournal:
                 self.expire(row, now)
                 audit = await self.record_outcome_in_session(session, row)
                 await notify_work(session, WorkTopic.MOVEMENT)
-                await session.commit()
+                await _review_device_outcome(session, row, now)
+                await commit_with_alerts(session)
                 committed = True
                 return row
             receipts = list(row.provider_receipts or [])
@@ -485,7 +538,9 @@ class AccessDeviceCommandJournal:
                 self._terminal(row, delivery.value, now, detail, accepted=False)
             audit = await self.record_outcome_in_session(session, row)
             await notify_work(session, WorkTopic.MOVEMENT)
-            await session.commit()
+            if row.state in {"unknown", "rejected"}:
+                await _review_device_outcome(session, row, now)
+            await commit_with_alerts(session)
             committed = True
             return row
 
@@ -495,13 +550,15 @@ class AccessDeviceCommandJournal:
                 await self.publish_outcome_hint(audit)
 
     async def finish_without_send(self, claim: DeviceCommandClaim, *, detail: str,
+                                  reason_code: str | None = None,
                                   observation: dict[str, Any] | None = None) -> AccessDeviceCommandRecord:
         committed = False
         row = None
         audits: list[AuditLog] = []
         session = AsyncSessionLocal()
         try:
-            row = await self.complete_prepared(session, claim, detail=detail, observation=observation, outcome_audits=audits)
+            row = await self.complete_prepared(session, claim, detail=detail, reason_code=reason_code,
+                                               observation=observation, outcome_audits=audits)
             await notify_work(session, WorkTopic.MOVEMENT)
             await session.commit()
             committed = True
@@ -514,6 +571,7 @@ class AccessDeviceCommandJournal:
                     await self.publish_outcome_hint(audit)
 
     async def complete_prepared(self, session: AsyncSession, claim: DeviceCommandClaim, *, detail: str,
+                                reason_code: str | None = None,
                                 observation: dict[str, Any] | None = None,
                                 outcome_audits: list[AuditLog] | None = None) -> AccessDeviceCommandRecord:
         row = await session.get(AccessDeviceCommandRecord, claim.record.id, with_for_update=True,
@@ -530,6 +588,7 @@ class AccessDeviceCommandJournal:
                 if observation:
                     await self._verify(session, row, observation, now)
                 else:
+                    row.reason_code = reason_code
                     self._terminal(row, "not_sent", now, detail, accepted=False)
         else:
             self.expire(row, now)
@@ -555,7 +614,8 @@ class AccessDeviceCommandJournal:
             if row.state in {"accepted", "unknown"} and row.binding_fingerprint == binding_fingerprint:
                 await self._verify(session, row, observation, now)
             audit = await self.record_outcome_in_session(session, row, include_existing=False)
-            await session.commit()
+            await _review_device_outcome(session, row, now)
+            await commit_with_alerts(session)
             committed = True
             return row
 
@@ -594,7 +654,8 @@ class AccessDeviceCommandJournal:
                     row.state, row.completed_at = "verified", now
                     row.lease_token = row.lease_expires_at = None
             audit = await self.record_outcome_in_session(session, row, include_existing=False)
-            await session.commit()
+            await _review_device_outcome(session, row, now)
+            await commit_with_alerts(session)
             committed = True
             return row
 

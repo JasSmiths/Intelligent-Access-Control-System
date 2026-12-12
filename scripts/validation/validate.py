@@ -103,14 +103,14 @@ def validation_run_lock(mode, *, lock_path=None):
         os.close(descriptor)
 
 
-def manifest_hashes(snapshot):
+def manifest_hashes(snapshot, *, frontend=True):
     paths = ['backend/pyproject.toml', 'backend/uv.lock', 'frontend/package.json', 'frontend/package-lock.json']
-    return {relative: hashlib.sha256((snapshot / relative).read_bytes()).hexdigest() for relative in paths}
+    return {relative: hashlib.sha256((snapshot / relative).read_bytes()).hexdigest() for relative in paths if frontend or relative.startswith('backend/')}
 
 
-def verify_dependency_manifests(snapshot, previous):
+def verify_dependency_manifests(snapshot, previous, *, frontend=True):
     """Refuse drift before importing or executing a reused dependency environment."""
-    expected = manifest_hashes(snapshot)
+    expected = manifest_hashes(snapshot, frontend=frontend)
     for relative, digest in expected.items():
         folder = 'python-deps' if relative.startswith('backend/') else 'js-deps'
         candidate = previous / folder / Path(relative).name
@@ -118,7 +118,10 @@ def verify_dependency_manifests(snapshot, previous):
             raise ValueError(f'Missing/non-regular dependency manifest: {candidate}')
         if hashlib.sha256(candidate.read_bytes()).hexdigest() != digest:
             raise ValueError(f'Reused dependency manifest differs from snapshot: {relative}')
-    for relative in ('python-deps/.venv', 'js-deps/node_modules'):
+    environments = ['python-deps/.venv']
+    if frontend:
+        environments.append('js-deps/node_modules')
+    for relative in environments:
         if not (previous / relative).is_dir() or (previous / relative).is_symlink():
             raise ValueError(f'Missing/non-directory dependency environment: {relative}')
     return expected
@@ -344,12 +347,13 @@ class Harness:
                 receipt('disposable-cleanup.json', {'error': type(exc).__name__, 'removed': []})
 
     def dependencies(self, images):
+        frontend = 'node' in images
         python_deps, js_deps = self.run / 'python-deps', self.run / 'js-deps'
         if self.args.reuse_dependencies:
             previous = self.args.reuse_dependencies.resolve()
-            verify_dependency_manifests(self.snapshot, previous)
+            verify_dependency_manifests(self.snapshot, previous, frontend=frontend)
             previous_images = json.loads((previous / 'images.json').read_text())
-            for name in ('backend', 'node'):
+            for name in ('backend', 'node') if frontend else ('backend',):
                 if previous_images.get(name) != images[name]:
                     raise ValueError(f'Reused {name} image identity does not match this run')
             python_deps, js_deps = previous / 'python-deps', previous / 'js-deps'
@@ -358,6 +362,8 @@ class Harness:
                 (python_deps, 'backend', ('pyproject.toml', 'uv.lock')),
                 (js_deps, 'frontend', ('package.json', 'package-lock.json')),
             ):
+                if source == 'frontend' and not frontend:
+                    continue
                 directory.mkdir()
                 self.own_disposable(directory)
                 for name in names:
@@ -366,10 +372,11 @@ class Harness:
                 ['uv', 'sync', '--locked', '--extra', 'dev', '--no-install-project', '--python', '/usr/local/bin/python'],
                 mounts=[(python_deps, '/deps', 'rw')], env={'UV_PROJECT_ENVIRONMENT': '/deps/.venv', 'UV_CACHE_DIR': '/tmp/uv-cache'},
                 network='bridge', work='/deps'), True, classification='dependency-setup')
-            self.check('frontend-dependencies', self.container('js-deps', images['node'],
-                ['npm', 'ci', '--ignore-scripts', '--no-audit', '--no-fund'],
-                mounts=[(js_deps, '/deps', 'rw')], env={'npm_config_cache': '/tmp/npm-cache'}, network='bridge', work='/deps'),
-                True, classification='dependency-setup')
+            if frontend:
+                self.check('frontend-dependencies', self.container('js-deps', images['node'],
+                    ['npm', 'ci', '--ignore-scripts', '--no-audit', '--no-fund'],
+                    mounts=[(js_deps, '/deps', 'rw')], env={'npm_config_cache': '/tmp/npm-cache'}, network='bridge', work='/deps'),
+                    True, classification='dependency-setup')
         self.check('python-lock-check', self.container('python-lock-check', images['backend'],
             ['uv', 'sync', '--locked', '--offline', '--check', '--extra', 'dev', '--no-install-project', '--python', '/usr/local/bin/python'],
             mounts=[(python_deps, '/deps', 'ro')], env={'UV_PROJECT_ENVIRONMENT': '/deps/.venv', 'UV_CACHE_DIR': '/tmp/uv-cache'}, work='/deps'),
@@ -380,22 +387,25 @@ class Harness:
             True, classification='dependency-verification')
         self.check('uv-identity', self.container('uv-identity', images['backend'], ['uv', '--version']),
             True, classification='dependency-verification')
-        self.check('frontend-lock-check', self.container('frontend-lock-check', images['node'],
-            ['node', '-e', NODE_LOCK_CHECK], mounts=[(js_deps, '/deps', 'ro')], work='/deps'),
-            True, classification='dependency-verification')
-        self.check('frontend-tree-check', self.container('frontend-tree-check', images['node'],
-            ['npm', 'ls', '--all', '--json'], mounts=[(js_deps, '/deps', 'ro')], work='/deps'),
-            True, classification='dependency-verification')
-        self.check('npm-identity', self.container('npm-identity', images['node'], ['npm', '--version']),
-            True, classification='dependency-verification')
-        self.write('dependencies.json', {'manifests': manifest_hashes(self.snapshot),
+        if frontend:
+            self.check('frontend-lock-check', self.container('frontend-lock-check', images['node'],
+                ['node', '-e', NODE_LOCK_CHECK], mounts=[(js_deps, '/deps', 'ro')], work='/deps'),
+                True, classification='dependency-verification')
+            self.check('frontend-tree-check', self.container('frontend-tree-check', images['node'],
+                ['npm', 'ls', '--all', '--json'], mounts=[(js_deps, '/deps', 'ro')], work='/deps'),
+                True, classification='dependency-verification')
+            self.check('npm-identity', self.container('npm-identity', images['node'], ['npm', '--version']),
+                True, classification='dependency-verification')
+        self.write('dependencies.json', {'manifests': manifest_hashes(self.snapshot, frontend=frontend),
                    'reused_from': str(self.args.reuse_dependencies) if self.args.reuse_dependencies else None,
-                   'verification': 'exact manifests; read-only preparation; offline uv sync --check; installed npm lock versions and tree',
-                   'identities': ['python-identity.log', 'uv-identity.log', 'frontend-lock-check.log', 'npm-identity.log']})
+                   'verification': 'exact manifests; read-only preparation; offline uv sync --check'
+                       + ('; installed npm lock versions and tree' if frontend else ''),
+                   'identities': ['python-identity.log', 'uv-identity.log']
+                       + (['frontend-lock-check.log', 'npm-identity.log'] if frontend else [])})
         if self.args.retain_dependencies:
             self.disposable = [p for p in self.disposable if p not in (python_deps, js_deps)]
             self.write('retained-preparation.json', {'path': str(self.run), 'images': images,
-                       'manifests': manifest_hashes(self.snapshot), 'policy': 'Keep one preparation per required lock/runtime identity.'})
+                       'manifests': manifest_hashes(self.snapshot, frontend=frontend), 'policy': 'Keep one preparation per required lock/runtime identity.'})
         return python_deps, js_deps
 
     def db_free_checks(self, backend_check, images, jsdeps):
@@ -433,7 +443,11 @@ class Harness:
     def execute(self):
         references = image_references(self.snapshot)
         needs_database = self.args.mode == 'full' or (self.args.mode == 'focused' and persistence_checks(self.args))
-        required = ('backend', 'node', 'postgres', 'redis') if needs_database else ('backend', 'node')
+        required = ['backend']
+        if self.args.mode != 'focused':
+            required.append('node')
+        if needs_database:
+            required.extend(('postgres', 'redis'))
         images = {name: self.image(references[name]) for name in required}
         self.write('images.json', images)
         self.write('image-references.json', references)
@@ -613,7 +627,7 @@ def run(args):
         'mode': args.mode, 'database_restore': args.database_restore,
         'changed_paths': changed_files(ROOT, inventory['automatic_untracked']),
         'inventory': inventory, 'sha256': hashes,
-        'source_fingerprint': source_fingerprint(hashes), 'dependency_manifests': manifest_hashes(snapshot),
+        'source_fingerprint': source_fingerprint(hashes), 'dependency_manifests': manifest_hashes(snapshot, frontend=args.mode != 'focused'),
         'host_python': sys.version, 'host_platform': platform.platform(), 'argv': sys.argv,
     })
     if args.mode == 'snapshot':

@@ -722,3 +722,16 @@ async def test_activity_endpoint_rejects_malformed_cursor(monkeypatch) -> None:
 
     assert response.status_code == 422
     assert "cursor" in response.json()["detail"].lower()
+
+
+def test_visit_link_comes_from_the_recorded_event_only() -> None:
+    from app.models import AccessEvent
+    from app.models.enums import AccessDecision, AccessDirection, TimingClassification
+
+    event = AccessEvent(id=uuid.uuid4(), registration_number="SYNTH01",
+        decision=AccessDecision.GRANTED, direction=AccessDirection.ENTRY, source="synthetic",
+        timing_classification=TimingClassification.NORMAL, occurred_at=NOW, created_at=NOW)
+    detail = build_trace_detail(_trace(1), spans=[], automation=None, audits=[],
+        access_event=event, movement_saga=None, gate_commands=[], current_schedule=None,
+        site_timezone="Europe/London")
+    assert [item["event_id"] for item in detail["timeline"] if item.get("event_id")] == [str(event.id)]

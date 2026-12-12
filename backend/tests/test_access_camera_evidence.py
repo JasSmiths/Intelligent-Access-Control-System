@@ -27,7 +27,8 @@ def read():
 
 
 def runtime():
-    return SimpleNamespace(site_timezone="UTC", schedule_default_policy="allow", openai_model="synthetic",
+    return SimpleNamespace(site_timezone="UTC", schedule_default_policy="allow", openai_model="synthetic", llm_provider="openai",
+                           automatic_openai_analysis_enabled=True, openai_api_key="synthetic",
                            unifi_protect_snapshot_width=640, unifi_protect_snapshot_height=360,
                            missed_exit_recovery_enabled=False)
 
@@ -104,7 +105,7 @@ async def test_probe_exits_session_before_snapshot_artifact_and_llm_and_restores
 
     monkeypatch.setattr(owner, "get_unifi_protect_service", lambda: SimpleNamespace(snapshot=snapshot))
     monkeypatch.setattr(owner.telemetry, "store_artifact", artifact)
-    monkeypatch.setattr(owner, "analyze_image_with_provider", analyze)
+    monkeypatch.setattr(owner, "analyze_automatic_frames", analyze)
     monkeypatch.setattr(owner.event_bus, "publish", AsyncMock())
     observation = read()
     try:

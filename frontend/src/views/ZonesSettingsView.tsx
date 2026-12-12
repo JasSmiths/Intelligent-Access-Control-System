@@ -1,11 +1,12 @@
+import { LoadingState } from "../ui/primitives";
 import { useZoneShadowRefresh } from "../features/settings/useZoneShadowRefresh";
 import { settingsEventMatches } from "../features/settings/invalidation";
 import { Loader2, RefreshCw } from "lucide-react";
 import React from "react";
 
-import { api, createActionConfirmation } from "../api/client";
+import { api } from "../api/client";
 import { formatDate } from "../lib/format";
-import { stringifySetting, useSettings } from "../lib/settings";
+import { useSettings } from "../lib/settings";
 import { Badge, Toolbar } from "../ui/primitives";
 import type { UserAccount } from "../api/types";
 
@@ -51,7 +52,8 @@ export function ZonesSettingsView({
   const [savingMode, setSavingMode] = React.useState(false);
   const lprSettings = useSettings("lpr", settingsEventMatches);
   const isAdmin = currentUser?.role === "admin";
-  const zoneFilterMode = normalizeZoneFilterMode(stringifySetting(lprSettings.values.lpr_zone_filter_mode || "shadow"));
+  const modeValue = lprSettings.values.lpr_zone_filter_mode;
+  const zoneFilterMode = !lprSettings.error && (modeValue === "live" || modeValue === "shadow") ? modeValue : "unknown";
 
   const readObservations = React.useCallback(async (signal: AbortSignal) => {
     setLoading(true);
@@ -70,19 +72,18 @@ export function ZonesSettingsView({
   const loadObservations = useZoneShadowRefresh(readObservations);
 
   const saveMode = async (mode: "shadow" | "live") => {
-    if (!isAdmin || mode === zoneFilterMode || savingMode) return;
+    if (!isAdmin || zoneFilterMode === "unknown" || mode === zoneFilterMode || savingMode) return;
     setModeMessage("");
     setModeError("");
     setSavingMode(true);
     try {
       const values = { lpr_zone_filter_mode: mode };
-      const confirmation = await createActionConfirmation("settings.update", { values }, {
+      await lprSettings.save(values, {
         target_entity: "SystemSetting",
         target_id: "lpr_zone_filter_mode",
         target_label: "LPR zone filter mode",
         reason: "Update LPR zone filter mode"
       });
-      await lprSettings.save(values, { confirmationToken: confirmation.confirmation_token });
       setModeMessage(`Zone filter mode saved as ${mode}.`);
     } catch (saveError) {
       setModeError(saveError instanceof Error ? saveError.message : "Unable to save zone filter mode.");
@@ -95,7 +96,7 @@ export function ZonesSettingsView({
     <section className="view-stack settings-page">
       <Toolbar
         title="Zones"
-        badge={<Badge tone={zoneFilterMode === "live" ? "red" : "blue"}>{zoneFilterMode}</Badge>}
+        badge={<Badge tone={zoneFilterMode === "live" ? "red" : zoneFilterMode === "unknown" ? "gray" : "blue"}>{zoneFilterMode}</Badge>}
         icon={Icon}
       >
         <div className="zone-toolbar-actions">
@@ -103,7 +104,7 @@ export function ZonesSettingsView({
             {(["shadow", "live"] as const).map((mode) => (
               <button
                 className={mode === zoneFilterMode ? "active" : ""}
-                disabled={!isAdmin || savingMode || lprSettings.loading}
+                disabled={!isAdmin || savingMode || lprSettings.loading || zoneFilterMode === "unknown"}
                 key={mode}
                 onClick={() => saveMode(mode)}
                 title={!isAdmin ? "Administrator access is required to change zone filter mode" : undefined}
@@ -139,7 +140,7 @@ export function ZonesSettingsView({
           <tbody>
             {loading && !observations.length ? (
               <tr>
-                <td colSpan={7}><span className="table-muted-line">Loading zone shadow observations</span></td>
+                <td colSpan={7}><LoadingState compact label="Loading zone shadow observations" /></td>
               </tr>
             ) : observations.length ? observations.map((item) => (
               <tr key={item.id}>
@@ -217,8 +218,4 @@ function zoneDecisionLabel(value: string) {
   if (value === "would_suppress") return "Shadow only";
   if (value === "would_review") return "Shadow only";
   return zoneTitle(value);
-}
-
-function normalizeZoneFilterMode(value: string): "shadow" | "live" {
-  return value.trim().toLowerCase() === "live" ? "live" : "shadow";
 }

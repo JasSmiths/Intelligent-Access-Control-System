@@ -133,7 +133,7 @@ async def test_known_vehicle_refresh_extension_uses_current_owner_and_atomic_res
     """
     from app.models import AccessEvent, Vehicle, VehicleInformationJob
     from app.services import vehicle_information, vehicle_information_jobs, vehicle_information_store
-    from app.modules.dvla.vehicle_enquiry import normalize_registration_number
+    from app.modules.lpr.base import normalize_registration_number
     from app.services.automation_actions import AutomationActionExecutor
     from app.services.workflows.action_definitions import ACTION_BY_TYPE, ACTION_DEFINITIONS, ActionDefinition, Configuration
     from app.services.workflows.execution_contracts import checked_execution

@@ -281,12 +281,10 @@ class GateMalfunctionService:
             }
 
         if normalized_action == "run_attempt_now":
-            return await self._execute_attempt_for_id(
-                row_id, actor=actor, reason=reason, manual=True
-            )
+            result = await self._execute_attempt_for_id(row_id, actor=actor, reason=reason, manual=True)
+            self._wake.set()
+            return result
 
-        queue_fubar_notification = False
-        queue_resolved_notification = False
         async with AsyncSessionLocal() as session:
             row = await session.scalar(
                 select(GateMalfunctionState)
@@ -307,7 +305,6 @@ class GateMalfunctionService:
                     reason=f"Manual override by {actor}: {reason}",
                     snapshot=None,
                 )
-                queue_resolved_notification = True
             else:
                 if row.status != GateMalfunctionStatus.ACTIVE:
                     return {
@@ -320,28 +317,13 @@ class GateMalfunctionService:
                     now,
                     reason=f"Manual override by {actor}: {reason}",
                 )
-                queue_fubar_notification = True
             await session.commit()
             payload = await self._serialize_malfunction(session, row, include_timeline=True)
 
         await event_bus.publish("gate_malfunction.updated", payload)
-        if queue_resolved_notification:
+        self._wake.set()
+        if normalized_action == "mark_resolved":
             await event_bus.publish("gate_malfunction.resolved", payload)
-            await self._queue_notification(
-                row_id,
-                "resolved",
-                "Gate malfunction resolved",
-                "info",
-                now,
-            )
-        if queue_fubar_notification:
-            await self._queue_notification(
-                row_id,
-                "fubar",
-                "Gate malfunction is FUBAR",
-                "critical",
-                now,
-            )
         return {"changed": True, "malfunction": payload}
 
     async def _run(self) -> None:
@@ -373,7 +355,7 @@ class GateMalfunctionService:
             if not maintenance_active and not snapshot.keep_open_active:
                 await self._execute_due_attempts(now)
                 await self._send_due_milestones(now)
-                await self._process_due_notifications(now)
+                await self._process_due_notifications(datetime.now(tz=UTC))
 
     async def _handle_realtime_event(self, event: RealtimeEvent) -> None:
         if event.type == "gate.state_changed":
@@ -436,7 +418,7 @@ class GateMalfunctionService:
         opened_at = snapshot.state_changed_at or now
         opened_long_enough = opened_at <= now - timedelta(seconds=MALFUNCTION_TRIGGER_SECONDS)
 
-        resolved_notice: tuple[uuid.UUID, datetime, dict[str, Any]] | None = None
+        resolved_payload: dict[str, Any] | None = None
         session = AsyncSessionLocal()
         try:
             existing = await session.scalar(
@@ -446,8 +428,8 @@ class GateMalfunctionService:
                     GateMalfunctionState.status.in_(list(UNRESOLVED_STATUSES)),
                 )
                 .order_by(GateMalfunctionState.opened_at.desc())
+                .with_for_update()
             )
-            resolved_payload: dict[str, Any] | None = None
             if existing:
                 reopened_at = await self._reopened_after_existing(session, existing, snapshot)
                 if reopened_at:
@@ -464,7 +446,6 @@ class GateMalfunctionService:
                         existing,
                         include_timeline=True,
                     )
-                    resolved_notice = (existing.id, reopened_at, resolved_payload)
                     if not opened_long_enough:
                         return
                 else:
@@ -523,35 +504,25 @@ class GateMalfunctionService:
                     "next_attempt_scheduled_at": row.next_attempt_scheduled_at.isoformat(),
                 },
             )
+            await self._reserve_notification(
+                session, row, "initial", "Gate malfunction detected", "warning", now
+            )
             try:
                 await session.commit()
             except IntegrityError:
                 await session.rollback()
                 return
             payload = await self._serialize_malfunction(session, row, include_timeline=True)
-            row_id = row.id
 
         finally:
             await drain_owned(session.close())
-            if resolved_notice is not None:
-                # Resolution already committed even if the following declaration
-                # conflicts or fails. Its hints/intake run after actual DB close.
-                resolved_id, resolved_at, resolved_payload = resolved_notice
+            if resolved_payload is not None:
+                # Its state and notice committed before the new declaration.
                 await event_bus.publish("gate_malfunction.resolved", resolved_payload)
                 await event_bus.publish("gate_malfunction.updated", resolved_payload)
-                await self._queue_notification(
-                    resolved_id, "resolved", "Gate malfunction resolved", "info", resolved_at,
-                )
         await event_bus.publish("telemetry.trace.created", trace_hint)
         await event_bus.publish("gate_malfunction.declared", payload)
         await event_bus.publish("gate_malfunction.updated", payload)
-        await self._queue_notification(
-            row_id,
-            "initial",
-            "Gate malfunction detected",
-            "warning",
-            now,
-        )
 
     async def _reopened_after_existing(
         self,
@@ -857,13 +828,6 @@ class GateMalfunctionService:
 
         await event_bus.publish("gate_malfunction.resolved", payload)
         await event_bus.publish("gate_malfunction.updated", payload)
-        await self._queue_notification(
-            malfunction_id,
-            "resolved",
-            "Gate malfunction resolved",
-            "info",
-            datetime.now(tz=UTC),
-        )
         return {"changed": True, "malfunction": payload}
 
     async def _finalize_claimed_attempt(
@@ -953,14 +917,8 @@ class GateMalfunctionService:
 
         await event_bus.publish("gate_malfunction.attempt_executed", payload)
         await event_bus.publish("gate_malfunction.updated", payload)
-        if payload["status"] == GateMalfunctionStatus.FUBAR.value:
-            await self._queue_notification(
-                malfunction_id,
-                "fubar",
-                "Gate malfunction is FUBAR",
-                "critical",
-                datetime.now(tz=UTC),
-            )
+        if payload["status"] == GateMalfunctionStatus.RESOLVED.value:
+            await event_bus.publish("gate_malfunction.resolved", payload)
         return {"changed": True, "malfunction": payload}
 
     async def _send_due_milestones(self, now: datetime) -> None:
@@ -970,9 +928,10 @@ class GateMalfunctionService:
                     select(GateMalfunctionState)
                     .options(selectinload(GateMalfunctionState.timeline_events))
                     .where(GateMalfunctionState.status == GateMalfunctionStatus.ACTIVE)
+                    .order_by(GateMalfunctionState.id).with_for_update()
                 )
             ).all()
-            due: list[tuple[uuid.UUID, str, str, str, datetime]] = []
+            due = []
             for row in rows:
                 elapsed = max(0, int((now - row.opened_at).total_seconds()))
                 already = {
@@ -987,10 +946,14 @@ class GateMalfunctionService:
                 ]
                 if candidates:
                     stage, subject, severity = candidates[-1]
-                    due.append((row.id, stage, subject, severity, now))
-
-        for malfunction_id, stage, subject, severity, occurred_at in due:
-            await self._queue_notification(malfunction_id, stage, subject, severity, occurred_at)
+                    await self._reserve_notification(session, row, stage, subject, severity, now)
+                    due.append(row)
+            if not due:
+                return
+            await session.commit()
+            changes = [await self._serialize_malfunction(session, row, include_timeline=True) for row in due]
+        for payload in changes:
+            await event_bus.publish("gate_malfunction.updated", payload)
 
     async def _resolve_for_closed_gate(self, snapshot: GateSnapshot, *, reason: str) -> None:
         async with AsyncSessionLocal() as session:
@@ -999,7 +962,7 @@ class GateMalfunctionService:
                     select(GateMalfunctionState).where(
                         GateMalfunctionState.gate_entity_id == snapshot.entity_id,
                         GateMalfunctionState.status.in_(list(UNRESOLVED_STATUSES)),
-                    )
+                    ).order_by(GateMalfunctionState.id).with_for_update()
                 )
             ).all()
             if not rows:
@@ -1017,15 +980,6 @@ class GateMalfunctionService:
         for payload in payloads:
             await event_bus.publish("gate_malfunction.resolved", payload)
             await event_bus.publish("gate_malfunction.updated", payload)
-            malfunction_id = coerce_uuid(payload.get("id"))
-            if malfunction_id:
-                await self._queue_notification(
-                    malfunction_id,
-                    "resolved",
-                    "Gate malfunction resolved",
-                    "info",
-                    now,
-                )
 
     async def _mark_resolved(
         self,
@@ -1056,7 +1010,9 @@ class GateMalfunctionService:
                 "total_downtime_seconds": max(0, int((now - row.opened_at).total_seconds())),
             },
         )
-        await self._update_trace(session, row)
+        await self._reserve_notification(
+            session, row, "resolved", "Gate malfunction resolved", "info", now
+        )
 
     async def _mark_fubar(
         self, session, row: GateMalfunctionState, now: datetime, *, reason: str
@@ -1085,84 +1041,36 @@ class GateMalfunctionService:
             },
             status="error",
         )
-        await self._update_trace(session, row)
+        await self._reserve_notification(
+            session, row, "fubar", "Gate malfunction is FUBAR", "critical", now
+        )
 
-    async def _queue_notification(
-        self,
-        malfunction_id: uuid.UUID,
-        stage: str,
-        subject: str,
-        severity: str,
-        occurred_at: datetime,
+    async def _reserve_notification(
+        self, session, row: GateMalfunctionState, stage: str, subject: str,
+        severity: str, occurred_at: datetime,
     ) -> None:
-        normalized_stage = normalize_notification_stage(stage)
-        outbox_id: uuid.UUID | None = None
-        async with AsyncSessionLocal() as session:
-            row = await session.get(GateMalfunctionState, malfunction_id)
-            if not row:
-                return
-            outbox = await session.scalar(
-                select(GateMalfunctionNotificationOutbox).where(
-                    GateMalfunctionNotificationOutbox.malfunction_id == row.id,
-                    GateMalfunctionNotificationOutbox.stage == normalized_stage,
-                )
+        """The state transition owns the row lock. Only the outbox worker dispatches."""
+        existing = await session.scalar(
+            select(GateMalfunctionNotificationOutbox.id).where(
+                GateMalfunctionNotificationOutbox.malfunction_id == row.id,
+                GateMalfunctionNotificationOutbox.stage == stage,
             )
-            if outbox and (
-                outbox.recovery_version != 1 or outbox.status in NOTIFICATION_TERMINAL_STATUSES
-            ):
-                return
-            if outbox is None:
-                outbox = GateMalfunctionNotificationOutbox(
-                    recovery_version=1,
-                    malfunction_id=row.id,
-                    trigger=GATE_MALFUNCTION_EVENT_TYPE,
-                    stage=normalized_stage,
-                    subject=subject,
-                    severity=severity,
-                    occurred_at=occurred_at,
-                    status="pending",
-                    next_retry_at=occurred_at,
-                )
-                session.add(outbox)
-                await self._add_timeline_event(
-                    session,
-                    row,
-                    kind="notification_requested",
-                    occurred_at=occurred_at,
-                    title=f"{subject} notification queued",
-                    details={
-                        "trigger": GATE_MALFUNCTION_EVENT_TYPE,
-                        "stage": normalized_stage,
-                        "severity": severity,
-                    },
-                    notification_trigger=normalized_stage,
-                )
-                await self._update_trace(session, row)
-            elif outbox.status == "failed" and (
-                outbox.next_retry_at is None or outbox.next_retry_at <= datetime.now(tz=UTC)
-            ):
-                outbox.status = "pending"
-                outbox.trigger = GATE_MALFUNCTION_EVENT_TYPE
-                outbox.stage = normalized_stage
-                outbox.subject = subject
-                outbox.severity = severity
-                outbox.next_retry_at = datetime.now(tz=UTC)
-            else:
-                outbox.trigger = GATE_MALFUNCTION_EVENT_TYPE
-                outbox.stage = normalized_stage
-                outbox.subject = subject
-                outbox.severity = severity
-            try:
-                await session.commit()
-            except IntegrityError:
-                await session.rollback()
-                return
-            payload = await self._serialize_malfunction(session, row, include_timeline=True)
-            outbox_id = outbox.id
-
-        await event_bus.publish("gate_malfunction.updated", payload)
-        if outbox_id:
-            await self._process_notification_id(outbox_id)
+        )
+        if existing is not None:
+            # Never reset historical, attempted, uncertain or terminal receipts.
+            await self._update_trace(session, row)
+            return
+        session.add(GateMalfunctionNotificationOutbox(
+            recovery_version=1, malfunction_id=row.id, trigger=GATE_MALFUNCTION_EVENT_TYPE,
+            stage=stage, subject=subject, severity=severity, occurred_at=occurred_at,
+            status="pending", next_retry_at=occurred_at,
+        ))
+        await self._add_timeline_event(
+            session, row, kind="notification_requested", occurred_at=occurred_at,
+            title=f"{subject} notification queued", notification_trigger=stage,
+            details={"trigger": GATE_MALFUNCTION_EVENT_TYPE, "stage": stage, "severity": severity},
+        )
+        await self._update_trace(session, row)
 
     async def _process_due_notifications(self, now: datetime) -> None:
         stale_cutoff = now - timedelta(seconds=NOTIFICATION_SENDING_STALE_SECONDS)

@@ -75,6 +75,7 @@ from app.services.workflow_dispatch_ports import NotificationPolicy
 from app.services.workflows import notification_payloads
 from app.services.workflows.action_definitions import require_exhaustive_bindings
 from app.services.workflows.catalog import (
+    ATTENTION_TRIGGER,
     GATE_MALFUNCTION_EVENT_TYPE,
     INTEGRATION_DEGRADED_EVENT_TYPE,
     notification_actionable_catalog,
@@ -177,9 +178,6 @@ MOCK_FACTS = {
     "gate_status": "opening",
     "garage_door": "Main garage door",
     "entity_id": "cover.main_garage_door",
-    "new_winner_name": "Steph Smith",
-    "overtaken_name": "Jason Smith",
-    "read_count": "42",
     "maintenance_mode_reason": "Enabled by Jason from UI",
     "maintenance_mode_duration": "2 hours and 14 minutes",
     "malfunction_duration": "30 minutes",
@@ -632,7 +630,13 @@ class NotificationService:
         context = notification_context_from_payload(row.context)
         if row.id is not None:
             context = self._context_with_notification_run_id(context, row.id)
-        return await self.planner.build(context, row.rules_override)
+        plan = await self.planner.build(context, row.rules_override)
+        covered = row.context.get("attention_covered_mobile")
+        if row.rules_override is None and context.facts.get("attention_alert_id") and (len(plan) > 1 or covered):
+            await self.recipients.remove_overlapping_destinations(
+                plan, await get_runtime_config(), covered_mobile=covered,
+            )
+        return plan
 
     async def authorize_attempt(
         self,
@@ -1423,6 +1427,10 @@ def sample_notification_context(trigger_event: str | None = None) -> Notificatio
                 "entity_id": "cover.top_gate",
             }
         )
+    elif event_type == ATTENTION_TRIGGER:
+        return NotificationContext(ATTENTION_TRIGGER, "Needs attention", "warning", {
+            "message": "The gate controller rejected the opening request.",
+        })
     elif event_type == INTEGRATION_DEGRADED_EVENT_TYPE:
         facts.update(
             {

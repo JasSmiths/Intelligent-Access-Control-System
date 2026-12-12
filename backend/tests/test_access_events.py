@@ -5,6 +5,7 @@ from typing import Any, cast
 from unittest.mock import AsyncMock
 
 import pytest
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import AccessEvent
 from app.models.enums import AccessDecision, AccessDirection, PresenceState, TimingClassification
@@ -85,29 +86,15 @@ class FakeVehicleHistorySession(FakePresenceSession):
             and not (isinstance(row.raw_payload, dict) and "backfill" in row.raw_payload)), None)
 
 
-class FakeVisitorPassLookupResult:
+class FakeVisitorPassLookupSession:
     def __init__(self, row):
         self._row = row
 
-    def first(self):
-        return self._row
-
-
-class FakeVisitorPassLookupSession:
     async def close(self):
         pass
 
-    def __init__(self, row):
-        self._row = row
-
-    async def __aenter__(self):
-        return self
-
-    async def __aexit__(self, _exc_type, _exc, _traceback):
-        return False
-
-    async def execute(self, _statement):
-        return FakeVisitorPassLookupResult(self._row)
+    async def scalar(self, _statement):
+        return SimpleNamespace(id=self._row[0], arrival_time=self._row[1])
 
 
 class FakeNotificationService:
@@ -236,18 +223,11 @@ def capture_hardware_audits(monkeypatch):
     published = []
     timestamp = datetime(2026, 5, 3, 9, 16, tzinfo=UTC)
 
-    class FakeAuditSession:
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *_args):
-            return None
-
-        async def commit(self):
-            return None
-
-        async def refresh(self, _row):
-            return None
+    def audit_session():
+        # A real unbound session preserves SQLAlchemy's transaction metadata.
+        session = AsyncSession()
+        session.get = AsyncMock(return_value=None)
+        return session
 
     async def fake_write_audit_log(_session, **kwargs):
         audits.append(kwargs)
@@ -274,8 +254,7 @@ def capture_hardware_audits(monkeypatch):
 
     monkeypatch.setattr(access_hardware_module, "reserve_garage_outcome_outputs", AsyncMock(return_value=True))
     monkeypatch.setattr(access_hardware_module, "_recognition_expiry", AsyncMock(return_value=timestamp + timedelta(seconds=60)))
-    FakeAuditSession.get = AsyncMock(return_value=None)
-    monkeypatch.setattr(access_hardware_module, "AsyncSessionLocal", lambda: FakeAuditSession())
+    monkeypatch.setattr(access_hardware_module, "AsyncSessionLocal", audit_session)
     monkeypatch.setattr(access_hardware_module, "write_audit_log", fake_write_audit_log)
     monkeypatch.setattr(access_hardware_module.event_bus, "publish", fake_publish)
     return audits, published
@@ -1057,7 +1036,7 @@ async def test_automatic_gate_open_projects_receipt_without_second_audit_owner(m
         ),
     )
 
-    outcome = await open_gate_for_access_event(event, person, open_garage_doors=False)
+    outcome = await open_gate_for_access_event(event, person)
 
     assert outcome.accepted is True
     assert audits == []  # Durable finalizer owns the audit; tested with PostgreSQL.
@@ -1081,7 +1060,7 @@ async def test_verified_entry_does_not_hide_other_target_failures_in_trace(monke
     ))
     span = Mock()
     trace = SimpleNamespace(start_span=Mock(return_value=span))
-    await open_gate_for_access_event(event, person, open_garage_doors=False, trace=trace)
+    await open_gate_for_access_event(event, person, trace=trace)
     assert span.finish.call_args.kwargs["status"] == expected_status
     assert span.finish.call_args.kwargs["output_payload"]["delivery"] == delivery
 
@@ -1123,7 +1102,7 @@ async def test_automatic_gate_controller_error_projects_receipt_without_optional
         ),
     )
 
-    outcome = await open_gate_for_access_event(event, person, open_garage_doors=False)
+    outcome = await open_gate_for_access_event(event, person)
 
     assert outcome.accepted is False
     assert audits == [] and notifications.contexts == []

@@ -339,7 +339,7 @@ async def test_maintenance_toggle_succeeds_with_admin_and_consumed_confirmation(
     async def set_mode(active: bool, **_kwargs):
         return {"is_active": active}
 
-    monkeypatch.setattr(maintenance, "consume_action_confirmation", consume)
+    monkeypatch.setattr(maintenance, "require_confirmed_action", consume)
     monkeypatch.setattr(maintenance, "set_mode", set_mode)
     transport = httpx.ASGITransport(app=app_for_user(user_with_role(UserRole.ADMIN)))
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:

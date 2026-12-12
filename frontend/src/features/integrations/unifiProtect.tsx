@@ -1,3 +1,4 @@
+import { LoadingState } from "../../ui/primitives";
 import { Bot, Camera, ChevronDown, ChevronRight, Play, RefreshCcw } from "lucide-react";
 import React from "react";
 import { formatDate, titleCase } from "../../lib/format";
@@ -91,7 +92,7 @@ export function UnifiProtectCameraSection({
           </button>
         </div>
       ) : loading && !cameras.length ? (
-        <div className="empty-state">Loading cameras</div>
+        <LoadingState compact label="Loading cameras" />
       ) : cameras.length ? (
         <div className="protect-camera-grid">
           {cameras.map((camera) => {

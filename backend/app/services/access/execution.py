@@ -2,8 +2,7 @@ from __future__ import annotations
 
 import time
 import uuid
-from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import select
@@ -17,7 +16,6 @@ from app.models import (
     MovementSessionRecord,
     Person,
     Presence,
-    ResidentRecoveryJourney,
     Vehicle,
     VisitorPass,
 )
@@ -47,12 +45,15 @@ from app.services.access.completion_store import (
 )
 from app.services.access.delivery import reserve_observation_outputs
 from app.services.access.evidence import (
+    AccessEvidence,
     AccessEvidenceResolver,
-    CameraEvidenceRequired,
-    LocationRefreshRequired,
-    PreparedCameraEvidence,
+    external_schedule,
 )
-from app.services.access.hardware import open_gate_for_access_event, publish_gate_open_skipped
+from app.services.access.hardware import (
+    open_garage_doors_for_access_event,
+    open_gate_for_access_event,
+    publish_gate_open_skipped,
+)
 from app.services.access.payloads import (
     _access_event_raw_payload,
     _movement_intent_payload,
@@ -77,12 +78,18 @@ from app.services.access.reads import (
     _movement_saga_idempotency_key,
     _webhook_trace_from_read,
 )
-from app.services.access.recovery_queue import RecoveryWindowParked, park_in_session
+from app.services.access.recovery_evidence_lane import (
+    CollectedRecoveryEvidence,
+    prepare_window_evidence,
+)
 from app.services.access.window_store import AccessWindowStore, StoredWindow
-from app.services.gate_commands import GateCommandOutcome
+from app.services.attention import PLATE_ADMITTED, PLATE_DENIED
 from app.services.ha_presence_reservations import reserve_all_in_session
-from app.services.leaderboard import get_leaderboard_service
-from app.services.movement.admission import AdmissionSessionInput, finalize_in_session
+from app.services.movement.admission import (
+    AdmissionResult,
+    AdmissionSessionInput,
+    finalize_in_session,
+)
 from app.services.movement.sessions import (
     VEHICLE_SESSION_PAYLOAD_KEY,
     ExternalVehicleSessionMatch,
@@ -91,22 +98,12 @@ from app.services.movement.sessions import (
     gate_observation_from_read,
 )
 from app.services.movement_ledger import MovementLedgerRepository
-from app.services.resident_location_contracts import LocationRefresh
-from app.services.resident_location_refresh import reserve_in_session as reserve_location_refresh
-from app.services.resident_location_refresh import wait_for_location
-from app.services.schedules import ScheduleEvaluation
 from app.services.settings import RuntimeConfig, get_runtime_config_for_session
 from app.services.snapshots import alert_snapshot_metadata_from_event
 from app.services.vehicle_information_jobs import eligible_arrival
 from app.services.visitor_passes import VisitorPassReservationConflict, get_visitor_pass_service
 
 logger = get_logger(__name__)
-
-
-@dataclass(frozen=True)
-class CollectedRecoveryEvidence:
-    camera: PreparedCameraEvidence | None
-    location: LocationRefresh | None
 
 
 class AccessExecution:
@@ -136,58 +133,16 @@ class AccessExecution:
     ) -> uuid.UUID | None:
         execution_started = time.monotonic()
         external_admission = _external_admission_from_read(read)
-        presence_updated = False
-        gate_command_required = False
-        gate_open_skipped = False
-        gate_outcome: GateCommandOutcome | None = None
-        movement_saga = None
         async with access_session(AsyncSessionLocal) as session:
-            if await self._reuse_window_in_session(session, window, claim, read):
+            if await self._reuse_window_in_session(session, claim, read):
                 await session.commit()
                 return None
-        location_refresh = None
-        if collected is None and runtime.missed_exit_recovery_enabled and not external_admission:
-            async with access_session(AsyncSessionLocal) as session:
-                runtime = await get_runtime_config_for_session(session)
-                candidate = await session.scalar(select(Person.id).join(Vehicle, Vehicle.person_id == Person.id)
-                    .join(ResidentRecoveryJourney, ResidentRecoveryJourney.person_id == Person.id).where(
-                    Vehicle.registration_number == read.registration_number, Vehicle.is_active.is_(True),
-                    Person.is_active.is_(True), Person.missed_exit_recovery_enabled.is_(True),
-                    ResidentRecoveryJourney.latest_at < direction_read.captured_at-timedelta(seconds=60)).limit(1))
-                try:
-                    if candidate is not None:
-                        await AccessEvidenceResolver(runtime).resolve(session, read, direction_read,
-                            external_admission, trace, probe_camera=True, probe_location=True)
-                except LocationRefreshRequired as request:
-                    location_refresh = await reserve_location_refresh(session, person=request.person,
-                        vehicle=request.vehicle, config=runtime, read=direction_read, window=window, claim=claim)
-                    if park_recovery and location_refresh is not None:
-                        await park_in_session(session, claim, owner_id=request.person.id,
-                            vehicle_id=request.vehicle.id, phone_epoch=location_refresh.epoch)
-                        await session.commit()
-                        raise RecoveryWindowParked()
-                    await session.commit()
-                except CameraEvidenceRequired:
-                    pass
-            if location_refresh is not None:
-                location_refresh = await wait_for_location(location_refresh)
-        if collected is not None:
-            camera_evidence, location_refresh = collected.camera, collected.location
-        else:
-            try:
-                camera_evidence = await AccessEvidenceResolver(runtime).prepare_camera_evidence(
-                    read, direction_read, external_admission, trace, location_refresh=location_refresh,
-                    defer_recovery=park_recovery)
-            except CameraEvidenceRequired as request:
-                if not park_recovery or not request.recovery or request.vehicle_id is None:
-                    raise
-                async with access_session(AsyncSessionLocal) as session:
-                    await park_in_session(session, claim, owner_id=request.person_id,
-                        vehicle_id=request.vehicle_id, phone_epoch=None)
-                    await session.commit()
-                raise RecoveryWindowParked() from None
+        if collected is None:
+            collected = CollectedRecoveryEvidence() if external_admission else await prepare_window_evidence(
+                window, claim, read, direction_read, runtime, trace, park_recovery=park_recovery,
+            )
         async with access_session(AsyncSessionLocal) as session:
-            if await self._reuse_window_in_session(session, window, claim, read):
+            if await self._reuse_window_in_session(session, claim, read):
                 await session.commit()
                 return None
             runtime = await get_runtime_config_for_session(session)
@@ -209,287 +164,253 @@ class AccessExecution:
                 direction_read,
                 external_admission,
                 trace,
-                camera_evidence=camera_evidence,
-                location_refresh=location_refresh,
+                camera_evidence=collected.camera,
+                location_refresh=collected.location,
             )
-            vehicle, person = evidence.vehicle, evidence.person
-            visitor_pass, visitor_pass_mode = evidence.visitor_pass, evidence.visitor_pass_mode
-            schedule_evaluation, direction_resolution = (
-                evidence.schedule_evaluation,
-                evidence.direction_resolution,
+            session_input = AdmissionSessionInput(
+                (), window.summary.first_seen, window.summary.updated_at, read, runtime,
+                evidence=window.summary.evidence,
             )
-            timing, plan = evidence.timing, evidence.plan
-            allowed, direction, decision = plan.allowed, plan.direction, plan.decision
-            # Captured gate state is direction evidence, not dispatch authority.
-            # Every live authorized entry reaches the audited owner for fresh
-            # designated-entry evidence; that owner may issue zero commands.
-            gate_command_required = bool(
-                allowed and direction == AccessDirection.ENTRY and not external_admission
-            )
-            movement_saga = await self._movement_ledger.create_movement_saga(
-                session,
-                idempotency_key=_movement_saga_idempotency_key(read),
-                source=read.source,
-                occurred_at=read.captured_at,
-                registration_number=read.registration_number,
-                person_id=person.id if person else None,
-                vehicle_id=vehicle.id if vehicle else None,
-                direction=direction,
-                decision=decision,
-                state=MovementSagaState.DIRECTION_RESOLVED,
-                intent_payload=_movement_intent_payload(read, person, vehicle, allowed),
-                decision_payload=direction_resolution,
-            )
-            # The uniqueness owner handles concurrent insertion. Lock/reload the returned
-            # saga before attaching an event, including pre-existing incomplete rows.
-            await session.refresh(movement_saga, with_for_update=True)
-            if movement_saga.access_event_id:
-                await terminalize_window_in_session(
-                    session, claim, event_id=movement_saga.access_event_id, saga_id=movement_saga.id
-                )
-                await session.commit()
-                return None
-            vehicle_information = None
-            vehicle_visual_detection = None
-            persistence_span = trace.start_span(
+            span = trace.start_span(
                 "Persist Access Event, Presence, and Anomalies",
-                attributes={"decision": decision.value, "direction": direction.value},
+                attributes={"decision": evidence.plan.decision.value, "direction": evidence.plan.direction.value},
             )
-            event = AccessEvent(
-                vehicle=vehicle,
-                person_id=person.id if person else None,
-                registration_number=read.registration_number,
-                direction=direction,
-                decision=decision,
-                confidence=read.confidence,
-                source=read.source,
-                occurred_at=read.captured_at,
-                timing_classification=timing,
-                raw_payload=_access_event_raw_payload(
-                    window=window,
-                    read=read,
-                    schedule_evaluation=schedule_evaluation,
-                    direction_resolution=direction_resolution,
-                    vehicle_visual_detection=vehicle_visual_detection,
-                    visitor_pass=visitor_pass,
-                    visitor_pass_mode=visitor_pass_mode,
-                    external_admission=external_admission,
-                    trace_id=trace.trace_id,
-                    finalize_started_at=finalize_started_at,
-                    webhook_trace=webhook_trace,
-                ),
+            admission = await self._persist_in_session(
+                session, window, claim, session_input, evidence, external_admission,
+                trace_id=trace.trace_id, finalize_started_at=finalize_started_at,
+                webhook_trace=webhook_trace, execution_started=execution_started,
             )
-            session.add(event)
-            await session.flush()
-            await self._movement_ledger.transition_movement_saga(
-                session,
-                movement_saga,
-                MovementSagaState.PHYSICAL_COMMAND_PENDING
-                if gate_command_required
-                else MovementSagaState.COMPLETED,
-                detail="access_event_persisted",
-                access_event_id=event.id,
-                publish_change=False,
-                gate_command_required=gate_command_required,
-                presence_committed=False,
-                decision_payload=direction_resolution,
-            )
-            event.raw_payload = {
-                **(event.raw_payload or {}),
-                VEHICLE_SESSION_PAYLOAD_KEY: self._movement_sessions.initial_payload(
-                    (),
-                    evidence=window.summary.evidence,
-                    first_seen=window.summary.first_seen,
-                    updated_at=window.summary.updated_at,
-                    read=read,
-                    event=event,
-                ),
-            }
-
-            await terminalize_window_in_session(
-                session, claim, event_id=event.id, saga_id=movement_saga.id
-            )
-
-            if visitor_pass:
-                visitor_service = get_visitor_pass_service()
-                if visitor_pass_mode == "arrival":
-                    try:
-                        await visitor_service.reserve_arrival_in_session(
-                            session,
-                            visitor_pass_id=visitor_pass.id,
-                            event=event,
-                            intent_id=uuid.uuid5(event.id, "automatic-gate-open"),
-                            dispatch_deadline=await recognition_deadline_for_event(session, event),
-                        )
-                    except (VisitorPassReservationConflict, RecognitionAuthorizationDenied) as exc:
-                        # Preserve the observed event and refusal. Never consume a
-                        # second pass or retry ingestion to hide this conflict.
-                        allowed = False
-                        decision, direction = AccessDecision.DENIED, AccessDirection.DENIED
-                        event.decision, event.direction = decision, direction
-                        movement_saga.decision, movement_saga.direction = decision, direction
-                        gate_command_required = False
-                        movement_saga.gate_command_required = False
-                        event.raw_payload = {
-                            **(event.raw_payload or {}),
-                            "visitor_reservation": {
-                                "status": "denied",
-                                "reason": str(exc),
-                                "pass_id": str(visitor_pass.id),
-                            },
-                        }
-                elif visitor_pass_mode == "departure":
-                    await visitor_service.record_departure(session, visitor_pass, event=event)
-            if external_admission:
-                await self._mark_external_admission_linked_session(
-                    session,
-                    external_admission,
-                    event_id=event.id,
-                    observed_at=read.captured_at,
-                )
-
-            anomalies = await self._build_anomalies(
-                session,
-                event,
-                person,
-                vehicle,
-                allowed,
-                visitor_pass=visitor_pass,
-                external_admission=external_admission,
-            )
-            session.add_all(anomalies)
-
-            recovery = direction_resolution.get("missed_exit_recovery")
-            if recovery and person:
-                recovery["duration_ms"] = round((time.monotonic() - execution_started) * 1000, 2)
-                recovery["checks"]["decision_processing_ms"] = recovery["duration_ms"]
-                from app.services.resident_recovery import record_attempt
-
-                await record_attempt(
-                    session,
-                    event=event,
-                    saga=movement_saga,
-                    person=person,
-                    recovery=recovery,
-                    config=runtime,
-                )
-            elif (
-                person
-                and decision == AccessDecision.GRANTED
-                and getattr(runtime, "missed_exit_recovery_enabled", False)
-            ):
-                from app.services.resident_recovery import invalidate_owner_in_session
-
-                await invalidate_owner_in_session(session, person.id, event=event)
-            gate_open_skipped = bool(external_admission and direction == AccessDirection.ENTRY)
-            admission = await finalize_in_session(
-                session,
-                saga_id=movement_saga.id,
-                publish_change=False,
-                mode="external" if external_admission else "live",
-                historical_evidence=external_admission,
-                session_input=AdmissionSessionInput(
-                    (),
-                    window.summary.first_seen,
-                    window.summary.updated_at,
-                    read,
-                    runtime,
-                    evidence=window.summary.evidence,
-                ),
-            )
-            event, movement_saga = admission.event, admission.saga
-            presence_updated = admission.presence_changed
-            await reserve_observation_outputs(
-                session,
-                event=event,
-                person=person,
-                vehicle=vehicle,
-                visitor_pass=visitor_pass,
-                visitor_pass_mode=visitor_pass_mode,
-                anomalies=anomalies,
-            )
-
-            await reserve_window_completion_in_session(
-                session,
-                event_id=event.id,
-                window_id=window.summary.evidence.window_id,
-                ingest_id=window.summary.best_ingest_id,
-                visitor_target=VisitorCompletionTarget(
-                    visitor_pass.id, visitor_pass.vehicle_make, visitor_pass.vehicle_colour
-                )
-                if visitor_pass is not None and visitor_pass_mode == "arrival"
-                else None,
-                zone_mode=runtime.lpr_zone_filter_mode,
-            )
-            if eligible_arrival(
-                event.direction, coerce_gate_state(gate_observation_from_read(read).get("state"))
-            ):
-                await reserve_information_in_session(
-                    session, event, origin_at=window.summary.min_received_at
-                )
-            await reserve_initial_publication_in_session(session, event.id)
-            await get_leaderboard_service().mark_access_in_session(
-                session, event, origin_at=window.summary.min_received_at
-            )
-            persisted_window = await assert_window_in_session(session, claim, completed=True)
-            if visitor_pass_mode == "departure" and persisted_window.reason == "visitor_pass_departure_plate":
-                await AccessWindowStore().activate_visitor_resolution_in_session(
-                    session, claim, max_seconds=runtime.lpr_debounce_max_seconds
-                )
-            await reserve_all_in_session(
-                session, [admission.ha_reservation] if admission.ha_reservation else []
-            )
-            await assert_window_in_session(session, claim, completed=True)
             await session.commit()
-        get_leaderboard_service().wake()
+        if admission is None:
+            span.finish(output_payload={"reused": True})
+            return None
 
-        if gate_command_required:
-            gate_outcome = await open_gate_for_access_event(
-                event,
-                person,
-                open_garage_doors=True,
-                trace=trace,
-                vehicle_information=vehicle_information,
-                movement_saga_id=str(movement_saga.id) if movement_saga else None,
+        event, saga = admission.event, admission.saga
+        span.finish(output_payload={"event_id": str(event.id), "gate_command_required": saga.gate_command_required,
+                                    "presence_updated": admission.presence_changed})
+        if external_admission and event.direction == AccessDirection.ENTRY:
+            await publish_gate_open_skipped(event, evidence.direction_resolution, evidence.person)
+        elif saga.gate_command_required and not external_admission:
+            outcome = await open_gate_for_access_event(
+                event, evidence.person, trace=trace, movement_saga_id=str(saga.id),
             )
             async with access_session(AsyncSessionLocal) as session:
                 admission = await finalize_in_session(
-                    session,
-                    saga_id=movement_saga.id,
-                    gate_command_id=gate_outcome.command_id,
-                    session_input=AdmissionSessionInput(
-                        (),
-                        window.summary.first_seen,
-                        window.summary.updated_at,
-                        read,
-                        runtime,
-                        evidence=window.summary.evidence,
-                    ),
+                    session, saga_id=saga.id, gate_command_id=outcome.command_id, session_input=session_input,
                 )
                 await reserve_all_in_session(
                     session, [admission.ha_reservation] if admission.ha_reservation else []
                 )
                 await session.commit()
-                event, movement_saga = admission.event, admission.saga
-                presence_updated = admission.presence_changed
-        elif gate_open_skipped:
-            await publish_gate_open_skipped(event, direction_resolution, person)
-
-        persistence_span.finish(
-            output_payload={
-                "event_id": str(event.id),
-                "anomaly_count": len(anomalies),
-                "presence_updated": presence_updated,
-                "gate_command_required": gate_command_required,
-                "gate_command_accepted": gate_outcome.accepted if gate_outcome else None,
-            }
-        )
+            # Garage work can neither block the primary admission commit nor
+            # run during recovery of that commit. Recheck every target at dispatch.
+            if (admission.admission_status == "verified" and outcome.admission_verified
+                    and (outcome.metadata.get("automatic_entry_precondition") or {}).get("mode") == "fanout"):
+                await open_garage_doors_for_access_event(event, evidence.person, outcome.intent.reason, trace=trace)
         return event.id
+
+    async def _persist_in_session(
+        self, session: AsyncSession, window: StoredWindow, claim: WindowClaim,
+        session_input: AdmissionSessionInput, evidence: AccessEvidence,
+        external_admission: dict[str, Any] | None, *, trace_id: str,
+        finalize_started_at: datetime, webhook_trace: dict[str, Any], execution_started: float,
+    ) -> AdmissionResult | None:
+        """Reserve all consequences of one decision before any device I/O."""
+        read, runtime = session_input.read, session_input.runtime
+        vehicle, person = evidence.vehicle, evidence.person
+        visitor_pass, visitor_pass_mode = evidence.visitor_pass, evidence.visitor_pass_mode
+        direction_resolution = evidence.direction_resolution
+        plan = evidence.plan
+        allowed, direction, decision = plan.allowed, plan.direction, plan.decision
+        # Captured gate state is direction evidence, not dispatch authority.
+        # Every live authorized entry reaches the audited owner for fresh
+        # designated-entry evidence; that owner may issue zero commands.
+        gate_command_required = bool(
+            allowed and direction == AccessDirection.ENTRY and not external_admission
+        )
+        movement_saga = await self._movement_ledger.create_movement_saga(
+            session,
+            idempotency_key=_movement_saga_idempotency_key(read),
+            source=read.source,
+            occurred_at=read.captured_at,
+            registration_number=read.registration_number,
+            person_id=person.id if person else None,
+            vehicle_id=vehicle.id if vehicle else None,
+            direction=direction,
+            decision=decision,
+            state=MovementSagaState.DIRECTION_RESOLVED,
+            intent_payload=_movement_intent_payload(read, person, vehicle, allowed),
+            decision_payload=direction_resolution,
+        )
+        # The uniqueness owner handles concurrent insertion. Lock/reload the returned
+        # saga before attaching an event, including pre-existing incomplete rows.
+        await session.refresh(movement_saga, with_for_update=True)
+        if movement_saga.access_event_id:
+            await terminalize_window_in_session(
+                session, claim, event_id=movement_saga.access_event_id, saga_id=movement_saga.id
+            )
+            return None
+        event = AccessEvent(
+            vehicle=vehicle,
+            person_id=person.id if person else None,
+            registration_number=read.registration_number,
+            direction=direction,
+            decision=decision,
+            confidence=read.confidence,
+            source=read.source,
+            occurred_at=read.captured_at,
+            timing_classification=evidence.timing,
+            raw_payload=_access_event_raw_payload(
+                window=window,
+                read=read,
+                schedule_evaluation=evidence.schedule_evaluation,
+                direction_resolution=direction_resolution,
+                vehicle_visual_detection=None,
+                visitor_pass=visitor_pass,
+                visitor_pass_mode=visitor_pass_mode,
+                external_admission=external_admission,
+                trace_id=trace_id,
+                finalize_started_at=finalize_started_at,
+                webhook_trace=webhook_trace,
+            ),
+        )
+        session.add(event)
+        await session.flush()
+        await self._movement_ledger.transition_movement_saga(
+            session,
+            movement_saga,
+            MovementSagaState.PHYSICAL_COMMAND_PENDING
+            if gate_command_required
+            else MovementSagaState.COMPLETED,
+            detail="access_event_persisted",
+            access_event_id=event.id,
+            publish_change=False,
+            gate_command_required=gate_command_required,
+            presence_committed=False,
+            decision_payload=direction_resolution,
+        )
+        event.raw_payload = {
+            **(event.raw_payload or {}),
+            VEHICLE_SESSION_PAYLOAD_KEY: self._movement_sessions.initial_payload(
+                (),
+                evidence=window.summary.evidence,
+                first_seen=window.summary.first_seen,
+                updated_at=window.summary.updated_at,
+                read=read,
+                event=event,
+            ),
+        }
+
+        await terminalize_window_in_session(
+            session, claim, event_id=event.id, saga_id=movement_saga.id
+        )
+
+        if visitor_pass:
+            visitor_service = get_visitor_pass_service()
+            if visitor_pass_mode == "arrival":
+                try:
+                    await visitor_service.reserve_arrival_in_session(
+                        session,
+                        visitor_pass_id=visitor_pass.id,
+                        event=event,
+                        intent_id=uuid.uuid5(event.id, "automatic-gate-open"),
+                        dispatch_deadline=await recognition_deadline_for_event(session, event),
+                    )
+                except (VisitorPassReservationConflict, RecognitionAuthorizationDenied) as exc:
+                    # Preserve the observed event and refusal. Never consume a
+                    # second pass or retry ingestion to hide this conflict.
+                    event.decision, event.direction = AccessDecision.DENIED, AccessDirection.DENIED
+                    movement_saga.decision, movement_saga.direction = event.decision, event.direction
+                    movement_saga.gate_command_required = False
+                    event.raw_payload = {
+                        **(event.raw_payload or {}),
+                        "visitor_reservation": {
+                            "status": "denied",
+                            "reason": str(exc),
+                            "pass_id": str(visitor_pass.id),
+                        },
+                    }
+            elif visitor_pass_mode == "departure":
+                await visitor_service.record_departure(session, visitor_pass, event=event)
+        if external_admission:
+            await self._mark_external_admission_linked_session(
+                session,
+                external_admission,
+                event_id=event.id,
+                observed_at=read.captured_at,
+            )
+
+        anomalies = await self._build_anomalies(
+            session,
+            event,
+            person,
+            vehicle,
+            event.decision == AccessDecision.GRANTED,
+            visitor_pass=visitor_pass,
+            external_admission=external_admission,
+        )
+        session.add_all(anomalies)
+
+        if person and runtime.missed_exit_recovery_enabled:
+            from app.services.resident_recovery import record_decision_in_session
+
+            await record_decision_in_session(
+                session, event=event, saga=movement_saga, person=person, config=runtime,
+                recovery=direction_resolution.get("missed_exit_recovery"),
+                elapsed_ms=round((time.monotonic() - execution_started) * 1000, 2),
+            )
+        admission = await finalize_in_session(
+            session,
+            saga_id=movement_saga.id,
+            publish_change=False,
+            mode="external" if external_admission else "live",
+            historical_evidence=external_admission,
+            session_input=session_input,
+        )
+        event = admission.event
+        await reserve_observation_outputs(
+            session,
+            event=event,
+            person=person,
+            vehicle=vehicle,
+            visitor_pass=visitor_pass,
+            visitor_pass_mode=visitor_pass_mode,
+            anomalies=anomalies,
+        )
+
+        await reserve_window_completion_in_session(
+            session,
+            event_id=event.id,
+            window_id=window.summary.evidence.window_id,
+            ingest_id=window.summary.best_ingest_id,
+            visitor_target=VisitorCompletionTarget(
+                visitor_pass.id, visitor_pass.vehicle_make, visitor_pass.vehicle_colour
+            )
+            if visitor_pass is not None and visitor_pass_mode == "arrival"
+            else None,
+            zone_mode=runtime.lpr_zone_filter_mode,
+        )
+        if eligible_arrival(
+            event.direction, coerce_gate_state(gate_observation_from_read(read).get("state"))
+        ):
+            await reserve_information_in_session(
+                session, event, origin_at=window.summary.min_received_at
+            )
+        await reserve_initial_publication_in_session(session, event.id)
+        persisted_window = await assert_window_in_session(session, claim, completed=True)
+        if visitor_pass_mode == "departure" and persisted_window.reason == "visitor_pass_departure_plate":
+            await AccessWindowStore().activate_visitor_resolution_in_session(
+                session, claim, max_seconds=runtime.lpr_debounce_max_seconds
+            )
+        await reserve_all_in_session(
+            session, [admission.ha_reservation] if admission.ha_reservation else []
+        )
+        await assert_window_in_session(session, claim, completed=True)
+        return admission
 
     async def _reuse_window_in_session(
         self,
         session: AsyncSession,
-        window: StoredWindow,
         claim: WindowClaim,
         read: PlateRead,
     ) -> bool:
@@ -540,9 +461,9 @@ class AccessExecution:
                 anomaly_type=AnomalyType.UNAUTHORIZED_PLATE,
                 severity=AnomalySeverity.WARNING,
                 message=(
-                    "Unauthorised Plate, Admitted Externally"
+                    PLATE_ADMITTED
                     if external_mode == "arrival"
-                    else "Unauthorised Plate, Access Denied"
+                    else PLATE_DENIED
                 ),
                 context={
                     key: value
@@ -720,11 +641,7 @@ class AccessExecution:
         direction, direction_resolution = _external_admission_direction_resolution(
             read, external_admission
         )
-        schedule_evaluation = ScheduleEvaluation(
-            allowed=True,
-            source="external_admission_arrival",
-            reason="Unknown vehicle was admitted by an external gate opening while Protect still showed it present.",
-        )
+        schedule_evaluation = external_schedule(external_admission)
         webhook_trace = _webhook_trace_from_read(read)
         event = AccessEvent(
             vehicle=None,
@@ -826,7 +743,6 @@ class AccessExecution:
         )
         await reserve_information_in_session(session, event, origin_at=observed_at)
         await reserve_initial_publication_in_session(session, event.id)
-        await get_leaderboard_service().mark_access_in_session(session, event, origin_at=observed_at)
         await reserve_all_in_session(
             session, [admission.ha_reservation] if admission.ha_reservation else []
         )

@@ -98,23 +98,27 @@ async def test_current_schedule_is_rechecked_and_explicit_standing_override_is_s
         assert checkpoint.vehicle_id == event.vehicle_id
 
 
-@pytest.mark.parametrize("status,offset,other_arrival,allowed", [
-    (VisitorPassStatus.ACTIVE, 0, False, True),
-    (VisitorPassStatus.ACTIVE, 30, False, False),
-    (VisitorPassStatus.ACTIVE, 0, True, False),
-    (VisitorPassStatus.USED, 0, False, False),
-    (VisitorPassStatus.CANCELLED, 0, False, False),
-    (VisitorPassStatus.EXPIRED, 0, False, False),
-    (VisitorPassStatus.USED, 30, False, False),
-    (VisitorPassStatus.USED, 0, True, False),
+@pytest.mark.parametrize("status,offset,other_arrival,plate,allowed", [
+    (VisitorPassStatus.ACTIVE, 0, False, "SYN123", True),
+    (VisitorPassStatus.ACTIVE, 0, False, None, True),
+    (VisitorPassStatus.ACTIVE, 0, False, "DIFFERENT", False),
+    (VisitorPassStatus.ACTIVE, 30, False, "SYN123", False),
+    (VisitorPassStatus.ACTIVE, 0, True, "SYN123", False),
+    (VisitorPassStatus.USED, 0, False, "SYN123", False),
+    (VisitorPassStatus.CANCELLED, 0, False, "SYN123", False),
+    (VisitorPassStatus.EXPIRED, 0, False, "SYN123", False),
+    (VisitorPassStatus.USED, 30, False, "SYN123", False),
+    (VisitorPassStatus.USED, 0, True, "SYN123", False),
 ])
-async def test_reservation_current_window_and_terminal_passes_control_new_hardware(status, offset, other_arrival, allowed):
+async def test_reservation_current_window_and_terminal_passes_control_new_hardware(
+    status, offset, other_arrival, plate, allowed,
+):
     event = await observation(known=False)
     async with AsyncSessionLocal() as mutation:
         visitor = VisitorPass(visitor_name="Synthetic Visitor", expected_time=NOW - timedelta(minutes=1),
             window_minutes=2, valid_from=NOW - timedelta(minutes=1), valid_until=NOW + timedelta(seconds=30),
             status=status, pass_type=VisitorPassType.ONE_TIME, arrival_time=NOW,
-            arrival_event_id=None if other_arrival else event.id, number_plate="DIFFERENT")
+            arrival_event_id=None if other_arrival else event.id, number_plate=plate)
         mutation.add(visitor)
         await mutation.flush()
         await mutation.execute(update(AccessEvent).where(AccessEvent.id == event.id).values(raw_payload={"visitor_pass": {"id": str(visitor.id)}}))

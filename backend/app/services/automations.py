@@ -18,7 +18,6 @@ from app.models import (
     GateCommandRecord,
     MovementSagaRecord,
     NotificationRule,
-    User,
     VisitorPass,
 )
 from app.models.enums import AccessDecision, AccessDirection, GateCommandState
@@ -48,7 +47,6 @@ from app.services.automation_policy import (
     REQUESTER_CONFIRMATION_REQUIRED,
     hardware_action_denial,
 )
-from app.services.automation_rules import AutomationRuleService
 from app.services.automation_serialization import serialize_rule, serialize_run
 from app.services.automation_time_intake import AutomationTimeIntake
 from app.services.automation_webhooks import AutomationWebhookIntake
@@ -110,9 +108,6 @@ class AutomationService:
         self._started = False
         self._scheduler_task: asyncio.Task[None] | None = None
         self.run_store = AutomationRunStore()
-        self.rules = AutomationRuleService(
-            audit=lambda session, **kwargs: write_audit_log(session, **kwargs)
-        )
         self.action_executor = AutomationActionExecutor(
             gates=lambda: get_gate_command_coordinator(),
             devices=lambda: get_access_device_service(),
@@ -202,62 +197,6 @@ class AutomationService:
             ),
         }
 
-    async def list_rules(self, session: AsyncSession) -> list[AutomationRule]:
-        return await self.rules.list_rules(session)
-
-    async def create_rule(
-        self,
-        session: AsyncSession,
-        *,
-        name: str,
-        description: str | None = None,
-        triggers: Any,
-        conditions: Any,
-        actions: Any,
-        is_active: bool = True,
-        created_by: User | None = None,
-    ) -> AutomationRule:
-        return await self.rules.create_rule(
-            session,
-            name=name,
-            description=description,
-            triggers=triggers,
-            conditions=conditions,
-            actions=actions,
-            is_active=is_active,
-            created_by=created_by,
-        )
-
-    async def update_rule(
-        self,
-        session: AsyncSession,
-        rule: AutomationRule,
-        *,
-        actor: User | None = None,
-        name: str | None = None,
-        description: str | None = None,
-        triggers: Any = None,
-        conditions: Any = None,
-        actions: Any = None,
-        is_active: bool | None = None,
-    ) -> AutomationRule:
-        return await self.rules.update_rule(
-            session,
-            rule,
-            actor=actor,
-            name=name,
-            description=description,
-            triggers=triggers,
-            conditions=conditions,
-            actions=actions,
-            is_active=is_active,
-        )
-
-    async def delete_rule(
-        self, session: AsyncSession, rule: AutomationRule, *, actor: User | None = None
-    ) -> None:
-        await self.rules.delete_rule(session, rule, actor=actor)
-
     async def dry_run_rule(
         self,
         rule: AutomationRule | dict[str, Any],
@@ -276,6 +215,7 @@ class AutomationService:
                 "context": {},
                 "condition_results": [],
                 "action_previews": [],
+                "executable_count": 0,
                 "dry_run": True,
                 "executed": False,
                 "would_run": False,
@@ -293,14 +233,21 @@ class AutomationService:
         for action in payload["actions"]:
             missing = context_missing_references(context, action)
             denial = hardware_action_denial(str(action["type"]), context.provenance)
+            can_run = not denial and conditions_passed and not missing
+            detail = (
+                HARDWARE_DENIAL_DETAILS[denial] if denial else
+                "One or more conditions did not pass." if not conditions_passed else
+                "The following variables are unavailable. " + ", ".join(missing) if missing else ""
+            )
             action_previews.append(
                 {
                     "id": action["id"],
                     "type": action["type"],
                     "dry_run": True,
                     "executed": False,
-                    "would_execute": conditions_passed and not missing and denial is None,
-                    "skipped": bool(missing or denial),
+                    "would_execute": can_run,
+                    "skipped": not can_run,
+                    "detail": detail,
                     "missing_variables": missing,
                     "rendered_reason": render_with_context(
                         action.get("reason_template") or "", context
@@ -309,7 +256,6 @@ class AutomationService:
                         {
                             "reason": denial,
                             "reason_code": denial,
-                            "detail": HARDWARE_DENIAL_DETAILS[denial],
                             "requires_confirmation": denial == REQUESTER_CONFIRMATION_REQUIRED,
                         }
                         if denial
@@ -317,6 +263,7 @@ class AutomationService:
                     ),
                 }
             )
+        executable = sum(1 for item in action_previews if item["would_execute"])
         return {
             "rule": payload,
             "context": public_automation_context(context),
@@ -324,7 +271,8 @@ class AutomationService:
             "action_previews": action_previews,
             "dry_run": True,
             "executed": False,
-            "would_run": conditions_passed,
+            "executable_count": executable,
+            "would_run": executable > 0,
             "message": "Dry-run preview only. Conditions were evaluated and actions were not executed.",
         }
 

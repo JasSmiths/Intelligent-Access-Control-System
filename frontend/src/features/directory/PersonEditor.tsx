@@ -1,12 +1,14 @@
-import { useModalFocus } from "../../ui/useModalFocus";
+import { useEditorLifetime } from "../../ui/useEditorLifetime";
+import { EditorForm } from "../../ui/EditorDialog";
 import { useModalClose } from "../../ui/useModalClose";
 import { useEditorDismiss } from "../../ui/useEditorDismiss";
-import { Camera, Check, Home, Send, UserPlus, UserRound, X, Zap } from "lucide-react";
+import { Camera, Home, Send, UserRound, Zap } from "lucide-react";
 import React from "react";
 import { useDirectoryOptions } from "./reads";
 import { DirectoryPagination } from "./DirectoryPagination";
 
-import { api, createActionConfirmation } from "../../api/client";
+import { api } from "../../api/client";
+import { confirmedPatch, confirmedPost } from "../../api/confirmed";
 import { fileToDataUrl, mediaSource } from "../../lib/media";
 import { Badge } from "../../ui/primitives";
 import type { Group, HomeAssistantDiscovery, HomeAssistantManagedCover, Person, Schedule } from "../../api/types";
@@ -69,6 +71,7 @@ export function PersonModal({
   setPageError: (message: string) => void;
 }) {
   const modalRef = React.useRef<HTMLFormElement>(null);
+  const lifetime = useEditorLifetime(person?.id);
   const onClose = useModalClose(modalRef, finishClose);
   const onSaved = useModalClose(modalRef, finishSaved);
   const [form, setForm] = React.useState({
@@ -110,8 +113,7 @@ export function PersonModal({
   const vehicleOptions = useDirectoryOptions("vehicles", form.vehicle_ids);
   const vehicleQuery = vehicleOptions.query;
   const setVehicleQuery = vehicleOptions.setQuery;
-  const requestClose = useEditorDismiss(onClose, dirty, submitting, "person changes");
-  useModalFocus(modalRef, true, requestClose);
+  const requestClose = useEditorDismiss(() => { lifetime.dispose(); return onClose(); }, dirty, submitting, "person changes");
 
   const update = <K extends keyof typeof form>(field: K, value: (typeof form)[K]) => { setDirty(true); setForm((current) => ({ ...current, [field]: value })); };
 
@@ -184,47 +186,35 @@ export function PersonModal({
         service_name: form.home_assistant_mobile_app_notify_service,
         person_name: personName
       };
-      const confirmation = await createActionConfirmation("notification.mobile_test", payload, {
+      await confirmedPost("/api/v1/integrations/home-assistant/mobile-notifications/test", "notification.mobile_test", payload, {
         target_entity: "NotificationTarget",
         target_id: payload.service_name,
         target_label: personName,
         reason: "Send Home Assistant mobile test notification"
-      });
-      await api.post("/api/v1/integrations/home-assistant/mobile-notifications/test", {
-        ...payload,
-        confirmation_token: confirmation.confirmation_token
-      });
+      }, payload, lifetime.isCurrent);
+      if (!lifetime.isCurrent()) return;
       setHaTestFeedback({ tone: "success", text: "Home Assistant accepted the test notification." });
     } catch (testError) {
+      if (!lifetime.isCurrent()) return;
       setHaTestFeedback({
         tone: "error",
         text: testError instanceof Error ? testError.message : "Unable to send Home Assistant test notification."
       });
     } finally {
-      setSendingHaTest(false);
+      if (lifetime.isCurrent()) setSendingHaTest(false);
     }
   };
 
   React.useEffect(() => {
-    let active = true;
     setHaDiscoveryLoading(true);
     setHaDiscoveryError("");
-    api.get<HomeAssistantDiscovery>("/api/v1/integrations/home-assistant/entities")
-      .then((discovery) => {
-        if (!active) return;
-        setHaDiscovery(discovery);
-      })
+    lifetime.read((signal) => api.get<HomeAssistantDiscovery>("/api/v1/integrations/home-assistant/entities", { signal }))
+      .then(setHaDiscovery)
       .catch((loadError) => {
-        if (!active) return;
-        setHaDiscoveryError(loadError instanceof Error ? loadError.message : "Unable to load Home Assistant entities.");
+        if (lifetime.isCurrent()) setHaDiscoveryError(loadError instanceof Error ? loadError.message : "Unable to load Home Assistant entities.");
       })
-      .finally(() => {
-        if (active) setHaDiscoveryLoading(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, []);
+      .finally(() => { if (lifetime.isCurrent()) setHaDiscoveryLoading(false); });
+  }, [lifetime]);
 
   React.useEffect(() => {
     if (pronounSelectionTouched) return;
@@ -297,30 +287,20 @@ export function PersonModal({
       payload.profile_photo_data_url = form.profile_photo_data_url || null;
     }
     try {
-      if (mode === "edit" && person) {
-        const confirmation = await createActionConfirmation("person.update", { ...payload, person_id: person.id }, {
-          target_entity: "Person",
-          target_id: person.id,
-          target_label: `${String(payload.first_name || "")} ${String(payload.last_name || "")}`.trim(),
-          reason: "Update directory person"
-        });
-        await api.patch<Person>(`/api/v1/people/${person.id}`, {
-          ...payload,
-          confirmation_token: confirmation.confirmation_token
-        });
+      const id = mode === "edit" ? person?.id : undefined;
+      const target = { target_entity: "Person", target_id: id,
+        target_label: `${String(payload.first_name || "")} ${String(payload.last_name || "")}`.trim(), reason: id ? "Update directory person" : "Create directory person" };
+      if (id) {
+        await confirmedPatch(`/api/v1/people/${id}`, "person.update", { ...payload, person_id: id },
+          target, payload, lifetime.isCurrent);
       } else {
-        const confirmation = await createActionConfirmation("person.create", payload, {
-          target_entity: "Person",
-          target_label: `${String(payload.first_name || "")} ${String(payload.last_name || "")}`.trim(),
-          reason: "Create directory person"
-        });
-        await api.post<Person>("/api/v1/people", {
-          ...payload,
-          confirmation_token: confirmation.confirmation_token
-        });
+        await confirmedPost("/api/v1/people", "person.create", payload, target, payload, lifetime.isCurrent);
       }
+      if (!lifetime.isCurrent()) return;
+      lifetime.dispose();
       await onSaved();
     } catch (saveError) {
+      if (!lifetime.isCurrent()) return;
       const message = saveError instanceof Error ? saveError.message : "Unable to save person";
       setError(message);
       setPageError(message);
@@ -359,17 +339,11 @@ export function PersonModal({
   };
 
   return (
-    <div className="modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) requestClose(); }}>
-      <form ref={modalRef} role="dialog" aria-modal="true" aria-label="Person" className="modal-card person-modal" onSubmit={submit}>
-        <div className="modal-header">
-          <div>
-            <h2>{mode === "edit" ? "Edit Person" : "Add Person"}</h2>
-            <p>{mode === "edit" ? "Update the profile, group, and vehicle assignments." : "Create a directory profile and assign registered vehicles."}</p>
-          </div>
-          <button className="icon-button" onClick={requestClose} type="button" aria-label="Close">
-            <X size={16} />
-          </button>
-        </div>
+    <EditorForm modalRef={modalRef} className="person-modal" label="Person"
+      title={mode === "edit" ? "Edit Person" : "Add Person"}
+      description={mode === "edit" ? "Update the profile, group, and vehicle assignments." : "Create a directory profile and assign registered vehicles."}
+      onClose={requestClose} onSubmit={submit} saving={submitting}
+      submitLabel={mode === "edit" ? "Save Changes" : "Save Person"}>
         {error ? <div className="auth-error">{error}</div> : null}
         <div className="profile-upload-row">
           <PersonAvatar person={previewPerson} size="large" />
@@ -562,14 +536,6 @@ export function PersonModal({
             />
           </div>
         </section>
-        <div className="modal-actions">
-          <button className="secondary-button" onClick={requestClose} type="button">Cancel</button>
-          <button className="primary-button" disabled={submitting} type="submit">
-            {mode === "edit" ? <Check size={16} /> : <UserPlus size={16} />}
-            {submitting ? "Saving..." : mode === "edit" ? "Save Changes" : "Save Person"}
-          </button>
-        </div>
-      </form>
-    </div>
+    </EditorForm>
   );
 }

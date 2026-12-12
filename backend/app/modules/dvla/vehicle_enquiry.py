@@ -1,9 +1,10 @@
-import re
 import uuid
 from dataclasses import dataclass
 from typing import Any
 
 import httpx
+
+from app.modules.lpr.base import normalize_registration_number
 
 DEFAULT_VEHICLE_ENQUIRY_URL = (
     "https://driver-vehicle-licensing.api.gov.uk/vehicle-enquiry/v1/vehicles"
@@ -90,10 +91,6 @@ class DvlaVehicleEnquiryClient:
         if not isinstance(data, dict):
             raise DvlaVehicleEnquiryError("DVLA returned an unexpected response shape.")
         return data
-
-
-def normalize_registration_number(value: str) -> str:
-    return re.sub(r"[^A-Za-z0-9]", "", value or "").upper()
 
 
 def display_vehicle_record(

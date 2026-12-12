@@ -487,6 +487,8 @@ async def test_probe_04_support_dry_run_has_no_actions_or_runs(monkeypatch):
         "conditions": [], "actions": [{"id": "hardware", "type": "gate.open", "config": {}}],
     }, trigger_payload=dict(CASES["recognition_payload"]))
     assert result["dry_run"] and not result["executed"]
+    assert not result["would_run"] and result["executable_count"] == 0
+    assert result["action_previews"][0]["detail"]
     assert not result["action_previews"][0]["would_execute"]
     assert result["action_previews"][0]["reason_code"] == "unknown_plate_hardware_forbidden"
     assert not await _rows(AutomationRun) and not await _rows(GateCommandRecord)

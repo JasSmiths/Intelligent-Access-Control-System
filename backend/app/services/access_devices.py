@@ -3,7 +3,8 @@ from __future__ import annotations
 import asyncio
 import time
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from functools import lru_cache
@@ -58,11 +59,15 @@ from app.services.access_device_outcomes import (
 )
 from app.services.event_bus import event_bus
 from app.services.integration_effects import HomeAssistantStatus
+from app.services.mutation_context import load_active_admin
 from app.services.settings import RuntimeConfig, get_runtime_config, get_runtime_config_for_session
 from app.services.telemetry import (
+    TELEMETRY_CATEGORY_CRUD,
     TELEMETRY_CATEGORY_INTEGRATIONS,
+    actor_from_user,
     current_trace_id,
     telemetry,
+    write_audit_log,
 )
 
 logger = get_logger(__name__)
@@ -96,6 +101,10 @@ class _DeviceDispatch:
     parent_command_id: str | None
     parent_lease_token: str | None
     entry_precondition: dict[str, Any] | None = None
+
+
+class DeviceScheduleRefused(ValueError):
+    """The current device schedule deliberately prevents a send."""
 
 
 class AccessDeviceService:
@@ -183,6 +192,36 @@ class AccessDeviceService:
     async def preview_device_command(self, device_key: str, action: str) -> dict[str, Any]:
         return await self._configuration.preview_device_command(device_key, action)
 
+    @asynccontextmanager
+    async def _configuration_edit(
+        self, user: User, device: AccessDevice | str, action: Literal["create", "update", "delete", "binding.update"],
+        metadata: dict[str, Any] | None = None,
+    ) -> AsyncIterator[tuple[AsyncSession, User, AccessDevice]]:
+        """One actor, configuration change, response and audit per confirmed step."""
+        async with AsyncSessionLocal.begin() as session:
+            actor = await load_active_admin(session, user.id, auth_version=user.auth_session_version, lock=True)
+            if isinstance(device, AccessDevice):
+                row = device
+                session.add(row)
+            else:
+                # Resolve the public key, then read the bindings after acquiring
+                # the same target lock used by the command journal.
+                target = await session.scalar(select(AccessDevice.id).where(
+                    (AccessDevice.key == device) | (AccessDevice.id == self._uuid_or_none(device))
+                ))
+                if target is None:
+                    raise LookupError("Access device was not found.")
+                await self._journal.assert_configurable(session, target)
+                row = await self._device_row(session, device)
+                if row.id != target:
+                    raise ValueError("The device changed while saving. Refresh and review it.")
+            yield session, actor, row
+            await write_audit_log(
+                session, category=TELEMETRY_CATEGORY_CRUD, action=f"access_device.{action}",
+                actor=actor_from_user(actor), actor_user_id=actor.id,
+                target_entity="AccessDevice", target_id=row.key, target_label=row.name, metadata=metadata,
+            )
+
     async def create_device(self, payload: dict[str, Any], *, user: User) -> AccessDeviceEntity:
         from app.services.schedule_assignments import set_schedule_assignment
 
@@ -192,21 +231,14 @@ class AccessDeviceService:
         key = normalize_access_device_key(str(payload.get("key") or payload.get("name") or ""))
         if not key:
             raise ValueError("Access device key is required.")
-        async with AsyncSessionLocal() as session:
-            row = AccessDevice(
-                key=key,
-                kind=kind,
-                name=str(payload.get("name") or key),
-                enabled=bool(payload.get("enabled", True)),
-                open_for_access=bool(payload.get("open_for_access", True)),
-                sort_order=int(payload.get("sort_order") or 0),
-            )
-            session.add(row)
-            await set_schedule_assignment(
-                session, row, payload.get("schedule_id"), user=user, source="api"
-            )
-            await session.commit()
-            await session.refresh(row, ["provider_bindings"])
+        device = AccessDevice(
+            key=key, kind=kind, name=str(payload.get("name") or key), provider_bindings=[],
+            enabled=bool(payload.get("enabled", True)), open_for_access=bool(payload.get("open_for_access", True)),
+            sort_order=int(payload.get("sort_order") or 0),
+        )
+        async with self._configuration_edit(user, device, "create", {"kind": kind}) as (session, actor, row):
+            await set_schedule_assignment(session, row, payload.get("schedule_id"), user=actor, source="api")
+            await session.flush()
             return self._configuration.entity_from_row(row)
 
     async def update_device(
@@ -214,9 +246,7 @@ class AccessDeviceService:
     ) -> AccessDeviceEntity:
         from app.services.schedule_assignments import set_schedule_assignment
 
-        async with AsyncSessionLocal() as session:
-            row = await self._device_row(session, device_id)
-            await self._journal.assert_configurable(session, row.id)
+        async with self._configuration_edit(user, device_id, "update", {"keys": sorted(payload)}) as (session, actor, row):
             for key in ("name", "kind"):
                 if key in payload:
                     next_value = str(payload[key] or "").strip()
@@ -228,76 +258,39 @@ class AccessDeviceService:
             if "enabled" in payload:
                 row.enabled = bool(payload["enabled"])
             if "schedule_id" in payload:
-                await set_schedule_assignment(
-                    session, row, payload["schedule_id"], user=user, source="api"
-                )
+                await set_schedule_assignment(session, row, payload["schedule_id"], user=actor, source="api")
             if "open_for_access" in payload:
                 row.open_for_access = bool(payload["open_for_access"])
             if "sort_order" in payload:
                 row.sort_order = int(payload["sort_order"] or 0)
-            await session.commit()
-            await session.refresh(row, ["provider_bindings"])
             return self._configuration.entity_from_row(row)
 
-    async def assign_schedule(
-        self,
-        device_id: str,
-        schedule_id: str | None,
-        *,
-        user: User,
-        source: Literal["api"],
-    ) -> AccessDeviceEntity:
-        from app.services.schedule_assignments import set_schedule_assignment
-
-        async with AsyncSessionLocal() as session:
-            row = await self._device_row(session, device_id)
-            await self._journal.assert_configurable(session, row.id)
-            await set_schedule_assignment(session, row, schedule_id, user=user, source=source)
-            await session.commit()
-            await session.refresh(row, ["provider_bindings"])
-            return self._configuration.entity_from_row(row)
-
-    async def delete_device(self, device_id: str) -> None:
-        async with AsyncSessionLocal() as session:
-            row = await self._device_row(session, device_id)
-            await self._journal.assert_configurable(session, row.id)
+    async def delete_device(self, device_id: str, *, user: User) -> None:
+        async with self._configuration_edit(user, device_id, "delete") as (session, _, row):
             await session.delete(row)
-            await session.commit()
 
     async def upsert_binding(
-        self, device_id: str, provider: str, payload: dict[str, Any]
+        self, device_id: str, provider: str, payload: dict[str, Any], *, user: User,
     ) -> AccessDeviceEntity:
-        # Pure policy alone cannot enable a provider: composition must include
-        # both its policy and inert runtime adapter before a supported write.
+        # Require both the provider's policy and its inert runtime adapter.
         get_access_device_provider(provider)
         policy = require_binding_policy(provider)
-        async with AsyncSessionLocal() as session:
-            row = await self._device_row(session, device_id)
-            await self._journal.assert_configurable(session, row.id)
-            binding = next(
-                (item for item in row.provider_bindings if item.provider == provider), None
-            )
-            external_id = str(payload.get("external_id") or "").strip()
+        external_id = str(payload.get("external_id") or "").strip()
+        metadata = {"provider": provider, "configured": bool(external_id)}
+        async with self._configuration_edit(user, device_id, "binding.update", metadata) as (_, _, row):
+            binding = next((item for item in row.provider_bindings if item.provider == provider), None)
             if not external_id:
-                if binding:
-                    await session.delete(binding)
-                    await session.commit()
-                    await session.refresh(row, ["provider_bindings"])
-                    return self._configuration.entity_from_row(row)
-                raise ValueError("Provider external ID is required.")
-            config = policy.validate_config(payload.get("config"))
-            if binding is None:
-                binding = AccessDeviceProviderBinding(
-                    access_device_id=row.id,
-                    provider=provider,
-                    external_id=external_id,
-                )
-                session.add(binding)
-            binding.external_id = external_id
-            binding.enabled = bool(payload.get("enabled", True))
-            binding.config = config
-            await session.commit()
-            await session.refresh(row, ["provider_bindings"])
+                if binding is None:
+                    raise ValueError("Provider external ID is required.")
+                row.provider_bindings.remove(binding)
+            else:
+                config = policy.validate_config(payload.get("config"))
+                if binding is None:
+                    binding = AccessDeviceProviderBinding(provider=provider)
+                    row.provider_bindings.append(binding)
+                binding.external_id = external_id
+                binding.enabled = bool(payload.get("enabled", True))
+                binding.config = config
             return self._configuration.entity_from_row(row)
 
     async def status(self, *, refresh: bool = False) -> dict[str, Any]:
@@ -776,7 +769,7 @@ class AccessDeviceService:
                     for audit in outcome_audits:
                         await self._journal.publish_outcome_hint(audit)
                 except ValueError as exc:
-                    row = await self._journal.finish_without_send(claim, detail=str(exc))
+                    row = await self._record_refusal(claim, exc)
                 result = self._operation_from_record(device, row)
             elif (
                 plan.get("automatic_entry_policy")
@@ -808,6 +801,14 @@ class AccessDeviceService:
         )
         return result
 
+    async def _record_refusal(
+        self, claim: DeviceCommandClaim, error: ValueError | LookupError,
+    ) -> AccessDeviceCommandRecord:
+        return await self._journal.finish_without_send(
+            claim, detail=str(error),
+            reason_code="outside_schedule" if isinstance(error, DeviceScheduleRefused) else None,
+        )
+
     async def _validate_target_dispatch(
         self,
         session: AsyncSession,
@@ -816,7 +817,6 @@ class AccessDeviceService:
         dispatch: _DeviceDispatch,
     ) -> RuntimeConfig:
         from app.services.maintenance_state import assert_hardware_enabled
-        from app.services.mutation_context import load_active_admin
         from app.services.schedules import evaluate_schedule_id
 
         if dispatch.actor_user_id is not None:
@@ -887,7 +887,7 @@ class AccessDeviceService:
                 source=dispatch.schedule_source or device.kind,
             )
             if not schedule.allowed:
-                raise ValueError(schedule.reason or "Outside schedule.")
+                raise DeviceScheduleRefused(schedule.reason or "Outside schedule.")
         return config
 
     async def _begin_target_attempt(
@@ -999,7 +999,7 @@ class AccessDeviceService:
                     )
                     await session.commit()
                 row = (
-                    await self._journal.finish_without_send(claim, detail=str(exc))
+                    await self._record_refusal(claim, exc)
                     if claim.acquired
                     else claim.record
                 )
@@ -1191,7 +1191,7 @@ class AccessDeviceService:
                         device, action, dispatch, provider_name
                     )
                 except ValueError as exc:
-                    row = await self._journal.finish_without_send(dispatch.claim, detail=str(exc))
+                    row = await self._record_refusal(dispatch.claim, exc)
                     return self._operation_from_record(device, row)
                 if not may_send:
                     row = await self._journal.finish_without_send(

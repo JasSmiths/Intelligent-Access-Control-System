@@ -1,4 +1,3 @@
-import React from "react";
 import { waitFor } from "@testing-library/react";
 import { createReadSignals, ReadSignalsContext } from "../lib/readSignals";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";

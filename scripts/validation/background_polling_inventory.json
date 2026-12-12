@@ -112,12 +112,6 @@
       "purpose": "Subscribed state listener reconnects after five seconds; thirty-second state refresh minimum is an on-demand throttle."
     },
     {
-      "path": "backend/app/services/leaderboard_worker.py",
-      "timer_sites": 2,
-      "classification": "durable_work",
-      "purpose": "Durable lane uses committed wake hints and earliest eligible deadline, with sixty-second healthy repair and existing fast outage fallback; active leases retain independent renewal and cleanup."
-    },
-    {
       "path": "backend/app/services/movement_ledger.py",
       "timer_sites": 1,
       "classification": "physical_state",
@@ -274,7 +268,7 @@
       "purpose": "Demand-driven editor/search/save debounce, focus placement or message dismissal retains current feature request and draft lifetimes; no recurring collection polling."
     },
     {
-      "path": "frontend/src/features/missedExitRecovery/MissedExitRecoveryView.tsx",
+      "path": "frontend/src/features/missedExitRecovery/RecoveryAttempts.tsx",
       "timer_sites": 1,
       "classification": "display_interaction",
       "purpose": "One timer for the next approval expiry affecting the active filters or selected attempt, canceled on scope changes and unmount."

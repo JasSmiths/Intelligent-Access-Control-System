@@ -47,7 +47,7 @@ async def test_blank_secret_test_placeholder_retains_current_credential(monkeypa
 
 async def test_route_retains_confirmation_audit_and_redacts_provider_failure(monkeypatch):
     confirmation, audit = AsyncMock(), AsyncMock()
-    monkeypatch.setattr(endpoint, "consume_action_confirmation", confirmation)
+    monkeypatch.setattr(endpoint, "require_confirmed_action", confirmation)
     monkeypatch.setattr(endpoint, "record_audit_log", audit)
     monkeypatch.setattr(endpoint, "test_integration_connection", AsyncMock(side_effect=RuntimeError("private-provider-payload")))
     with pytest.raises(Exception) as error:
