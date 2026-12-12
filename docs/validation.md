@@ -634,8 +634,10 @@ compare complete-history ranking with indexed per-plate latest-row reads.
 [Plate query plans](../scripts/benchmarks/plate_lookup.sql) use a temporary
 2,000-registration table and roll it back. The required
 [prepared-query regression](../scripts/validation/test_plate_lookup_index.py)
-checks the actual worker query with PostgreSQL forced to use a generic prepared
-plan, so repeated requests retain the normalized active-plate index. It writes
+compares the original query, the current exact lookup and the additional
+corroborated-plate lookup on 16 and 2,000 registrations. PostgreSQL uses a
+generic prepared plan to verify the normalized plate index at target scale,
+including inactive registrations. Each case writes
 `plate-generic-plan.json` with the actual compiled query and complete plan,
 including execution/buffer details. These artifacts include the exact harness
 source fingerprint, backend image, dependency lock hashes and Python/package

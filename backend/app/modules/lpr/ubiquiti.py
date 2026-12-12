@@ -189,6 +189,43 @@ def extract_plate_candidates(payload: Any) -> list[str]:
     return _rank_plate_candidates(candidates)
 
 
+def single_plate_event(read: PlateRead) -> tuple[str, str] | None:
+    """Only a single matching Alarm Manager trigger can name the event and camera."""
+    if read.source != UbiquitiLprAdapter.source_name:
+        return None
+    if read.candidate_registration_numbers != (read.registration_number,):
+        return None
+    alarm = read.raw_payload.get("alarm")
+    if "triggers" in read.raw_payload or not isinstance(alarm, dict):
+        return None
+    triggers = alarm.get("triggers")
+    if not isinstance(triggers, list) or len(triggers) != 1:
+        return None
+    trigger = triggers[0]
+    if not isinstance(trigger, dict) or _trigger_registration_number(trigger) != read.registration_number:
+        return None
+    source = trigger.get("sourceEvent")
+    if not isinstance(source, dict):
+        return None
+    event_id, camera = trigger.get("eventId"), source.get("camera")
+    kinds = source.get("smartDetectTypes")
+    if not isinstance(kinds, list) or "licensePlate" not in kinds:
+        return None
+    if not isinstance(event_id, str) or not isinstance(camera, str):
+        return None
+    if source.get("id", event_id) != event_id:
+        return None
+    for record in (read.raw_payload, alarm, trigger, source):
+        if any(record.get(key, event_id) != event_id for key in ("eventId", "event_id")):
+            return None
+        if any(record.get(key, camera) != camera for key in ("cameraId", "camera_id", "camera")):
+            return None
+    value = trigger.get("value")
+    if not isinstance(value, str) or _normalize_plate(value) != read.registration_number:
+        return None
+    return event_id, camera
+
+
 def extract_plate_smart_zone_evidence(
     payload: Any, registration_number: str
 ) -> PlateSmartZoneEvidence:

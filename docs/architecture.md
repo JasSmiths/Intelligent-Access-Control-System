@@ -83,6 +83,14 @@ owner explicitly; vendor modules never construct business services.
    so a denied identity cannot fall through to an unrelated pass. A unique exact
    identity wins. Otherwise the best active match must exceed the configured
    similarity threshold. Equal best identities across any batches are unresolved.
+   For an otherwise unmatched live Alarm Manager read, [plate correction](../backend/app/services/access/plate_correction.py)
+   can corroborate a partial registration against the same Protect event before
+   window membership freezes. Only repeated full readings and an exact, unique
+   directory lookup can change the selected registration. The original webhook,
+   timestamp and gate observation remain intact. The server-owned match records
+   the original plate, the event and camera IDs and the count of distinct frames.
+   A correction keeps the quiet wait and cannot satisfy exact-only recovery.
+   Suppression, fresh authorization and verification still govern the outcome.
 2. [Evidence resolution](../backend/app/services/access/evidence.py) loads
    identity, schedules, movement history, and applicable camera/recovery evidence.
    The pure movement FSM resolves direction, recovery eligibility, conflict and

@@ -26,9 +26,12 @@ from app.services import access_devices as devices_owner, access_device_configur
 from app.services.access_device_commands import AccessDeviceCommandJournal
 from app.services.access_devices import AccessDeviceService
 from app.modules.lpr.base import PlateRead
+from app.modules.lpr.ubiquiti import UbiquitiLprAdapter
+from app.modules.unifi_protect.plate_track import PlateFrame, PlateTrackRequest
 from app.services import access_events as owner
 from app.services.access import hardware, execution, authorization
 from app.services.access.pipeline_contracts import TrustedGateObservation
+from app.services.access.recovery_queue import park_in_session
 from app.services.access.completion_store import AccessCompletionStore
 from app.services.access.activity import activity_detail
 from app.services.access.completion_media import AccessCompletionStages
@@ -38,7 +41,7 @@ from app.services.access.publication_worker import AccessPublicationLane
 from app.services.realtime_contracts import RealtimePublishReceipt
 from app.services.snapshots import get_snapshot_manager
 from access_window_fixture import claimed_window
-from app.services.access.reads import EXTERNAL_ADMISSION_PAYLOAD_KEY, GATE_OBSERVATION_PAYLOAD_KEY
+from app.services.access.reads import EXTERNAL_ADMISSION_PAYLOAD_KEY, GATE_OBSERVATION_PAYLOAD_KEY, KNOWN_VEHICLE_PLATE_MATCH_PAYLOAD_KEY
 from app.services.movement import sessions as movement_sessions_owner
 from app.services.vehicle_visual_detections import VehiclePresenceTracker
 from app.services import movement_reconciliation as reconciliation
@@ -145,8 +148,8 @@ class Harness:
             assert presence and presence.last_event_id == event.id
         self.presence_effects.append(event.id)
 
-    def service(self):
-        service = owner.AccessEventService()
+    def service(self, *, plate_tracks=None):
+        service = owner.AccessEventService(plate_tracks=plate_tracks)
         service._runtime = self.runtime
         return service
 
@@ -246,6 +249,160 @@ async def publish_current():
 async def rows(model):
     async with AsyncSessionLocal() as s:
         return list((await s.scalars(select(model))).all())
+
+
+class SyntheticPlateTrack:
+    def __init__(self):
+        self.request = PlateTrackRequest(str(uuid.uuid4()), "ab" * 12)
+        self.captured_ms = int(datetime.now(UTC).timestamp() * 1000) - 1000
+        self.requests: list[PlateTrackRequest] = []
+
+        self.frames = (
+            PlateFrame("SYN", self.captured_ms - 800), PlateFrame("SYNTH01", self.captured_ms - 400),
+            PlateFrame("SYNTH01", self.captured_ms - 100),
+        )
+
+    async def plate_frames(self, request: PlateTrackRequest, *, deadline: float) -> tuple[PlateFrame, ...]:
+        self.requests.append(request)
+        return self.frames
+
+    def webhook(self, plate="SYN", *, gate="closed", delay_ms=0):
+        trigger = {"key": "license_plate_unknown", "value": plate, "eventId": self.request.event_id,
+                   "sourceEvent": {"camera": self.request.camera_id, "smartDetectTypes": ["licensePlate"]}}
+        observation = UbiquitiLprAdapter().to_plate_read({
+            "timestamp": self.captured_ms + delay_ms, "alarm": {"triggers": [trigger]},
+        })
+        return replace(read(plate, gate=gate, source=observation.source, at=observation.captured_at),
+                       confidence=observation.confidence, raw_payload=observation.raw_payload,
+                       candidate_registration_numbers=observation.candidate_registration_numbers)
+
+
+@pytest.mark.parametrize("accepted,verified", [(True, True), (True, False), (False, False)])
+async def test_protect_partial_entry_uses_normal_admission_and_suppresses_later_exact(h, accepted, verified):
+    person_id, vehicle_id = await resident()
+    h.gate_accepted = accepted
+    h.result_state = GateState.OPENING if verified else GateState.CLOSED
+    track = SyntheticPlateTrack()
+    first = track.webhook()
+    await process(h.service(plate_tracks=track), first)
+    event, = await rows(AccessEvent)
+    ingest, = await rows(LprIngestEvent)
+    assert ingest.registration_number == ingest.normalized_payload["raw_payload"]["alarm"]["triggers"][0]["value"] == "SYN"
+    assert ingest.normalized_payload["candidate_registration_numbers"] == ["SYN"]
+    assert ingest.access_event_id == event.id and event.occurred_at == ingest.captured_at == first.captured_at
+    assert (event.registration_number, event.vehicle_id, event.person_id) == ("SYNTH01", vehicle_id, person_id)
+    assert (event.decision, event.direction) == (AccessDecision.GRANTED, AccessDirection.ENTRY)
+    match = event.raw_payload["best"][KNOWN_VEHICLE_PLATE_MATCH_PAYLOAD_KEY]
+    assert match["detected_registration_number"] == "SYN" and match["protect_track"]["frame_count"] == 2
+    assert match["outcome"] == "corrected" and not match["exact"]
+    assert match["protect_track"]["event_id"] == track.request.event_id
+    saga, = await rows(MovementSagaRecord)
+    presence, = await rows(Presence)
+    assert saga.presence_committed is verified
+    assert presence.state == (PresenceState.PRESENT if verified else PresenceState.EXITED)
+    assert len(h.gate_calls) == 1
+    await process(h.service(plate_tracks=track), track.webhook("SYNTH01", delay_ms=1000))
+    assert track.requests == [track.request]
+    assert len(h.gate_calls) == len(await rows(AccessEvent)) == len(await rows(GateCommandRecord)) == 1
+    assert any(row.state == MovementSagaState.SUPPRESSED for row in await rows(MovementSagaRecord))
+
+
+async def test_protect_partial_at_open_gate_records_resident_departure_without_commands(h):
+    person_id, vehicle_id = await resident(PresenceState.PRESENT)
+    track = SyntheticPlateTrack()
+    await process(h.service(plate_tracks=track), track.webhook(gate="open"))
+    event, = await rows(AccessEvent)
+    presence, = await rows(Presence)
+    assert track.requests == [track.request]
+    assert (event.registration_number, event.vehicle_id, event.person_id) == ("SYNTH01", vehicle_id, person_id)
+    assert (event.decision, event.direction) == (AccessDecision.GRANTED, AccessDirection.EXIT)
+    assert presence.state == PresenceState.EXITED and presence.last_event_id == event.id
+    assert not h.gate_calls and not await rows(GateCommandRecord)
+
+
+async def test_protect_correction_survives_wait_for_an_earlier_resident_check(h):
+    person_id, vehicle_id = await resident()
+    async with claimed_window(read()) as (_, earlier):
+        async with AsyncSessionLocal() as session:
+            await park_in_session(session, earlier, owner_id=person_id, vehicle_id=vehicle_id, phone_epoch=None)
+            await session.commit()
+    track = SyntheticPlateTrack()
+    service = h.service(plate_tracks=track)
+    service._recovery_evidence.discover()
+    await process(service, track.webhook())
+    async with AsyncSessionLocal() as session:
+        pending = await session.scalar(select(LprDebounceWindow).where(
+            LprDebounceWindow.wait_for_recovery == earlier.window_id))
+        assert pending is not None and pending.state == "open"
+        stored = await h.service()._windows.load_in_session(session, pending.id)
+        assert stored.best_read.registration_number == "SYNTH01"
+        match = stored.best_read.raw_payload[KNOWN_VEHICLE_PLATE_MATCH_PAYLOAD_KEY]
+        assert match["detected_registration_number"] == "SYN"
+    assert track.requests == [track.request]
+    assert not h.gate_calls and not await rows(AccessEvent)
+
+
+@pytest.mark.parametrize("case", ["unavailable", "near_match", "conflict", "duplicate_identity"])
+async def test_unresolved_protect_evidence_cannot_supply_entry_authority(h, case):
+    await resident()
+    track = SyntheticPlateTrack()
+    first = track.webhook()
+    if case == "unavailable":
+        track.frames = ()
+    elif case == "near_match":
+        # This full OCR would fuzzily match SYNTH01. A second guess is forbidden.
+        track.frames = (track.frames[0], *(replace(f, plate="SYNTH02") for f in track.frames[1:]))
+    else:
+        async with AsyncSessionLocal() as session:
+            session.add(VisitorPass(visitor_name="Unassigned", expected_time=first.captured_at,
+                                    window_minutes=30, status=VisitorPassStatus.ACTIVE))
+            if case == "conflict":
+                track.frames += (PlateFrame("SYNTH02", track.captured_ms),)
+            else:
+                session.add(Vehicle(registration_number="SYN-TH01", is_active=False))
+            await session.commit()
+    await process(h.service(plate_tracks=track), first)
+    assert track.requests == [track.request]
+    event, = await rows(AccessEvent)
+    presence, = await rows(Presence)
+    assert event.registration_number == "SYN" and event.decision == AccessDecision.DENIED
+    assert event.vehicle_id is None and presence.state == PresenceState.EXITED
+    assert all(row.status == VisitorPassStatus.ACTIVE for row in await rows(VisitorPass))
+    assert not h.gate_calls and not await rows(GateCommandRecord)
+
+
+@pytest.mark.parametrize("case", ["schedule", "inactive", "exact", "visitor"])
+async def test_protect_track_preserves_denials_and_existing_plate_authority(h, case):
+    _, vehicle_id = await resident()
+    track = SyntheticPlateTrack()
+    first = track.webhook("SYNTH01" if case == "exact" else "SYN")
+    if case == "schedule":
+        h.runtime = replace(h.runtime, schedule_default_policy="deny")
+    if case in ("inactive", "visitor"):
+        async with AsyncSessionLocal() as session:
+            if case == "inactive":
+                vehicle = await session.get(Vehicle, vehicle_id)
+                vehicle.is_active = False
+            session.add(VisitorPass(visitor_name="Visitor", number_plate="SYN" if case == "visitor" else None,
+                                    expected_time=first.captured_at, window_minutes=30, status=VisitorPassStatus.ACTIVE))
+            await session.commit()
+    await process(h.service(plate_tracks=track), first)
+    event, = await rows(AccessEvent)
+    presence, = await rows(Presence)
+    if case in ("exact", "visitor"):
+        assert not track.requests and event.registration_number == first.registration_number
+        assert event.decision == AccessDecision.GRANTED and len(h.gate_calls) == 1
+        if case == "visitor":
+            visitor, = await rows(VisitorPass)
+            assert event.vehicle_id is None and visitor.arrival_event_id == event.id
+            assert presence.state == PresenceState.EXITED
+        else:
+            assert event.vehicle_id == vehicle_id and presence.state == PresenceState.PRESENT
+    else:
+        assert track.requests == [track.request] and event.registration_number == "SYNTH01"
+        assert event.decision == AccessDecision.DENIED and presence.state == PresenceState.EXITED
+        assert not h.gate_calls and not await rows(GateCommandRecord)
+        assert all(row.status == VisitorPassStatus.ACTIVE for row in await rows(VisitorPass))
 
 
 @pytest.mark.parametrize('accepted,verified', [(True,True),(False,False),(True,False)])

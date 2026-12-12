@@ -216,6 +216,24 @@ ignores incoming reads and clears queued work without creating access decisions,
 presence or commands from those reads. Suppressed reads outside that boundary
 remain durable and explainable.
 
+A Protect alarm may deliver a partial plate once while the recording continues
+to acquire clearer readings. For an unmatched single-trigger webhook, IACS can
+read the [same detection track](../backend/app/modules/unifi_protect/plate_track.py)
+through the running Protect client. The event ID and camera must agree. The
+track must show the original prefix of at least three characters followed by
+the same longer registration at two or more distinct frame times. The resolver
+checks the full plate by exact lookup only. Conflicting readings or multiple
+matching vehicles leave the identity ambiguous and ineligible for a generic pass.
+Existing matches, plate-specific visitor passes and external admissions retain
+precedence.
+
+The worker releases its database session before the optional read. It budgets
+at most 650 ms within the remaining quiet period, with one recheck after 250 ms
+for incomplete observations. A track can contain at most 512 rows. Missing,
+invalid, late or unavailable evidence leaves the original read in place.
+Timing diagnostics remain independent. This check creates no second webhook,
+does not revisit completed decisions and does not run during historical backfill.
+
 ## Commands, confirmation and evidence
 
 Gate opens use

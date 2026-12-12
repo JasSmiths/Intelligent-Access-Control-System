@@ -5,7 +5,8 @@ from collections.abc import Iterable
 from difflib import SequenceMatcher
 from typing import Literal, TypedDict
 
-from sqlalchemy import func, literal_column
+from sqlalchemy import func, literal_column, select
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import ColumnElement
 
 from app.models import Vehicle
@@ -28,6 +29,17 @@ class PlateMatch(TypedDict):
     similarity: float
     threshold: float
     exact: bool
+
+
+async def exact_plate_match(
+    session: AsyncSession, candidates: tuple[str, ...], threshold: float,
+) -> PlateMatch | None:
+    """Include inactive registrations. Two identities already establish a conflict."""
+    exact = (await session.scalars(
+        select(Vehicle.registration_number)
+        .where(normalized_vehicle_plate().in_(candidates)).limit(2)
+    )).all()
+    return match_candidates(candidates, exact, threshold) if exact else None
 
 
 def fuzzy_registration_pattern(candidates: tuple[str, ...], threshold: float) -> str:

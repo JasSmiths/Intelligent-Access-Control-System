@@ -42,11 +42,12 @@ from app.services.access.pipeline_store import (
     hold_window_in_session,
     preparation_failed_in_session,
 )
+from app.services.access.plate_correction import PlateTracks, correct_unmatched_plate
 from app.services.access.plate_matching import (
     PlateMatch,
+    exact_plate_match,
     fuzzy_registration_pattern,
     match_candidates,
-    normalized_vehicle_plate,
 )
 from app.services.access.read_codec import read_from_ingest
 from app.services.access.reads import (
@@ -128,6 +129,7 @@ from app.services.telemetry import (
     telemetry,
     write_audit_log,
 )
+from app.services.unifi_protect import get_unifi_protect_service
 from app.services.visitor_passes import get_visitor_pass_service
 
 logger = get_logger(__name__)
@@ -149,7 +151,10 @@ class AccessEventService:
     policy, durable execution and optional enrichment to the access owners.
     """
 
-    def __init__(self, *, wake: WorkWake | None = None) -> None:
+    def __init__(
+        self, *, wake: WorkWake | None = None, plate_tracks: PlateTracks | None = None,
+    ) -> None:
+        self._plate_tracks = plate_tracks
         self._wake = wake if wake is not None else work_wake(WorkTopic.LPR)
         self._recovery_evidence = RecoveryEvidenceLane(self._wake.set)
         self._discover_parked = False
@@ -700,20 +705,24 @@ class AccessEventService:
         suppression = None
         if reason is None and await self._suppress_by_live_lpr_zone_filter(read):
             reason = LPR_ZONE_FILTER_SUPPRESSION_REASON
+        runtime = self._runtime or await get_runtime_config()
         if reason is None and not malfunction:
             reason = await self._exact_resolution_suppression_reason(read)
-            if reason is None:
-                if not known:
-                    read = await self._read_with_external_admission_match(read)
-                if not _external_admission_from_read(read):
-                    suppression = await self._movement_sessions.suppression_for_read(
-                        read, runtime=self._runtime
-                    )
-                    reason = suppression.reason if suppression is not None else None
+            if reason is None and not known:
+                read = await self._read_with_external_admission_match(read)
         external = _external_admission_from_read(read)
+        if reason is None and not malfunction and not external:
+            if not known and self._plate_tracks is not None:
+                read = await correct_unmatched_plate(read, self._plate_tracks, runtime)
+                if _known_vehicle_plate_match_from_read(read):
+                    # Persist a correction before waiting for related recovery.
+                    # Deferring the original ingest would lose the correction.
+                    reason = await self._exact_resolution_suppression_reason(read)
+            if reason is None:
+                suppression = await self._movement_sessions.suppression_for_read(read, runtime=runtime)
+                reason = suppression.reason if suppression is not None else None
         if reason is None and not _known_vehicle_plate_match_from_read(read) and not external:
             read = await self._read_with_visitor_pass_departure_match(read)
-        runtime = self._runtime or await get_runtime_config()
         async with access_session(AsyncSessionLocal) as session:
             await assert_ingest_in_session(session, claim)
             if reason is None and await self._windows.suppress_after_visitor_resolution_in_session(
@@ -909,13 +918,9 @@ class AccessEventService:
         if not candidates:
             return None
         async with access_session(AsyncSessionLocal) as session:
-            # Two separate matches are sufficient to establish ambiguity.
-            exact = (await session.scalars(
-                select(Vehicle.registration_number)
-                .where(normalized_vehicle_plate().in_(candidates)).limit(2)
-            )).all()
+            exact = await exact_plate_match(session, candidates, threshold)
             if exact:
-                return match_candidates(candidates, exact, threshold)
+                return exact
             query = select(Vehicle.registration_number).where(Vehicle.is_active.is_(True))
             pattern = fuzzy_registration_pattern(candidates, threshold)
             if pattern:
@@ -1196,4 +1201,4 @@ def _datetime_delta_ms(end: datetime, start: datetime) -> float:
 
 @lru_cache
 def get_access_event_service() -> AccessEventService:
-    return AccessEventService()
+    return AccessEventService(plate_tracks=get_unifi_protect_service())

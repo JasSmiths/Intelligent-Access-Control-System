@@ -6,6 +6,7 @@ from contextvars import ContextVar
 from dataclasses import asdict
 from datetime import UTC, datetime
 from functools import lru_cache
+from math import isfinite
 from time import monotonic
 from typing import Any, TypeVar
 
@@ -37,6 +38,7 @@ from app.modules.unifi_protect.client import (
     subscribe_unifi_protect,
     websocket_message_payload,
 )
+from app.modules.unifi_protect.plate_track import PlateFrame, PlateTrackRequest, read_plate_frames
 from app.services.event_bus import event_bus
 from app.services.lpr_timing import (
     extract_unifi_protect_lpr_observations,
@@ -362,6 +364,38 @@ class UnifiProtectIntegrationService:
 
     async def event_lpr_track(self, event_id: str) -> dict[str, Any]:
         return await self._run_current(lambda api: self._event_lpr_track(api, event_id))
+
+    async def plate_frames(
+        self, request: PlateTrackRequest, *, deadline: float
+    ) -> tuple[PlateFrame, ...]:
+        """Optional live evidence may only use the already running provider."""
+        # Snapshot and recheck without yielding. Operations owns actual SDK
+        # completion and rechecks admission before starting its child.
+        api, operations, generation = self._api, self._operations, self._provider_generation
+        if (
+            self._stopped
+            or self._stopping
+            or api is None
+            or operations is None
+            or not isfinite(deadline)
+        ):
+            return ()
+        try:
+            frames = await operations.run(
+                lambda: read_plate_frames(api, request, deadline=deadline), deadline=deadline
+            )
+        except Exception:  # noqa: BLE001 - Optional SDK evidence must never fail webhook processing.
+            return ()
+        if (
+            self._stopped
+            or self._stopping
+            or self._api is not api
+            or self._operations is not operations
+            or self._provider_generation != generation
+            or asyncio.get_running_loop().time() >= deadline
+        ):
+            return ()
+        return frames
 
     async def _event_lpr_track(self, api: Any, event_id: str) -> dict[str, Any]:
         event = None
