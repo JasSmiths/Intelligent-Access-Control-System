@@ -1,8 +1,8 @@
 import { isNotificationChannelType } from "../../api/generated/workflows";
-import { Camera, CircleDot, Clock3, DoorOpen, Plus, Save, Send, Trash2, Volume2 } from "lucide-react";
+import { Camera, CircleDot, Clock3, DoorOpen, Plus, Save, Send, Trash2, UsersRound, Volume2 } from "lucide-react";
 import React from "react";
 import { useDirectoryOptions } from "../directory/reads";
-import { DirectoryPagination } from "../directory/DirectoryPagination";
+import { DirectorySelect } from "../directory/DirectorySelect";
 import type { NotificationTriggerOption, Schedule, UnifiProtectCamera } from "../../api/types";
 import type { NotificationAction, NotificationActionableOption, NotificationCondition, NotificationGateMalfunctionStageOption, NotificationIntegration, NotificationRule, NotificationVariable, PresenceConditionMode } from "../../api/workflows";
 import { notificationEventLabel, titleCase } from "../../lib/format";
@@ -62,8 +62,8 @@ export function NotificationWorkflowEditor({
   const isGateMalfunctionWorkflow = rule.trigger_event === "gate_malfunction";
   return (
     <div className="workflow-editor-modal-grid">
-      <div className="workflow-editor-column">
-        <section className="notification-editor-panel workflow-builder-panel">
+      <section className="notification-editor-panel workflow-editor-column">
+        <div className="workflow-builder-panel">
           <div className="notification-editor-header workflow-editor-header">
             <div>
               <span className="eyebrow">Name</span>
@@ -145,20 +145,20 @@ export function NotificationWorkflowEditor({
             </WorkflowBlock>
           </div>
 
-          <div className="modal-actions workflow-editor-footer">
-            {feedback ? <div className={`notification-feedback workflow-editor-feedback ${feedback.tone}`} role="status">{feedback.text}</div> : null}
-            <button className="secondary-button" onClick={onSendTest} disabled={testing} type="button">
-              <Send size={15} /> {testing ? "Sending..." : "Send Test"}
-            </button>
-            <button className="secondary-button" onClick={onCancel} type="button">
-              Cancel
-            </button>
-            <button className="primary-button" onClick={onSave} disabled={saving} type="button">
-              <Save size={15} /> {saving ? "Saving..." : "Save"}
-            </button>
-          </div>
-        </section>
-      </div>
+        </div>
+        <div className="modal-actions workflow-editor-footer">
+          {feedback ? <div className={`notification-feedback workflow-editor-feedback ${feedback.tone}`} role="status">{feedback.text}</div> : null}
+          <button className="secondary-button" onClick={onSendTest} disabled={testing} type="button">
+            <Send size={15} /> {testing ? "Sending..." : "Send Test"}
+          </button>
+          <button className="secondary-button" onClick={onCancel} type="button">
+            Cancel
+          </button>
+          <button className="primary-button" onClick={onSave} disabled={saving} type="button">
+            <Save size={15} /> {saving ? "Saving..." : "Save"}
+          </button>
+        </div>
+      </section>
       <div id="workflow-preview" className="workflow-preview-wrapper"><NotificationLivePreviewPanel actions={previewActions} integrations={integrations} /></div>
     </div>
   );
@@ -175,46 +175,45 @@ function NotificationConditionCard({
   onChange: (condition: NotificationCondition) => void;
   onRemove: () => void;
 }) {
+  const controlId = React.useId();
   const personOptions = useDirectoryOptions("people", condition.person_id ? [condition.person_id] : [], condition.type === "presence" && condition.mode === "person_home");
   return (
     <article className="workflow-condition-card">
       <div className="workflow-card-title">
-        <Clock3 size={16} />
-        <strong>{condition.type === "schedule" ? "Schedule" : "Presence"}</strong>
+        {condition.type === "schedule" ? <Clock3 size={16} /> : <UsersRound size={16} />}
+        <label htmlFor={controlId}><strong>{condition.type === "schedule" ? "Schedule" : "Presence"}</strong></label>
         <button className="icon-button danger" onClick={onRemove} type="button" aria-label="Remove condition">
           <Trash2 size={14} />
         </button>
       </div>
       {condition.type === "schedule" ? (
-        <label className="field compact-field">
-          <span>Schedule</span>
-          <select value={condition.schedule_id ?? ""} onChange={(event) => onChange({ ...condition, schedule_id: event.target.value })}>
+        <div className="field">
+          <select id={controlId} value={condition.schedule_id ?? ""} onChange={(event) => onChange({ ...condition, schedule_id: event.target.value })}>
             <option value="">Select schedule</option>
             {schedules.map((schedule) => <option key={schedule.id} value={schedule.id}>{schedule.name}</option>)}
           </select>
-        </label>
+        </div>
       ) : (
-        <div className="field-grid compact-field-grid">
-          <label className="field compact-field">
-            <span>Presence</span>
-            <select value={condition.mode ?? "someone_home"} onChange={(event) => onChange({ ...condition, mode: event.target.value as PresenceConditionMode })}>
+        <>
+          <div className="field">
+            <select id={controlId} value={condition.mode ?? "someone_home"} onChange={(event) => onChange({ ...condition, mode: event.target.value as PresenceConditionMode })}>
               <option value="no_one_home">No one is home</option>
               <option value="someone_home">Someone is home</option>
               <option value="person_home">Specific person is home</option>
             </select>
-          </label>
+          </div>
           {condition.mode === "person_home" ? (
-            <label className="field compact-field">
-              <span>Person</span>
-              <input aria-label="Search condition person" placeholder="Search people" value={personOptions.query} onChange={(event) => personOptions.setQuery(event.target.value)} />
-              <DirectoryPagination page={personOptions} />
-              <select aria-label="Person" value={condition.person_id ?? ""} onChange={(event) => onChange({ ...condition, person_id: event.target.value })}>
-                <option value="">Select person</option>
-                {personOptions.items.map((person) => <option key={person.id} value={person.id}>{person.display_name}</option>)}
-              </select>
-            </label>
+            <DirectorySelect
+              kind="people"
+              page={personOptions}
+              label="Person"
+              searchLabel="Search condition person"
+              emptyLabel="Select person"
+              value={condition.person_id ?? ""}
+              onChange={id => onChange({ ...condition, person_id: id })}
+            />
           ) : null}
-        </div>
+        </>
       )}
     </article>
   );

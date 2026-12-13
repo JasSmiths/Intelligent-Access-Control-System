@@ -1,14 +1,29 @@
 .global-search-trigger {
+  container: global-search / inline-size;
+  width: min(400px, 42vw);
   justify-content: flex-start;
   text-align: left;
 }
 
-.global-search-trigger span {
+.global-search-trigger > span {
   min-width: 0;
   overflow: hidden;
   color: var(--muted);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+@container global-search (max-width: 198px) {
+  .global-search-trigger kbd { display: none; }
+}
+
+@container global-search (max-width: 138px) {
+  .global-search-trigger .search-detail { display: none; }
+}
+
+@container global-search (max-width: 76px) {
+  .global-search-trigger > span { display: none; }
+  .global-search-trigger > svg { margin-inline: auto; }
 }
 
 .search-palette-backdrop {
@@ -27,6 +42,7 @@
 }
 
 .search-palette {
+  container: palette / inline-size;
   width: min(820px, 100%);
   min-height: 0;
   max-height: min(720px, 100%);
@@ -50,6 +66,10 @@
   color: var(--muted);
 }
 
+@container palette (max-width: 260px) {
+  .search-palette-input-shell > svg { display: none; }
+}
+
 .search-palette-input-stack {
   position: relative;
   flex: 1 1 auto;
@@ -58,6 +78,7 @@
 
 .search-palette-input-stack input {
   width: 100%;
+  min-height: var(--control-height);
   min-width: 0;
   border: 0;
   outline: 0;

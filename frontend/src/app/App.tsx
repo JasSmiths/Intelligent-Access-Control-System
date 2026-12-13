@@ -3,6 +3,7 @@ import { DraftsContext, whenLeaveAllowed } from "../ui/useEditorDismiss";
 import { createReadSignals, ReadSignalsContext } from "../lib/readSignals";
 import { LoadingState } from "../ui/primitives";
 import { useModalFocus } from "../ui/useModalFocus";
+import { useMenuFocus } from "../ui/useMenuFocus";
 import { Bell, ChevronDown, Loader2, LogOut, Menu, RefreshCcw, Search, ShieldCheck, X } from "lucide-react";
 import React from "react";
 import { api } from "../api/client";
@@ -66,14 +67,8 @@ export function App() {
   const alertsTrayRef = React.useRef<HTMLDivElement | null>(null);
   const profileMenuRef = React.useRef<HTMLDivElement | null>(null);
   const profileButtonRef = React.useRef<HTMLButtonElement | null>(null);
-  useModalFocus(sidebarRef, isMobileNavigation && mobileNavOpen, () => {
-    if (profileMenuOpen) {
-      setProfileMenuOpen(false);
-      profileButtonRef.current?.focus({ preventScroll: true });
-    } else {
-      setMobileNavOpen(false);
-    }
-  });
+  useModalFocus(sidebarRef, isMobileNavigation && mobileNavOpen, () => setMobileNavOpen(false));
+  useMenuFocus(profileMenuOpen, profileMenuRef, profileButtonRef, () => setProfileMenuOpen(false));
   const setRealtimeStatus = React.useCallback((status: RealtimeConnectionStatus, detail: string) => {
     setRealtimeConnection((current) => current.status === status && current.detail === detail ? current : realtimeStatus(status, detail));
   }, []);
@@ -296,27 +291,6 @@ export function App() {
       window.removeEventListener("pointerdown", onPointerDown);
     };
   }, [alertsOpen]);
-  React.useEffect(() => {
-    if (!profileMenuOpen) return undefined;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        setProfileMenuOpen(false);
-        profileButtonRef.current?.focus();
-      }
-    };
-    const onPointerDown = (event: PointerEvent) => {
-      const target = event.target;
-      if (!(target instanceof Node)) return;
-      if (profileMenuRef.current?.contains(target) || profileButtonRef.current?.contains(target)) return;
-      setProfileMenuOpen(false);
-    };
-    window.addEventListener("keydown", onKeyDown);
-    window.addEventListener("pointerdown", onPointerDown);
-    return () => {
-      window.removeEventListener("keydown", onKeyDown);
-      window.removeEventListener("pointerdown", onPointerDown);
-    };
-  }, [profileMenuOpen]);
   if (!authStatus) {
     return <AuthLoading />;
   }
@@ -424,12 +398,13 @@ export function App() {
               <ChevronDown size={16} />
             </button>
             {profileMenuOpen ? (
-              <div className="profile-menu" id="profile-menu" ref={profileMenuRef} role="menu">
+              <div className="profile-menu" id="profile-menu" ref={profileMenuRef} role="menu" aria-label="Account" tabIndex={-1}>
                 <button
                   className="profile-menu-item danger"
                   disabled={loggingOut}
                   onClick={() => whenLeaveAllowed(canLeave(), () => void handleLogout())}
                   role="menuitem"
+                  tabIndex={-1}
                   type="button"
                 >
                   {loggingOut ? <Loader2 className="spin" size={16} /> : <LogOut size={16} />}
@@ -465,7 +440,7 @@ export function App() {
               type="button"
             >
               <Search size={16} />
-              <span>Search anything…</span><kbd aria-hidden="true">⌘ K</kbd>
+              <span>Search<span className="search-detail"> anything…</span></span><kbd aria-hidden="true">⌘ K</kbd>
             </button>
             <div className="alert-tray-shell">
               <button

@@ -335,7 +335,9 @@ class UnifiProtectRuntime:
                     track,
                     context=context.timing,
                     event_id=context.event_id,
-                    received_at=context.received_at,
+                    # The context keeps the callback time. Measure availability
+                    # after the queue, retries and successful track request.
+                    received_at=datetime.now(UTC),
                     probe_attempt=attempt,
                 )
             )

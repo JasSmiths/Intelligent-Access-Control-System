@@ -2,6 +2,7 @@ import React from "react";
 import { DoorClosed, DoorOpen, Warehouse } from "lucide-react";
 import { Badge } from "../../ui/primitives";
 import { titleCase } from "../../lib/format";
+import { useAnchoredTooltip } from "../../ui/useAnchoredTooltip";
 import { useModalFocus } from "../../ui/useModalFocus";
 import { useModalClose } from "../../ui/useModalClose";
 import type { DoorCommandAction } from "./types";
@@ -132,20 +133,13 @@ export function PresenceStat({
   trend: string;
   tone: "green" | "blue" | "gray";
 }) {
-  const tooltipId = React.useId();
-  const [tooltipOpen, setTooltipOpen] = React.useState(false);
+  const preview = useAnchoredTooltip<HTMLDivElement>(Boolean(tooltip));
 
   return (
     <div
-      aria-describedby={tooltip ? tooltipId : undefined}
+      {...(tooltip ? preview.trigger : {})}
       aria-label={tooltip ? tooltipLabel : undefined}
-      className={`presence-stat${tooltip ? " has-tooltip" : ""}${tooltipOpen ? " tooltip-open" : ""}`}
-      onBlur={tooltip ? () => setTooltipOpen(false) : undefined}
-      onClick={tooltip ? () => setTooltipOpen(true) : undefined}
-      onKeyDown={tooltip ? (event) => {
-        if (event.key === "Escape") setTooltipOpen(false);
-      } : undefined}
-      onMouseLeave={tooltip ? () => setTooltipOpen(false) : undefined}
+      className={`presence-stat${tooltip ? " has-tooltip" : ""}${preview.open ? " tooltip-open" : ""}`}
       tabIndex={tooltip ? 0 : undefined}
     >
       {badge ? <em className="presence-stat-pill">{badge}</em> : null}
@@ -153,11 +147,7 @@ export function PresenceStat({
       <strong className={tone}>{value}</strong>
       <small>{trend}</small>
       {tooltip ? (
-        <div
-          className="iacs-tooltip expected-presence-tooltip bottom"
-          id={tooltipId}
-          role="tooltip"
-        >
+        <div {...preview.tooltip} className="iacs-tooltip expected-presence-tooltip">
           {tooltip}
         </div>
       ) : null}

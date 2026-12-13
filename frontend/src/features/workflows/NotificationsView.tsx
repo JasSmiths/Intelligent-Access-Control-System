@@ -4,7 +4,8 @@ import { useModalClose } from "../../ui/useModalClose";
 import { useModalFocus } from "../../ui/useModalFocus";
 import { useDiscardConfirmation, useEditorDismiss } from "../../ui/useEditorDismiss";
 import { useConfirm } from "../../ui/useConfirm";
-import { Bell, Plus, Split, X } from "lucide-react";
+import { Bell, Plus } from "lucide-react";
+import { WorkflowEditorHeader } from "./WorkflowEditorHeader";
 import React from "react";
 import { NotificationRunHistory } from "./NotificationRunHistory";
 import type { UserAccount } from "../../api/types";
@@ -12,7 +13,7 @@ import type { NotificationRule, NotificationTriggerGroup } from "../../api/workf
 import { workflowApi } from "../../api/workflows";
 import { notificationEventLabel } from "../../lib/format";
 import { ErrorState, LoadingState, Toolbar } from "../../ui/primitives";
-import { NotificationConfigChip, WorkflowRuleList, WorkflowStatusFilters } from "./components";
+import { WorkflowSummary, WorkflowRuleList, WorkflowStatusFilters } from "./components";
 import { useNotificationCameras, usePendingWorkflowIds, useTransientRuleStatusFeedback, useWorkflowData, useWorkflowRuleFilters } from "./hooks";
 import type { NotificationStatusFilter, WorkflowFeedback, WorkflowRuleStatusFeedback } from "./model";
 import { draftId } from "./model";
@@ -33,7 +34,11 @@ export function NotificationsView({ currentUser }: { currentUser: UserAccount })
   const modalRef = React.useRef<HTMLDivElement>(null);
   const baseline = React.useRef("");
   const lifetime = useEditorLifetime(draft?.id);
-  const finishClose = useModalClose(modalRef, () => { setDraft(null); setModal(null); });
+  const finishClose = useModalClose(modalRef, () => {
+    setDraft(null);
+    setModal(null);
+    setPreviewOpen(false);
+  });
   const closeDraft = () => { lifetime.dispose(); setTesting(false); return finishClose(); };
   const dismissDraft = useEditorDismiss(closeDraft, Boolean(draft) && JSON.stringify(draft) !== baseline.current, saving, "notification changes");
   const askConfirm = useConfirm();
@@ -74,8 +79,6 @@ export function NotificationsView({ currentUser }: { currentUser: UserAccount })
   const previewActions = activeDraft
     ? renderWorkflowPreview(activeDraft.actions, previewContext, activeDraft.trigger_event, gateMalfunctionStageOptions)
     : [];
-
-
 
   const selectRule = (rule: NotificationRule) => {
     const next = cloneNotificationRule(rule);
@@ -230,7 +233,7 @@ export function NotificationsView({ currentUser }: { currentUser: UserAccount })
   return (
     <section className="view-stack notifications-page workflow-notifications-page">
       <Toolbar title="Notifications" count={rules.length} icon={Bell}>
-        <button className="secondary-button" onClick={addWorkflow} type="button">
+        <button className="primary-button" onClick={addWorkflow} type="button">
           <Plus size={15} /> Add Notification
         </button>
       </Toolbar>
@@ -251,6 +254,7 @@ export function NotificationsView({ currentUser }: { currentUser: UserAccount })
         statusFilter={statusFilter}
         totalRuleCount={rules.length}
         triggerGroups={triggerGroups}
+        triggerLabel={value => notificationEventLabel(value, triggerByValue)}
         ruleStatusFeedback={ruleStatusFeedback}
         togglingRuleIds={togglingRuleIds}
         onDelete={deleteRule}
@@ -309,15 +313,13 @@ export function NotificationsView({ currentUser }: { currentUser: UserAccount })
                   />
                 ) : (
                   <>
-                    <div className="modal-header">
-                      <div>
-                        <h2 id="workflow-editor-title">{activeDraft.id.startsWith("draft-") ? "Add Notification" : "Edit Notification"}</h2>
-                        <p>Build the trigger, conditions, and delivery actions for this workflow.</p>
-                      </div>
-                      <div className="workflow-header-actions"><button className="secondary-button workflow-preview-toggle" aria-expanded={previewOpen} aria-controls="workflow-preview" onClick={() => setPreviewOpen((open) => !open)} type="button">Preview</button><button className="icon-button" onClick={requestClose} type="button" aria-label="Close notification editor">
-                        <X size={16} />
-                      </button></div>
-                    </div>
+                    <WorkflowEditorHeader
+                      kind="notification"
+                      creating={activeDraft.id.startsWith("draft-")}
+                      previewOpen={previewOpen}
+                      onTogglePreview={() => setPreviewOpen(open => !open)}
+                      onClose={requestClose}
+                    />
                     <NotificationWorkflowEditor
                       cameras={cameras}
                       feedback={feedback}
@@ -367,9 +369,11 @@ export function NotificationsView({ currentUser }: { currentUser: UserAccount })
 }
 
 function NotificationWorkflowList({
-  activeId, rules, ruleStatusFeedback, statusFilter, totalRuleCount, triggerGroups, onDelete, onDuplicate, onSelect, onToggleActive, togglingRuleIds
+  activeId, rules, ruleStatusFeedback, statusFilter, totalRuleCount, triggerGroups, triggerLabel, onDelete, onDuplicate, onSelect, onToggleActive, togglingRuleIds
 }: {
-  activeId: string; rules: NotificationRule[]; ruleStatusFeedback: WorkflowRuleStatusFeedback | null; statusFilter: NotificationStatusFilter; totalRuleCount: number; triggerGroups: NotificationTriggerGroup[]; onDelete: (rule: NotificationRule) => void | Promise<void>; onDuplicate: (rule: NotificationRule) => void | Promise<void>; onSelect: (rule: NotificationRule) => void; onToggleActive: (rule: NotificationRule, isActive: boolean) => void | Promise<void>; togglingRuleIds: Set<string>;
+  activeId: string; rules: NotificationRule[]; ruleStatusFeedback: WorkflowRuleStatusFeedback | null; statusFilter: NotificationStatusFilter; totalRuleCount: number; triggerGroups: NotificationTriggerGroup[];
+  triggerLabel: (value: string) => string;
+  onDelete: (rule: NotificationRule) => void | Promise<void>; onDuplicate: (rule: NotificationRule) => void | Promise<void>; onSelect: (rule: NotificationRule) => void; onToggleActive: (rule: NotificationRule, isActive: boolean) => void | Promise<void>; togglingRuleIds: Set<string>;
 }) {
   const groupedRules = React.useMemo(() => groupNotificationRulesByTriggerCategory(rules, triggerGroups), [rules, triggerGroups]);
   return (
@@ -378,7 +382,13 @@ function NotificationWorkflowList({
       ariaLabel="Notification workflows"
       groupedRules={groupedRules}
       kind="notification"
-      renderConfigChips={(rule) => (<><span className="workflow-flow-summary">When {notificationEventLabel(rule.trigger_event)} → {rule.actions.map((action) => notificationActionLabel(action.type)).join(", ") || "no action"}</span><NotificationConfigChip count={rule.conditions.length} icon={Split} label="Conditions" /></>)}
+      renderConfigChips={rule => (
+        <WorkflowSummary
+          triggers={[triggerLabel(rule.trigger_event)]}
+          actions={rule.actions.map(action => notificationActionLabel(action.type))}
+          conditions={rule.conditions.length}
+        />
+      )}
       ruleStatusFeedback={ruleStatusFeedback}
       statusFilter={statusFilter}
       summaryAriaLabel="Workflow summary"

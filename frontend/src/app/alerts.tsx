@@ -15,7 +15,7 @@ export const AlertTray = React.forwardRef<HTMLDivElement, {
       <div className="alert-tray-header">
         <div>
           <strong>Alerts</strong>
-          <span>{alertCount ? `${alertCount} actionable alert${alertCount === 1 ? "" : "s"}` : "No actionable alerts"}</span>
+          {alertCount > 0 && <span>{alertCount} actionable alert{alertCount === 1 ? "" : "s"}</span>}
         </div>
         <button className="icon-button" onClick={() => onRefresh().catch(() => undefined)} type="button" aria-label="Refresh alerts">
           <RefreshCcw size={15} />

@@ -101,22 +101,19 @@ export function IntegrationsView({ currentUser }: { currentUser: UserAccount }) 
   return (
     <section className="view-stack integrations-page">
       <Toolbar title="API & Integrations" count={tiles.length} icon={PlugZap} />
-      <p className="integration-state-note">Configured means credentials or a service address are saved. Connected means a status read verified the connection.</p>
+      <p className="settings-note">Configured means credentials or a service address are saved. Connected means a status read verified the connection.</p>
       {settingsError ? <div className="error-banner" role="alert">Configuration unavailable: {settingsError}</div> : null}
       <div className="integration-category-stack">
         {groupedTiles.map((category) => (
           <section className="integration-category" key={category.key}>
             <div className="integration-category-header">
               <div className="integration-category-title">
-                <strong>{category.label}</strong>
-                <span>{category.description}</span>
+                <h3>{category.label}<Badge tone="gray">{category.tiles.length}</Badge></h3>
+                <p>{category.description}</p>
               </div>
-              <div className="integration-category-actions">
-                {category.key === "ai" ? (
-                  <CameraAnalysisSetting currentUser={currentUser} loading={loading} values={values} onChanged={reload} />
-                ) : null}
-                <Badge tone="gray">{category.tiles.length}</Badge>
-              </div>
+              {category.key === "ai" ? (
+                <CameraAnalysisSetting currentUser={currentUser} loading={loading} values={values} onChanged={reload} />
+              ) : null}
             </div>
             <div className="integration-tile-grid">
               {category.tiles.map((tile) => {

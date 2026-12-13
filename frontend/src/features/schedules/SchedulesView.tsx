@@ -161,7 +161,7 @@ export function SchedulesView({ query }: { query: string }) {
               </div>
               <div className="schedule-card-copy">
                 <strong>{schedule.name}</strong>
-                <span>{schedule.description || scheduleSummary(schedule.time_blocks)}</span>
+                {schedule.description && <span>{schedule.description}</span>}
               </div>
               <Badge tone={scheduleHasBlocks(schedule.time_blocks) ? "green" : "amber"}>
                 {scheduleSummary(schedule.time_blocks)}

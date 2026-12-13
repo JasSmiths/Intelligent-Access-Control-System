@@ -13,6 +13,7 @@ import { confirmedPost } from "../api/confirmed";
 
 import { activeManagedCovers, displayUserName, isActionableAlert, titleCase } from "../lib/format";
 
+import { TooltipGroup } from "../ui/useAnchoredTooltip";
 import { Badge, EmptyState, PanelHeader } from "../ui/primitives";
 import type { Anomaly, IntegrationStatus, MaintenanceStatus, NavigateToView, UserAccount } from "../api/types";
 
@@ -229,7 +230,7 @@ function DashboardSession({
 
         <div className="card presence-summary-card">
           <PanelHeader title="Presence" action="People" onAction={() => navigateToView("people")} />
-          <div className="presence-stats">
+          <TooltipGroup className="presence-stats">
             <PresenceStat
               label="Inside Now"
               tooltip={(
@@ -280,7 +281,7 @@ function DashboardSession({
               trend="events"
               tone="gray"
             />
-          </div>
+          </TooltipGroup>
           <div className="presence-bar" aria-label="Presence mix">
             <span className="residents" style={{ width: `${presenceSegmentWidth(present, presenceCounts.total)}%` }} />
             <span className="staff" style={{ width: `${presenceSegmentWidth(exited, presenceCounts.total)}%` }} />

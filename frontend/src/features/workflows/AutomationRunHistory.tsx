@@ -67,17 +67,17 @@ function RunHistorySession({ rules }: { rules: AutomationRule[] }) {
     void refresh().catch(() => undefined);
   };
 
-  return <section className="card" aria-label="Automation run history">
+  return <section className="card run-history" aria-label="Automation run history">
     <div className="panel-header"><h2>Run history</h2><button className="secondary-button" type="button" onClick={() => load()}>Refresh run history</button></div>
     <p>Recorded attempts and outcomes. Opening a result does not run its actions again.</p>
     {error ? <p role="alert">{error}{runs.length ? " Displayed results may be older." : ""}</p> : null}
     {loading ? <LoadingState compact label="Loading run history…" /> : null}
     {!runs.length && !loading && !error ? <p>No automation runs are available.</p> : null}
-    <ul className="settings-list">
+    <ul className="run-records">
       {runs.map((run) => {
         const status = runStatus(run);
         const label = rules.find((rule) => rule.id === run.rule_id)?.name || "Automation run";
-        return <li key={run.id}>
+        return <li className="run-record-title" key={run.id}>
           <button className="secondary-button" type="button" onClick={() => setSelected(run.id)} aria-label={`Inspect ${label} ${run.id}`}>{label}</button>
           <Badge tone={status.tone}>{status.label}</Badge>
           {run.started_at ? <time dateTime={run.started_at}>{formatDate(run.started_at)}</time> : null}
@@ -106,7 +106,7 @@ function RunInspection({ runId, onClose }: { runId: string; onClose: () => void 
     }
   }, [runId]);
   const refresh = useCoordinatedRead(read, automationRunEventMatches);
-  return <section aria-label="Selected automation run">
+  return <section className="run-inspection" aria-label="Selected automation run">
     <div className="panel-header"><h3>Run result</h3><button className="secondary-button" type="button" onClick={onClose}>Close run result</button></div>
     {error ? <p role="alert">{error} This does not establish whether any action was sent. Do not repeat an uncertain action.</p> : !run ? <LoadingState compact label="Loading run result…" /> : <AutomationRunDetails run={run} />}
     <button className="secondary-button" type="button" onClick={() => void refresh().catch(() => undefined)}>Refresh run result</button>
@@ -115,13 +115,13 @@ function RunInspection({ runId, onClose }: { runId: string; onClose: () => void 
 
 export function AutomationRunDetails({ run }: { run: AutomationRun }) {
   const status = runStatus(run);
-  return <div>
+  return <div className="run-details">
     <Badge tone={status.tone}>{status.label}</Badge>
     {run.review_reason ? <p>{titleCase(run.review_reason.replaceAll("_", " "))}</p> : null}
     <p>{run.actor} · {run.source} · {run.trigger_key}</p>
     {run.error && run.error !== run.review_reason ? <p>{run.error}</p> : null}
     {!run.action_states.length ? <p>Checkpoint details are unavailable for this run. No action outcome is inferred.</p> : null}
-    <ol>
+    <ol className="run-records">
       {run.action_states.map((action, position) => {
         const id = text(action.id);
         const result = id ? run.action_results.find((item) => item?.id === id) : undefined;

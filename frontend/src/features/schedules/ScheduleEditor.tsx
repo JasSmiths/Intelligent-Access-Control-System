@@ -88,7 +88,7 @@ export function ScheduleEditor({
               <span>Description</span>
               <textarea value={form.description} onChange={(event) => update("description", event.target.value)} />
             </label>
-            <ScheduleDependencyPanel key={schedule?.id} scheduleId={schedule?.id} />
+            {schedule && <ScheduleDependencyPanel key={schedule.id} scheduleId={schedule.id} />}
           </div>
 
           <WeeklyScheduleGrid
@@ -101,15 +101,14 @@ export function ScheduleEditor({
   );
 }
 
-function ScheduleDependencyPanel({ scheduleId }: { scheduleId?: string }) {
+function ScheduleDependencyPanel({ scheduleId }: { scheduleId: string }) {
   const [dependencies, setDependencies] = React.useState<ScheduleDependencies | null>(null);
   const [trail, setTrail] = React.useState<string[]>([]);
-  const [loading, setLoading] = React.useState(Boolean(scheduleId));
+  const [loading, setLoading] = React.useState(true);
   const [failedPage, setFailedPage] = React.useState<string[] | null>(null);
   const active = React.useRef<AbortController | null>(null);
 
   const load = React.useCallback(async (next: string[]) => {
-    if (!scheduleId) return;
     active.current?.abort();
     const request = new AbortController();
     active.current = request;

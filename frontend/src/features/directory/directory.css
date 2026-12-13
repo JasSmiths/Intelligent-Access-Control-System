@@ -1,7 +1,3 @@
-.groups-card {
-  min-height: 360px;
-}
-
 .directory-group-list {
   display: grid;
   gap: 10px;
@@ -105,7 +101,7 @@
 .user-row {
   min-height: 66px;
   display: grid;
-  grid-template-columns: 42px minmax(170px, 1fr) auto auto minmax(120px, auto) auto;
+  min-width: 0;
   align-items: center;
   gap: 12px;
   padding: 10px 0;
@@ -124,7 +120,7 @@
 }
 
 .vehicle-row {
-  grid-template-columns: minmax(0, 1fr) 36px;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: start;
   gap: 12px;
   padding-block: 12px;
@@ -264,39 +260,6 @@
   object-fit: cover;
 }
 
-.profile-upload-row {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 10px 0 2px;
-}
-
-.vehicle-upload-row {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 10px 0 2px;
-}
-
-.upload-button {
-  min-height: 36px;
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--surface-muted);
-  color: var(--text);
-  padding: 0 12px;
-  font-size: 13px;
-  font-weight: 520;
-  cursor: pointer;
-}
-
-.upload-button input {
-  display: none;
-}
-
 .user-row:last-child {
   border-bottom: 0;
 }
@@ -308,7 +271,101 @@
   font-weight: 560;
 }
 
-.user-row:not(.directory-row-button):not(.vehicle-row) > span:not(.badge),
+.account-table { container-type: inline-size; }
+
+.account-editor .check-row { min-height: 24px; }
+@media (any-pointer: coarse) {
+  .account-editor .check-row { min-height: var(--control-height); }
+}
+
+@container overlay (min-width: 560px) {
+  .account-editor .directory-select {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    row-gap: 8px;
+  }
+
+  .account-editor .directory-select > :is(label, .directory-pagination) {
+    grid-column: 1 / -1;
+  }
+}
+
+@container overlay (min-width: 560px) and (max-height: 820px) {
+  .modal-card.account-editor { gap: var(--field-gap); padding-block: 16px; }
+  .account-editor .editor-body { gap: var(--field-gap); }
+  .account-editor .photo-upload { padding-block: 0; }
+  .account-editor .profile-photo.large { width: 48px; height: 48px; }
+}
+
+.account-row {
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+}
+
+.user-identity {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  gap: 4px;
+  overflow-wrap: anywhere;
+  line-height: 1.4;
+}
+
+.account-meta,
+.user-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--icon-gap);
+}
+
+.user-actions .secondary-button {
+  padding-inline: 10px;
+}
+
+@container (max-width: 850px) {
+  .account-row { grid-template-columns: auto minmax(0, 1fr) auto; }
+  .account-meta { grid-column: 2; }
+  .user-actions { grid-area: 1 / 3 / 3; }
+}
+
+@container (max-width: 590px) {
+  .account-row { grid-template-columns: auto minmax(0, 1fr); }
+  .account-meta, .user-actions { grid-area: auto / 1 / auto / -1; }
+  .user-actions .secondary-button { flex: 1 0 auto; }
+}
+
+@container (max-width: 280px) {
+  .user-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .user-actions .icon-button { width: 100%; }
+}
+
+.account-details {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+
+.account-details li {
+  display: flex;
+  align-items: start;
+  min-width: 0;
+  max-width: 100%;
+  gap: 6px;
+}
+
+.account-details li > span {
+  min-width: 0;
+  text-wrap: balance;
+}
+
+.account-details svg {
+  flex: none;
+  margin-top: 2px;
+}
+
+.account-details,
 .user-row time,
 .temporary-password-card span {
   color: var(--muted);
@@ -352,7 +409,7 @@
   .group-row > .badge { align-self: start; }
   .person-row { grid-template-columns: 36px minmax(0, 1fr) auto; grid-template-areas: "photo name state" "assignments assignments assignments"; }
   .person-row > .profile-photo { width: 36px; height: 36px; }
-  .vehicle-row { grid-template-columns: minmax(0, 1fr) 36px; gap: 8px; }
+  .vehicle-row { gap: 8px; }
   .vehicle-row-open { grid-template-columns: 42px minmax(0, 1fr) auto; grid-template-areas: "photo details state" "owner owner owner" "schedule schedule schedule"; align-items: start; gap: 10px 8px; }
   .vehicle-row-open > .vehicle-photo { width: 42px; height: 34px; }
   .vehicle-row-schedule { align-items: center; }
@@ -374,7 +431,10 @@
 }
 
 .person-ha-section {
+  min-width: 0;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  overflow-wrap: anywhere;
   gap: 12px;
   padding: 12px;
   border: 1px solid var(--line);
@@ -432,17 +492,16 @@
 }
 
 .person-ha-actions .secondary-button {
-  min-height: 36px;
+  min-height: var(--control-height);
   white-space: nowrap;
 }
 
 .person-ha-actions > span {
   min-width: 0;
-  overflow: hidden;
   color: var(--muted);
   font-size: 12px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
 }
 
 .person-ha-test-feedback {
@@ -468,7 +527,7 @@
 .person-ha-test-feedback.error {
   border-color: color-mix(in srgb, var(--red) 32%, var(--line));
   background: var(--red-soft);
-  color: var(--red);
+  color: var(--red-strong);
 }
 
 .person-ha-suggestions span {
@@ -489,12 +548,15 @@
 }
 
 .input-boolean-picker {
+  min-width: 0;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 10px;
 }
 
 .input-boolean-chip-list {
-  min-height: 38px;
+  min-width: 0;
+  min-height: var(--control-height);
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -506,7 +568,9 @@
 }
 
 .input-boolean-chip {
-  min-height: 26px;
+  min-width: 0;
+  min-height: 32px;
+  line-height: 1.4;
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -520,9 +584,16 @@
   font-weight: 620;
 }
 
+.input-boolean-chip > span {
+  min-width: 0;
+  padding-block: 5px;
+  word-break: break-word;
+}
+
 .input-boolean-chip button {
-  width: 20px;
-  height: 20px;
+  flex: none;
+  width: 30px;
+  height: 30px;
   display: grid;
   place-items: center;
   border: 0;
@@ -531,33 +602,39 @@
   color: inherit;
 }
 
+@media (any-pointer: coarse) {
+  .input-boolean-chip { padding-right: 0; }
+  .input-boolean-chip button { width: var(--control-height); height: var(--control-height); }
+}
+
 .input-boolean-chip button:hover {
   background: color-mix(in srgb, var(--blue) 14%, transparent);
 }
 
 .input-boolean-autocomplete {
-  position: relative;
+  grid-template-columns: minmax(0, 1fr);
 }
 
 .input-boolean-suggestions {
-  position: absolute;
-  z-index: 20;
-  top: calc(100% + 4px);
-  left: 0;
-  right: 0;
-  max-height: 218px;
+  max-height: clamp(120px, var(--overlay-viewport-height, 100dvh) * .26, 218px);
   overflow: auto;
+  overscroll-behavior: contain;
+  scroll-padding-block: 6px;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-auto-rows: max-content;
   gap: 4px;
   padding: 6px;
   border: 1px solid var(--line-strong);
   border-radius: 8px;
   background: var(--surface);
-  box-shadow: var(--shadow-lg);
+  box-shadow: var(--shadow);
 }
 
 .input-boolean-suggestions button {
+  min-width: 0;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 2px;
   min-height: 44px;
   padding: 8px;
@@ -576,9 +653,8 @@
 .input-boolean-suggestions strong,
 .input-boolean-suggestions span {
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
 }
 
 .input-boolean-suggestions strong {
@@ -593,12 +669,12 @@
 }
 
 .input-boolean-error {
-  color: var(--red);
+  color: var(--red-strong);
 }
 
 .presence-input-boolean-actions {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 126px), 1fr));
   gap: 10px;
 }
 
@@ -624,7 +700,7 @@
 }
 
 .input-boolean-segmented button {
-  min-height: 32px;
+  min-height: var(--control-height);
   border: 0;
   border-radius: 6px;
   background: transparent;
@@ -686,12 +762,8 @@
   line-height: 1.35;
 }
 
-.vehicle-registration-field .field-label-row {
-  flex-wrap: wrap;
-}
-
 .vehicle-information-refresh {
-  min-height: 32px;
+  min-height: var(--control-height);
   padding: 5px 8px;
   font-size: 12px;
 }
@@ -748,6 +820,69 @@
   padding: 0;
 }
 
+.directory-select {
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--field-gap);
+}
+
+.directory-pagination,
+.directory-page-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.directory-pagination > span:first-child {
+  font-size: 13px;
+  color: var(--muted-strong);
+}
+
+.directory-pagination > .auth-error {
+  flex-basis: 100%;
+}
+
+.directory-page-buttons {
+  margin-left: auto;
+  max-width: 100%;
+}
+
+.directory-page-buttons .secondary-button {
+  padding-inline: 12px;
+}
+
+.assignment-controls {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--field-gap);
+}
+
+.assignment-search {
+  flex: 1 1 210px;
+  min-width: 0;
+  height: var(--control-height);
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: var(--control-font-size);
+}
+
+.assignment-controls .directory-pagination {
+  min-width: 0;
+  flex: 1 1 260px;
+}
+
+.group-member-list,
+.vehicle-picker {
+  container: assignments / inline-size;
+  grid-template-columns: minmax(0, 1fr);
+  overflow-wrap: anywhere;
+}
+
 .group-member-list {
   display: grid;
   gap: 8px;
@@ -796,13 +931,27 @@
 .vehicle-option {
   min-height: 58px;
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-columns: auto minmax(0, 1fr) fit-content(46%);
   align-items: center;
   gap: 10px;
   padding: 10px;
   border: 1px solid var(--line);
   border-radius: 8px;
   background: var(--surface);
+}
+
+@container assignments (max-width: 420px) {
+  .group-member-row,
+  .vehicle-option {
+    grid-template-columns: auto minmax(0, 1fr);
+    row-gap: 6px;
+  }
+
+  .group-member-row > .badge,
+  .vehicle-option > .badge {
+    grid-column: 2;
+    justify-self: start;
+  }
 }
 
 .vehicle-option.selected {
@@ -841,7 +990,8 @@
 
 .vehicle-person-picker {
   display: grid;
-  gap: 10px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--field-gap);
 }
 
 .vehicle-person-selected {
@@ -858,6 +1008,8 @@
 
 .vehicle-person-chip {
   display: inline-flex;
+  max-width: 100%;
+  overflow-wrap: anywhere;
   align-items: center;
   gap: 7px;
   min-width: 0;
@@ -868,6 +1020,10 @@
   color: var(--text);
   font-size: 12px;
   font-weight: 620;
+}
+
+.vehicle-person-chip > svg {
+  flex-shrink: 0;
 }
 
 .vehicle-person-chip .profile-photo {
@@ -882,7 +1038,6 @@
 }
 
 .vehicle-person-browser {
-  min-height: 260px;
   display: grid;
   grid-template-columns: minmax(170px, 0.42fr) minmax(0, 1fr);
   overflow: hidden;
@@ -931,9 +1086,7 @@
 .vehicle-person-row strong,
 .vehicle-person-row small {
   display: block;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .vehicle-person-group strong,

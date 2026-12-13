@@ -27,7 +27,7 @@ export function EditorDialog({ title, description, dirty, busy, onClose, onGuard
   return <div className="modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) requestClose(); }}>
     <div ref={ref} className={`modal-card integration-modal${className ? ` ${className}` : ""}`} role="dialog" aria-modal="true" aria-label={title}>
       <EditorHeading title={title} description={description} onClose={requestClose} />
-      {tabs}{children({ requestClose, closeAccepted })}
+      <div className="editor-body">{tabs}{children({ requestClose, closeAccepted })}</div>
     </div>
   </div>;
 }
@@ -58,9 +58,9 @@ export function EditorForm({ modalRef, label, className, title, description, onC
     if (event.target === event.currentTarget) onClose();
   }}>
     <form ref={modalRef} role="dialog" aria-modal="true" aria-label={label ?? title}
-      className={className ? `modal-card ${className}` : "modal-card"} onSubmit={onSubmit}>
+      className={`modal-card editor-form ${className ?? ""}`} onSubmit={onSubmit}>
       <EditorHeading title={title} description={description} onClose={onClose} />
-      {children}
+      <div className="editor-body">{children}</div>
       <div className="modal-actions">
         <button className="secondary-button" onClick={onClose} disabled={saving} type="button">Cancel</button>
         <button className="primary-button" disabled={saving || disabled} type="submit">

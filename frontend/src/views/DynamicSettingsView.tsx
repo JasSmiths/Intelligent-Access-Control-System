@@ -3,7 +3,7 @@ import { settingsEventMatches } from "../features/settings/invalidation";
 import React from "react";
 
 import { coerceSettingsPayload, SettingField, stringifySetting, useSettings } from "../lib/settings";
-import { Badge, CardHeader, Toolbar } from "../ui/primitives";
+import { Badge, Toolbar } from "../ui/primitives";
 import type { MaintenanceStatus, UserAccount } from "../api/types";
 import type { SettingFieldDefinition } from "../lib/settings";
 import { AuthSecretSecurityPanel } from "../features/settings/AuthSecretSecurityPanel";
@@ -81,10 +81,13 @@ export function DynamicSettingsView({
 
   return (
     <section className="view-stack settings-page">
-      <Toolbar title={title} count={fields.length} icon={Icon} />
-      <form className="dashboard-grid settings-grid" onSubmit={submit}>
-        <div className="card span-2">
-          <CardHeader icon={Icon} title={title} action={<Badge tone={loading ? "gray" : error ? "amber" : rows.length ? "green" : "gray"}>{loading ? "Loading" : error ? "Unavailable" : rows.length ? "Loaded" : "No settings"}</Badge>} />
+      <Toolbar title={title} icon={Icon}>
+        <Badge tone={loading ? "gray" : error ? "amber" : rows.length ? "green" : "gray"}>
+          {loading ? "Loading" : error ? "Unavailable" : rows.length ? "Loaded" : "No settings"}
+        </Badge>
+      </Toolbar>
+      <form className="settings-grid" onSubmit={submit}>
+        <div className="card settings-fields-card">
           {category === "general" ? (
             <MaintenanceModeSettings
               currentUser={currentUser}
@@ -92,7 +95,7 @@ export function DynamicSettingsView({
               onStatusChanged={onMaintenanceStatusChanged}
             />
           ) : null}
-          <fieldset className="settings-form-grid settings-form-fieldset" disabled={saving || loading || Boolean(error) || !isAdmin}>
+          <fieldset className="settings-form-grid" disabled={saving || loading || Boolean(error) || !isAdmin}>
             {fields.map((field) => {
               const onChange = (value: string) => { dirtyFields.current.add(field.key); setForm((current) => ({ ...current, [field.key]: value })); setSaved(""); };
               return (
@@ -107,7 +110,7 @@ export function DynamicSettingsView({
             })}
           </fieldset>
           {submitError || error ? <div className="auth-error inline-error">{submitError || error}</div> : null}
-          {!loading && !error && !rows.length ? <p className="integration-state-note">No settings were returned for this section. Saving is unavailable until configuration loads.</p> : null}
+          {!loading && !error && !rows.length ? <p className="settings-note">No settings were returned for this section. Saving is unavailable until configuration loads.</p> : null}
           {saved ? <div className="success-note">{saved}</div> : null}
           <div className="modal-actions">
             <button className="primary-button" disabled={!isAdmin || saving || loading || Boolean(error) || !rows.length} type="submit">{saving ? "Saving…" : "Save Settings"}</button>

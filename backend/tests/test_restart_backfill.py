@@ -1,9 +1,13 @@
+import asyncio
 from datetime import UTC, datetime
 from types import SimpleNamespace as _SimpleNamespace
 from typing import Any, cast
+from unittest.mock import AsyncMock
 
 import pytest
 
+from app.models.enums import AccessDirection
+from app.services import restart_backfill
 from app.services.restart_backfill import (
     MISSED_EVENT_BACKFILL_OVERLAP,
     MISSED_EVENT_RECONCILIATION_SOURCE,
@@ -14,10 +18,26 @@ from app.services.restart_backfill import (
     backfill_window_start,
     protect_event_ids_from_payload,
 )
-from app.models.enums import AccessDirection
 from app.services.snapshot_recovery import protect_event_id_from_access_event
 
 SimpleNamespace = cast(Any, _SimpleNamespace)
+
+
+async def test_backfill_redacts_failures_and_propagates_cancellation(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+) -> None:
+    audit = AsyncMock()
+    run = AsyncMock(side_effect=[RuntimeError("private camera data"), asyncio.CancelledError()])
+    monkeypatch.setattr(MissedAccessEventBackfillService, "run", run)
+    monkeypatch.setattr(restart_backfill, "_audit_backfill_result", audit)
+
+    result = await restart_backfill.backfill_missed_access_events_safely()
+    assert (result.errors, result.reason) == (1, "backfill_failed")
+    assert "private camera data" not in caplog.text
+    assert any(getattr(record, "error_type", None) == "RuntimeError" for record in caplog.records)
+    with pytest.raises(asyncio.CancelledError):
+        await restart_backfill.backfill_missed_access_events_safely()
+    audit.assert_awaited_once_with(result)
 
 
 def test_backfill_window_uses_previous_runtime_heartbeat() -> None:

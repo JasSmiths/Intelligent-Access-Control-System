@@ -1,6 +1,7 @@
 import { ACTION_METADATA, defaultActionConfig, isAutomationActionType } from "../../api/generated/workflows";
 import { Bell, Car, Clock3, Construction, DoorOpen, GitBranch, PlugZap, UserPlus, UserRound, Warehouse } from "lucide-react";
 import React from "react";
+import { titleCase } from "../../lib/format";
 import type { AutomationAction, AutomationCatalogGroup, AutomationCatalogItem, AutomationNode, AutomationRule, AutomationVariableGroup } from "../../api/workflows";
 import type { WorkflowTriggerCategory } from "./model";
 import { draftId, groupRulesByTrigger } from "./model";
@@ -11,6 +12,10 @@ type AutomationRuleCategory = {
   icon: React.ElementType;
   rules: AutomationRule[];
 };
+
+export function automationStepLabel(type: string, item?: AutomationCatalogItem) {
+  return item?.label ?? titleCase(type.replaceAll(".", " "));
+}
 
 export function createAutomationDraft(): AutomationRule {
   return {

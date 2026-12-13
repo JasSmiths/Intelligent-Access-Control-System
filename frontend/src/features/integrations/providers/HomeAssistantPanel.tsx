@@ -83,12 +83,10 @@ export function HomeAssistantSettingsFields({
                 onChange={(value) => onChange("home_assistant_tts_service", value)}
               />
               <div className="ha-grid-wide">
-                <EntitySelectField
+                <MediaPlayerField
                   disabled={disabled}
-                  label="Default media player"
                   value={form.home_assistant_default_media_player ?? ""}
                   entities={discovery?.media_player_entities ?? []}
-                  domainLabel="media_player"
                   onChange={(value) => onChange("home_assistant_default_media_player", value)}
                 />
               </div>
@@ -99,27 +97,23 @@ export function HomeAssistantSettingsFields({
   );
 }
 
-function EntitySelectField({
+function MediaPlayerField({
   disabled,
-  label,
   value,
   entities,
-  domainLabel,
   onChange
 }: {
   disabled: boolean;
-  label: string;
   value: string;
   entities: HomeAssistantEntity[];
-  domainLabel: string;
   onChange: (value: string) => void;
 }) {
   const hasCurrentValue = value && !entities.some((entity) => entity.entity_id === value);
   return (
     <label className="field">
-      <span>{label}</span>
+      <span>Default media player</span>
       <select disabled={disabled} value={value} onChange={(event) => onChange(event.target.value)}>
-        <option value="">Select {domainLabel} entity</option>
+        <option value="">Select a player</option>
         {hasCurrentValue ? <option value={value}>{value}</option> : null}
         {entities.map((entity) => (
           <option key={entity.entity_id} value={entity.entity_id}>

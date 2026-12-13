@@ -1,8 +1,9 @@
 import { useEditorLifetime } from "../../ui/useEditorLifetime";
+import { PhotoUpload } from "../../ui/PhotoUpload";
 import { EditorForm } from "../../ui/EditorDialog";
 import { useModalClose } from "../../ui/useModalClose";
 import { useEditorDismiss } from "../../ui/useEditorDismiss";
-import { Camera, Car, CircleDot, RefreshCw, ShieldCheck, Type, X } from "lucide-react";
+import { Car, CircleDot, RefreshCw, ShieldCheck, Type, X } from "lucide-react";
 import React from "react";
 import { useDirectoryOptions } from "./reads";
 import { DirectoryPagination } from "./DirectoryPagination";
@@ -79,13 +80,15 @@ export function VehiclePeoplePicker({
             </button>
           )) : <span className="vehicle-person-empty">No people assigned</span>}
         </div>
-        <div className="vehicle-person-browser">
+        <div className="assignment-controls">
           <input aria-label="Search people to assign" className="assignment-search" placeholder="Search people" value={personQuery} onChange={(event) => setPersonQuery(event.target.value)} />
           <DirectoryPagination page={personOptions} />
-          <div className="vehicle-person-groups" role="tablist" aria-label="Person groups">
+        </div>
+        <div className="vehicle-person-browser">
+          <div className="vehicle-person-groups" role="group" aria-label="Person groups">
             {groupSections.map((section) => (
               <button
-                aria-selected={activeGroup.id === section.id}
+                aria-pressed={activeGroup.id === section.id}
                 className={activeGroup.id === section.id ? "vehicle-person-group active" : "vehicle-person-group"}
                 key={section.id}
                 onClick={() => setActiveGroupId(section.id)}
@@ -247,21 +250,19 @@ export function VehicleModal({
   };
 
 
-  const uploadPhoto = async (event: React.ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
-    if (!file) return;
+  const uploadPhoto = async (file: File) => {
     if (!file.type.startsWith("image/")) {
       setError("Please choose an image file.");
       return;
     }
-      if (file.size > 8 * 1024 * 1024) {
-        setError("Vehicle images must be 8 MB or smaller.");
-        return;
-      }
-      setError("");
-      setVehiclePhotoChanged(true);
-      update("vehicle_photo_data_url", await fileToDataUrl(file));
-    };
+    if (file.size > 8 * 1024 * 1024) {
+      setError("Vehicle images must be 8 MB or smaller.");
+      return;
+    }
+    setError("");
+    setVehiclePhotoChanged(true);
+    update("vehicle_photo_data_url", await fileToDataUrl(file));
+  };
 
     const refreshCompliance = async () => {
     if (!canRefreshInformation) return;
@@ -362,29 +363,20 @@ export function VehicleModal({
       onClose={requestClose} onSubmit={submit} saving={submitting} disabled={complianceRefreshing || detailsRefreshing}
       submitLabel={mode === "edit" ? "Save Changes" : "Save Vehicle"}>
         {error ? <div className="auth-error">{error}</div> : null}
-        <div className="vehicle-upload-row">
+        <PhotoUpload
+          label="Upload vehicle photo"
+          hasPhoto={Boolean(vehiclePhotoPreview)}
+          onChoose={uploadPhoto}
+          onRemove={() => {
+            setVehiclePhotoChanged(true);
+            update("vehicle_photo_data_url", "");
+          }}
+        >
           <VehiclePhoto vehicle={previewVehicle} size="large" />
-          <label className="upload-button">
-            <Camera size={16} />
-            <span>{vehiclePhotoPreview ? "Change photo" : "Upload vehicle photo"}</span>
-            <input accept="image/*" onChange={uploadPhoto} type="file" />
-          </label>
-          {vehiclePhotoPreview ? (
-            <button
-              className="secondary-button"
-              onClick={() => {
-                setVehiclePhotoChanged(true);
-                update("vehicle_photo_data_url", "");
-              }}
-              type="button"
-            >
-              Remove
-            </button>
-          ) : null}
-        </div>
+        </PhotoUpload>
         <div className="field vehicle-registration-field">
-          <div className="field-label-row">
-            <label htmlFor="vehicle-registration"><span>Vehicle Registration</span></label>
+          <span className="field-label-row">
+            <label htmlFor="vehicle-registration">Vehicle Registration</label>
             {mode === "edit" && canRefreshInformation ? (
               <button
                 aria-label="Refresh vehicle info"
@@ -399,7 +391,7 @@ export function VehicleModal({
                 {detailsRefreshing ? "Refreshing..." : "Refresh vehicle info"}
               </button>
             ) : null}
-          </div>
+          </span>
           <div className="field-control">
             <Car size={17} />
             <input id="vehicle-registration" value={form.registration_number} onChange={(event) => update("registration_number", event.target.value.toUpperCase())} required />

@@ -31,7 +31,7 @@
 .settings-home .settings-home-search { display: flex; align-items: center; flex: 0 1 320px; min-width: 220px; gap: 10px; height: 44px; padding: 0 12px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--surface); color: var(--muted); box-shadow: var(--shadow); transition: border-color .15s, box-shadow .15s; }
 .settings-home .settings-home-search:focus-within { border-color: var(--blue); box-shadow: 0 0 0 3px var(--blue-soft); }
 .settings-home .settings-home-search > svg { flex-shrink: 0; }
-.settings-home .settings-home-search input { flex: 1; width: 100%; min-width: 0; height: 100%; padding: 0; border: 0; outline: 0; background: transparent; color: var(--text); font-size: 13px; }
+.settings-home .settings-home-search input { flex: 1; width: 100%; min-width: 0; height: 100%; padding: 0; border: 0; outline: 0; background: transparent; color: var(--text); font-size: var(--control-font-size); }
 .settings-home .settings-home-search input::placeholder { color: var(--muted); opacity: 1; }
 .settings-home .settings-home-search input::-webkit-search-cancel-button { appearance: none; }
 .settings-home .settings-home-search button { display: grid; place-items: center; flex-shrink: 0; width: 28px; height: 28px; border: 0; border-radius: 5px; background: transparent; color: var(--muted); }
@@ -67,13 +67,18 @@
 .settings-home .settings-home-empty button:hover { border-color: var(--blue); color: var(--blue); }
 .settings-home .settings-home-empty button:focus-visible { outline: 2px solid var(--blue); outline-offset: 3px; }
 .permission-state { padding: 28px; }
-.permission-state h1 { margin-bottom: 10px; }
-.permission-state p { margin-bottom: 16px; }
-.schedule-card-intervals { display: flex; flex-wrap: wrap; gap: 4px; padding: 0 16px 12px; }
-.schedule-card-intervals span { display: inline-flex; padding: 3px 7px; border-radius: 5px; background: var(--surface-soft); color: var(--muted-strong); font-size: 11px; }
-.schedule-swipe-hint { display: none; margin: 0; color: var(--muted); font-size: 12px; }
-.assignment-search { width: 100%; min-height: 36px; padding: 7px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--text); }
-.users-card, .people-card, .groups-card, .vehicles-card { min-height: 0; }
+.view-stack.permission-state {
+  max-width: 560px;
+  align-content: start;
+  justify-items: start;
+  gap: 14px;
+  margin: clamp(24px, 8vh, 88px) auto 0;
+  padding: 20px max(20px, var(--safe-right)) 20px max(20px, var(--safe-left));
+  overflow-wrap: anywhere;
+}
+.permission-state h1 { font-size: clamp(22px, 4vw, 28px); }
+.permission-state p { color: var(--muted-strong); font-size: 14px; line-height: 1.55; }
+.permission-state button { margin-top: 4px; }
 .zone-filter-explainer { margin: 0; color: var(--muted); font-size: 13px; }
 .report-help { padding: 16px 18px; }
 .report-help h2 { margin: 0 0 6px; font-size: 15px; }
@@ -81,17 +86,11 @@
 .access-device-technical summary { cursor: pointer; color: var(--muted); font-size: 12px; }
 .access-device-technical[open] { padding-top: 6px; }
 .access-device-technical span { overflow-wrap: anywhere; }
-.settings-form-fieldset { min-width: 0; border: 0; margin: 0; padding: 0; }
 .route-filter-bar { display: flex; align-items: center; gap: 10px; padding: 10px 28px; border-bottom: 1px solid var(--line); background: var(--surface); }
 .shell-stale-banner { display: flex; align-items: center; gap: 12px; padding: 10px 28px; background: var(--amber-soft); color: var(--text); font-size: 13px; }
 .route-filter-bar label { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .route-filter-bar label span { font-size: 12px; white-space: nowrap; color: var(--muted); }
 .route-filter-bar input { min-width: 0; border: 1px solid var(--line); border-radius: 6px; padding: 6px 9px; background: var(--surface); color: var(--text); }
-.modal-card.schedule-modal { display: flex; flex-direction: column; overflow: hidden; }
-.modal-card.schedule-modal > .schedule-modal-grid { flex: 1; min-height: 0; overflow: auto; }
-.modal-card.schedule-modal > .modal-header, .modal-card.schedule-modal > .modal-actions { flex: none; }
-.modal-card:not(.workflow-editor-modal):not(.schedule-modal) > .modal-header { position: sticky; top: -20px; z-index: 2; padding-block: 6px; background: var(--surface); }
-.modal-card:not(.workflow-editor-modal):not(.schedule-modal) > .modal-actions { position: sticky; bottom: -20px; z-index: 2; padding-block: 10px; background: var(--surface); border-top: 1px solid var(--line); }
 @media (max-width: 720px) { .route-filter-bar { padding-inline: 14px; } }
 @media (max-width: 1000px) {
   .settings-home .settings-home-header { align-items: stretch; flex-direction: column; gap: 18px; }
@@ -109,9 +108,6 @@
   .settings-home *, .settings-home *::before, .settings-home *::after { transition: none; }
 }
 @media (max-width: 640px) {
-  .schedule-swipe-hint { display: block; }
   .access-device-hero-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .access-device-summary-stat { padding: 8px 10px; }
-  .report-quick-ranges { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .report-quick-ranges button { min-height: 44px; justify-content: center; padding-inline: 8px; text-align: center; }
 }

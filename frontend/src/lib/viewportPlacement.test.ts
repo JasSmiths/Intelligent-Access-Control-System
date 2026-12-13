@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { getUsableViewportBounds, observeOverlayPlacement, placeOverlay } from "./viewportPlacement";
+import { getUsableViewportBounds, observeOverlayPlacement, placeOverlay, placeTooltip } from "./viewportPlacement";
 
 const anchor = { left: 120, right: 160, top: 100, bottom: 130 };
 
@@ -25,6 +25,14 @@ describe("viewport placement", () => {
     expect(placeOverlay({ left: 230, right: 250, top: 270, bottom: 290 }, { width: 100, height: 80 }, bounds)).toEqual({
       left: 164, top: 182, maxWidth: 240, maxHeight: 226, side: "top"
     });
+  });
+
+  it("uses either side of a roster in short landscape and keeps the narrow fallback scrollable", () => {
+    const bounds = { left: 12, right: 582, top: 12, bottom: 356 };
+    const size = { width: 340, height: 410 };
+    expect(placeTooltip(anchor, size, bounds)).toMatchObject({ left: 170, top: 12, maxHeight: 344 });
+    expect(placeTooltip({ ...anchor, left: 400, right: 500 }, size, bounds)).toMatchObject({ left: 50, top: 12, maxHeight: 344 });
+    expect(placeTooltip(anchor, size, { ...bounds, right: 370 })).toMatchObject({ left: 12, top: 140, maxHeight: 216 });
   });
 
   it("uses visual viewport offsets and independent edge tokens", () => {

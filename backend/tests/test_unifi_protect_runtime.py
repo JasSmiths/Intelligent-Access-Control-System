@@ -393,11 +393,13 @@ async def test_late_probe_cannot_revive_evidence_or_reset_receipt(inert_recorder
         assert not await recorder.recent()
     assert runtime.status()["stale_probes"] == 1
     assert ctx.received_at == NOW
+    before_fetch = datetime.now(UTC)
     await runtime._probe(
         context("fresh"), ProtectWorkValidity(runtime.evidence.stamp(), monotonic() + 90)
     )
     rows = await inert_recorders[0].recent()
     assert rows[0]["received_at"] == NOW.isoformat()
+    assert before_fetch <= datetime.fromisoformat(rows[0]["available_at"]) <= datetime.now(UTC)
 
 
 def installed_service():

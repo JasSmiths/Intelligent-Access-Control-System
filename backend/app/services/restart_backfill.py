@@ -3,7 +3,8 @@ import copy
 import json
 import os
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -45,7 +46,7 @@ from app.services.access.historical import (
 )
 from app.services.access.plate_matching import normalized_vehicle_plate
 from app.services.access.publication import reserve_initial_publication_in_session
-from app.services.attention import observation_alerts
+from app.services.attention import commit_with_alerts, observation_alerts
 from app.services.ha_presence_contracts import HaCoordinationBusy
 from app.services.historical_candidates import (
     HISTORICAL_MEDIA_SECONDS,
@@ -67,6 +68,7 @@ from app.services.historical_discovery import (
     milliseconds,
     utc_from_ms,
 )
+from app.services.integration_attention import update_integration_health
 from app.services.movement.admission import AdmissionResult
 from app.services.movement.sessions import payload_values
 from app.services.movement_fsm import MovementDirectionFSM, MovementIntent
@@ -99,6 +101,7 @@ MISSED_EVENT_TRAILING_OCR_SUPPRESSION_WINDOW = timedelta(seconds=45)
 MISSED_EVENT_BACKFILL_SOURCE = "unifi_protect_restart_backfill"
 MISSED_EVENT_RECONCILIATION_SOURCE = "unifi_protect_lpr_reconciliation"
 MISSED_EVENT_RECONCILIATION_INTERVAL_SECONDS = 120.0
+MISSED_EVENT_STALL_CYCLES = 3
 MISSED_EVENT_RECONCILIATION_INITIAL_LOOKBACK = timedelta(minutes=15)
 MISSED_EVENT_RECONCILIATION_REASON = "UniFi Protect retained an LPR event that did not arrive through the webhook while the backend was running."
 
@@ -122,12 +125,15 @@ class MissedAccessEventBackfillResult:
     backfilled: int = 0
     duplicates: int = 0
     skipped: int = 0
+    unresolved: int = 0
     errors: int = 0
     window_start: str | None = None
     window_end: str | None = None
     reason: str | None = None
     discovery_state: str = "pending"
     discovery_complete: bool = False
+    discovery_advanced: bool = False
+    cycles_without_progress: int = 0
     covered_through: str | None = None
     discovery_requests: int = 0
     discovery_reason: str | None = None
@@ -177,26 +183,31 @@ async def run_backend_runtime_heartbeat(
         raise
 
 
+@contextmanager
+def _guard_recovery_step(failure_event: str) -> Iterator[None]:
+    """Let cancellation propagate. Never put provider exception text in logs or audits."""
+    try:
+        yield
+    except Exception as exc:  # noqa: BLE001 - Background integration failure remains observable and recoverable.
+        logger.warning(failure_event, extra={"error_type": type(exc).__name__})
+
+
 async def backfill_missed_access_events_safely(
     *,
     previous_runtime_state: dict[str, Any] | None = None,
     startup_at: datetime | None = None,
 ) -> MissedAccessEventBackfillResult:
-    try:
+    result = None
+    with _guard_recovery_step("missed_access_event_backfill_failed"):
         result = await MissedAccessEventBackfillService().run(
             previous_runtime_state=previous_runtime_state,
             startup_at=startup_at,
         )
-        await _audit_backfill_result(result)
-        logger.info("missed_access_event_backfill_finished", extra=asdict(result))
-        return result
-    except asyncio.CancelledError:
-        raise
-    except Exception as exc:
-        logger.exception("missed_access_event_backfill_failed", extra={"error": str(exc)})
-        result = MissedAccessEventBackfillResult(errors=1, reason=str(exc))
-        await _audit_backfill_result(result)
-        return result
+    if result is None:
+        result = MissedAccessEventBackfillResult(errors=1, reason="backfill_failed")
+    await _audit_backfill_result(result)
+    logger.info("missed_access_event_backfill_finished", extra=asdict(result))
+    return result
 
 
 async def run_missed_access_event_reconciliation(
@@ -211,29 +222,28 @@ async def run_missed_access_event_reconciliation(
         backfill_reason=MISSED_EVENT_RECONCILIATION_REASON,
     )
     window_start = datetime.now(tz=UTC) - initial_lookback
+    stalled_cycles = 0
     while True:
         window_end = datetime.now(tz=UTC)
-        try:
+        result = None
+        with _guard_recovery_step("missed_access_event_reconciliation_failed"):
             result = await service.run(
                 startup_at=window_end,
                 window_start_override=window_start - MISSED_EVENT_BACKFILL_OVERLAP,
             )
-            await _audit_backfill_result(
-                result,
-                action="access_event.reconciliation_checked",
-                target_label="Protect LPR reconciliation",
-            )
-            logger.info("missed_access_event_reconciliation_finished", extra=asdict(result))
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:
-            logger.exception("missed_access_event_reconciliation_failed", extra={"error": str(exc)})
-            result = MissedAccessEventBackfillResult(errors=1, reason=str(exc))
-            await _audit_backfill_result(
-                result,
-                action="access_event.reconciliation_checked",
-                target_label="Protect LPR reconciliation",
-            )
+        if result is None:
+            result = MissedAccessEventBackfillResult(errors=1, reason="reconciliation_failed")
+        # Finishing an empty interval and advancing within a captured page both
+        # count. Neither requires finding a plate or moving the interval start.
+        if result.discovery_complete or result.discovery_advanced or result.discovery_state == "disabled":
+            stalled_cycles = 0
+        else:
+            stalled_cycles += 1
+        result.cycles_without_progress = stalled_cycles
+        await _audit_backfill_result(
+            result, action="access_event.reconciliation_checked", target_label="Protect LPR reconciliation",
+        )
+        logger.info("missed_access_event_reconciliation_finished", extra=asdict(result))
         if result.covered_through is not None:
             # Earlier work is already retained in the durable frontier/queue.
             # Rewinding here would recursively subtract another overlap on each
@@ -269,6 +279,7 @@ class MissedAccessEventBackfillService:
 
         if not await protect.configured():
             result.reason = "unifi_protect_not_configured"
+            result.discovery_state = "disabled"
             return result
 
         async with AsyncSessionLocal() as session:
@@ -343,6 +354,7 @@ class MissedAccessEventBackfillService:
                     else:
                         next_claim.frontier.pop(0)
                     status = await store.checkpoint(next_claim)
+                result.discovery_advanced = True
                 claim.frontier, claim.page, claim.index = next_claim.frontier, next_claim.page, next_claim.index
                 if status.state != "leased":
                     return status
@@ -351,6 +363,7 @@ class MissedAccessEventBackfillService:
             row = claim.page[claim.index]
             records += 1
             candidate_payload = None
+            unresolved_reason = None
             if await self.candidate_store.contains(row['id']):
                 result.duplicates += 1
             elif row['type'] != 'smartDetectZone' or not _event_might_have_plate(row):
@@ -364,12 +377,12 @@ class MissedAccessEventBackfillService:
                     return await protect.recovery_track(claim.key, current_generation, identity)
                 candidate = await self._candidate_from_protect_event(track, row)
                 if candidate is None:
-                    if any('plate' in str(value).lower() or 'license' in str(value).lower()
-                           for value in row.get('smart_detect_types', [])):
-                        return await store.checkpoint(claim, hold='discovery_lpr_track_unresolved')
-                    result.skipped += 1
+                    if _explicit_plate_detection(row):
+                        unresolved_reason = 'discovery_lpr_track_unresolved'
+                    else:
+                        result.skipped += 1
                 elif not claim.start <= milliseconds(candidate.captured_at) < claim.end:
-                    return await store.checkpoint(claim, hold='discovery_capture_time_outside_window')
+                    unresolved_reason = 'discovery_capture_time_outside_window'
                 else:
                     result.lpr_candidates += 1
                     candidate_payload = asdict(candidate)
@@ -385,7 +398,11 @@ class MissedAccessEventBackfillService:
                 next_claim.frontier.pop(0)
                 next_claim.page, next_claim.index = [], 0
             async with protect.discovery_authority(claim.key, generation):
-                status = await store.checkpoint(next_claim, candidate=candidate_payload)
+                status = await store.checkpoint(next_claim, candidate=candidate_payload,
+                                                unresolved_reason=unresolved_reason)
+            result.discovery_advanced = True
+            if unresolved_reason:
+                result.unresolved += 1
             claim.frontier, claim.page, claim.index = next_claim.frontier, next_claim.page, next_claim.index
             if status.state != "leased":
                 return status
@@ -1090,9 +1107,13 @@ def _visitor_pass_payload(
     }
 
 
+def _explicit_plate_detection(event: dict[str, Any]) -> bool:
+    return any(token in str(item).lower() for item in event.get("smart_detect_types") or []
+               for token in ("license", "licence", "plate"))
+
+
 def _event_might_have_plate(event: dict[str, Any]) -> bool:
-    smart_types = [str(item or "").lower() for item in event.get("smart_detect_types") or []]
-    if any("license" in item or "licence" in item or "plate" in item for item in smart_types):
+    if _explicit_plate_detection(event):
         return True
     text = " ".join(
         [
@@ -1171,8 +1192,20 @@ async def _audit_backfill_result(
     actor: str = "System",
     target_label: str = "Startup restart reconciliation",
 ) -> None:
-    try:
+    stalled = result.discovery_state == "held" or result.cycles_without_progress >= MISSED_EVENT_STALL_CYCLES
+    warning = stalled or result.errors > 0 or result.unresolved > 0
+    # A completed interval can still have queued work in a newer interval.
+    outcome = "success" if result.discovery_complete else "pending"
+    if result.discovery_state == "disabled":
+        outcome = "skipped"
+    with _guard_recovery_step("missed_access_event_backfill_audit_failed"):
         async with AsyncSessionLocal() as session:
+            if stalled or result.discovery_complete:
+                await update_integration_health(
+                    session, "protect_plate_recovery", healthy=not stalled,
+                    message="Checks for missed number plates have stopped. Recent visits may be missing.",
+                    resolution="Checks for missed number plates are up to date again.",
+                )
             await write_audit_log(
                 session,
                 category=TELEMETRY_CATEGORY_ACCESS,
@@ -1181,9 +1214,7 @@ async def _audit_backfill_result(
                 target_entity="AccessEvent",
                 target_label=target_label,
                 metadata=asdict(result),
-                outcome="success" if result.errors == 0 else "warning",
-                level="info" if result.errors == 0 else "warning",
+                outcome="warning" if warning else outcome,
+                level="warning" if warning else "info",
             )
-            await session.commit()
-    except Exception as exc:  # noqa: BLE001 - Background integration failure remains observable and recoverable.
-        logger.warning("missed_access_event_backfill_audit_failed", extra={"error": str(exc)})
+            await commit_with_alerts(session)

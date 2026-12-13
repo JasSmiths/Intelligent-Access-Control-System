@@ -194,16 +194,17 @@
 .access-provider-choice select {
   min-width: 0;
   width: 100%;
-  min-height: 38px;
+  min-height: var(--control-height);
   border: 1px solid var(--line);
   border-radius: 8px;
   background: var(--surface);
   color: var(--text);
   padding: 0 10px;
-  font-size: 14px;
-  font-weight: 620;
+  font-size: var(--control-font-size);
 }
 
+.access-provider-panel .field p[role="alert"] { color: var(--red-strong); }
+.access-provider-panel .field p,
 .access-provider-choice small {
   color: var(--muted);
   font-size: 12px;
@@ -469,7 +470,7 @@
   border: 1px solid color-mix(in srgb, var(--amber) 24%, var(--line));
   border-radius: 999px;
   background: var(--amber-soft);
-  color: var(--amber);
+  color: var(--amber-strong);
   font-size: 10px;
   font-weight: 760;
   line-height: 1.2;

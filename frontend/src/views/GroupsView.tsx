@@ -69,7 +69,7 @@ export function GroupsView({ query }: { query: string }) {
       {saved ? <div className="success-note" role="status">{saved}</div> : null}
 
       <div className="card users-card groups-card">
-        <PanelHeader title="Group Directory" action={`${filtered.length} groups`} actionKind="select" />
+        <PanelHeader title="Group Directory" count={catalog.ready ? filtered.length : undefined} />
         {filtered.length ? (
           <div className="users-table groups-table">
             {filtered.map((group) => {
@@ -214,7 +214,7 @@ export function GroupModal({
             <span>Subtype</span>
             <div className="field-control">
               <CircleDot size={17} />
-              <input value={form.subtype} onChange={(event) => update("subtype", event.target.value)} placeholder="Gardener, overnight guest..." />
+              <input value={form.subtype} onChange={(event) => update("subtype", event.target.value)} placeholder="Gardener or guest" />
             </div>
           </label>
         </div>

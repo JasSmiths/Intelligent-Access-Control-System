@@ -16,7 +16,7 @@ import React from "react";
 import { api } from "../api/client";
 import { notificationRunReceiptUrl } from "../api/workflows";
 import { alertSeverityLabel, alertSeverityTone, formatDate, isActionableAlert, alertTypeLabel, titleCase } from "../lib/format";
-import { Badge, EmptyState, ErrorState, LoadingState, Toolbar } from "../ui/primitives";
+import { DateInput, Badge, EmptyState, ErrorState, LoadingState, Toolbar } from "../ui/primitives";
 import type { AlertSeverity, Anomaly } from "../api/types";
 import { useHistoryPage } from "../lib/useHistoryPage";
 
@@ -163,7 +163,7 @@ export function AlertsView({ refreshAlerts, targetId, attention, admin }: {
         </div>
         <label className="search alerts-search">
           <Search size={16} />
-          <input aria-label="Search alerts" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search plate, message, or context..." />
+          <input aria-label="Search alerts" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Plate or text" />
         </label>
         <div className="alerts-select">
         <select value={severityFilter} onChange={(event) => setSeverityFilter(event.target.value as typeof severityFilter)} aria-label="Filter by severity">
@@ -186,8 +186,8 @@ export function AlertsView({ refreshAlerts, targetId, attention, admin }: {
         <ChevronDown size={16} aria-hidden="true" />
         </div>
         <div className="history-date-range">
-        <label className="history-date-field">From<input type="date" value={from} onChange={(event) => setFrom(event.target.value)} /></label>
-        <label className="history-date-field">Before<input type="date" value={to} onChange={(event) => setTo(event.target.value)} /></label>
+        <label className="history-date-field">From<DateInput hint="Any date" type="date" value={from} onChange={(event) => setFrom(event.target.value)} /></label>
+        <label className="history-date-field">Before<DateInput hint="Any date" type="date" value={to} onChange={(event) => setTo(event.target.value)} /></label>
         </div>
         {(query || from || to || severityFilter !== "all" || typeFilter !== "all" || statusFilter !== "open") ? <button className="secondary-button" type="button" onClick={() => { setQuery(""); setFrom(""); setTo(""); setSeverityFilter("all"); setTypeFilter("all"); setStatusFilter("open"); }}>Clear filters</button> : null}
         <p className="history-date-hint">Dates use the site timezone. Before excludes the selected date.</p>

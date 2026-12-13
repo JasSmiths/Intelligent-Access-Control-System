@@ -270,13 +270,8 @@ export function NotificationActionModal({
           {selectedMethod ? (
             <div className="action-target-step">
               <div className="action-target-step-head">
-                <button className="secondary-button compact" onClick={() => { setSelectedMethodId(null); setSelectedTargetIds(new Set()); }} type="button">
-                  <ArrowLeft size={14} /> Methods
-                </button>
-                <div>
-                  <strong>{selectedMethod.label}</strong>
-                  <span>{selectedMethod.provider}</span>
-                </div>
+                <strong>{selectedMethod.label}</strong>
+                {selectedMethod.provider !== selectedMethod.label && <span>{selectedMethod.provider}</span>}
               </div>
               {selectedMethod.unavailableReason ? (
                 <div className="two-pane-empty warning">{selectedMethod.unavailableReason}</div>
@@ -289,6 +284,7 @@ export function NotificationActionModal({
                     return (
                       <button
                         className={isSelected ? "two-pane-target-tile selected" : "two-pane-target-tile"}
+                        aria-pressed={isSelected}
                         key={target.id}
                         onClick={() => selectedMethod.targetMode === "all" ? undefined : toggleTarget(target.id)}
                         type="button"

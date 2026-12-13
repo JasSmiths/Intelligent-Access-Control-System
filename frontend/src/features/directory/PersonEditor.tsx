@@ -1,8 +1,9 @@
 import { useEditorLifetime } from "../../ui/useEditorLifetime";
+import { ProfilePhotoUpload } from "../../ui/PhotoUpload";
 import { EditorForm } from "../../ui/EditorDialog";
 import { useModalClose } from "../../ui/useModalClose";
 import { useEditorDismiss } from "../../ui/useEditorDismiss";
-import { Camera, Home, Send, UserRound, Zap } from "lucide-react";
+import { Home, Send, UserRound, Zap } from "lucide-react";
 import React from "react";
 import { useDirectoryOptions } from "./reads";
 import { DirectoryPagination } from "./DirectoryPagination";
@@ -16,7 +17,6 @@ import type { Group, HomeAssistantDiscovery, HomeAssistantManagedCover, Person, 
 import type { PersonPronouns, PersonPronounFormValue, HomeAssistantInputBooleanAction, HomeAssistantPersonSuggestion } from "./types";
 import { InputBooleanEntityPicker, InputBooleanActionToggle, MobileAppNotifySelectField } from "./PersonIntegrationFields";
 import { suggestHomeAssistantPersonIntegrations } from "./model";
-import { PersonAvatar } from "./components";
 
 const SUGGESTED_PERSON_PRONOUNS_BY_FIRST_NAME: Record<string, PersonPronouns> = {
   jason: "he/him",
@@ -95,7 +95,7 @@ export function PersonModal({
     notes: person?.notes ?? "",
     is_active: person?.is_active ?? true
   });
-  const existingProfilePhotoSource = mediaSource(person?.profile_photo_url, person?.profile_photo_data_url);
+  const existingProfilePhotoSource = mediaSource(person?.profile_photo_url, person?.profile_photo_data_url, "thumb");
   const [profilePhotoChanged, setProfilePhotoChanged] = React.useState(false);
   const profilePhotoPreview = form.profile_photo_data_url || (!profilePhotoChanged ? existingProfilePhotoSource : "");
   const [error, setError] = React.useState("");
@@ -117,9 +117,7 @@ export function PersonModal({
 
   const update = <K extends keyof typeof form>(field: K, value: (typeof form)[K]) => { setDirty(true); setForm((current) => ({ ...current, [field]: value })); };
 
-    const uploadPhoto = async (event: React.ChangeEvent<HTMLInputElement>) => {
-      const file = event.target.files?.[0];
-      if (!file) return;
+  const uploadPhoto = async (file: File) => {
     if (!file.type.startsWith("image/")) {
       setError("Please choose an image file.");
       return;
@@ -206,14 +204,18 @@ export function PersonModal({
   };
 
   React.useEffect(() => {
+    // A replayed effect can reactivate this editor before the aborted read settles.
+    let subscribed = true;
+    const current = () => subscribed && lifetime.isCurrent();
     setHaDiscoveryLoading(true);
     setHaDiscoveryError("");
     lifetime.read((signal) => api.get<HomeAssistantDiscovery>("/api/v1/integrations/home-assistant/entities", { signal }))
-      .then(setHaDiscovery)
+      .then((discovery) => { if (current()) setHaDiscovery(discovery); })
       .catch((loadError) => {
-        if (lifetime.isCurrent()) setHaDiscoveryError(loadError instanceof Error ? loadError.message : "Unable to load Home Assistant entities.");
+        if (current()) setHaDiscoveryError(loadError instanceof Error ? loadError.message : "Unable to load Home Assistant entities.");
       })
-      .finally(() => { if (lifetime.isCurrent()) setHaDiscoveryLoading(false); });
+      .finally(() => { if (current()) setHaDiscoveryLoading(false); });
+    return () => { subscribed = false; };
   }, [lifetime]);
 
   React.useEffect(() => {
@@ -310,34 +312,6 @@ export function PersonModal({
     }
   };
 
-  const previewPerson: Person = {
-    id: "preview",
-    first_name: form.first_name,
-    last_name: form.last_name,
-    display_name: `${form.first_name} ${form.last_name}`.trim() || "New person",
-    pronouns: form.pronouns || null,
-    profile_photo_data_url: profilePhotoPreview.startsWith("data:") ? profilePhotoPreview : null,
-    profile_photo_url: profilePhotoPreview && !profilePhotoPreview.startsWith("data:") ? profilePhotoPreview : null,
-    group_id: form.group_id || null,
-    group: groups.find((group) => group.id === form.group_id)?.name ?? null,
-    category: groups.find((group) => group.id === form.group_id)?.category ?? null,
-    schedule_id: form.schedule_id || null,
-    schedule: schedules.find((schedule) => schedule.id === form.schedule_id)?.name ?? null,
-    is_active: form.is_active,
-    notes: form.notes || null,
-    garage_door_entity_ids: form.garage_door_entity_ids,
-    home_assistant_mobile_app_notify_service: form.home_assistant_mobile_app_notify_service || null,
-    missed_exit_recovery_enabled: form.missed_exit_recovery_enabled,
-    missed_exit_recovery_tracker_entity_id: form.missed_exit_recovery_tracker_entity_id.trim() || null,
-    home_assistant_presence_input_boolean_entity_ids:
-      form.home_assistant_presence_input_boolean_entity_ids,
-    home_assistant_presence_input_boolean_entry_action:
-      form.home_assistant_presence_input_boolean_entry_action,
-    home_assistant_presence_input_boolean_exit_action:
-      form.home_assistant_presence_input_boolean_exit_action,
-    vehicles: []
-  };
-
   return (
     <EditorForm modalRef={modalRef} className="person-modal" label="Person"
       title={mode === "edit" ? "Edit Person" : "Add Person"}
@@ -345,26 +319,16 @@ export function PersonModal({
       onClose={requestClose} onSubmit={submit} saving={submitting}
       submitLabel={mode === "edit" ? "Save Changes" : "Save Person"}>
         {error ? <div className="auth-error">{error}</div> : null}
-        <div className="profile-upload-row">
-          <PersonAvatar person={previewPerson} size="large" />
-          <label className="upload-button">
-            <Camera size={16} />
-            <span>{profilePhotoPreview ? "Change photo" : "Upload profile picture"}</span>
-            <input accept="image/*" onChange={uploadPhoto} type="file" />
-          </label>
-          {profilePhotoPreview ? (
-            <button
-              className="secondary-button"
-              onClick={() => {
-                setProfilePhotoChanged(true);
-                update("profile_photo_data_url", "");
-              }}
-              type="button"
-            >
-              Remove
-            </button>
-          ) : null}
-        </div>
+        <ProfilePhotoUpload
+          firstName={form.first_name}
+          lastName={form.last_name}
+          source={profilePhotoPreview}
+          onChoose={uploadPhoto}
+          onRemove={() => {
+            setProfilePhotoChanged(true);
+            update("profile_photo_data_url", "");
+          }}
+        />
         <div className="field-grid">
           <label className="field">
             <span>First name</span>
@@ -431,15 +395,13 @@ export function PersonModal({
               <span>{haDiscoveryLoading ? "Loading discovered entities" : haDiscovery ? "Mobile notification link" : "Save credentials in API & Integrations to enable discovery"}</span>
             </div>
           </div>
-          {haDiscoveryError ? <div className="auth-error inline-error">{haDiscoveryError}</div> : null}
-          <div className="field-grid">
-            <MobileAppNotifySelectField
-              label="Mobile app notification"
-              value={form.home_assistant_mobile_app_notify_service}
-              services={haDiscovery?.mobile_app_notification_services ?? []}
-              onChange={updateMobileNotifyService}
-            />
-          </div>
+          {haDiscoveryError ? <div className="auth-error inline-error" role="alert">{haDiscoveryError}</div> : null}
+          <MobileAppNotifySelectField
+            label="Mobile app notification"
+            value={form.home_assistant_mobile_app_notify_service}
+            services={haDiscovery?.mobile_app_notification_services ?? []}
+            onChange={updateMobileNotifyService}
+          />
           <div className="person-ha-actions">
             <button
               className="secondary-button"
@@ -463,7 +425,7 @@ export function PersonModal({
         <section className="person-ha-section">
           <strong>Missed Exit Recovery · Testing / debug</strong>
           <label className="field"><span>Owner recovery opt-in</span><select value={String(form.missed_exit_recovery_enabled)} onChange={(event) => update("missed_exit_recovery_enabled", event.target.value === "true")}><option value="false">Disabled</option><option value="true">Enabled</option></select></label>
-          <label className="field"><span>Home Assistant phone tracker entity</span><input value={form.missed_exit_recovery_tracker_entity_id} onChange={(event) => update("missed_exit_recovery_tracker_entity_id", event.target.value)} placeholder="device_tracker.phone" pattern="device_tracker\.[a-z0-9_]+" /><small className="field-hint">Use an explicit device_tracker entity. Global recovery must also be enabled. Saving does not send a notification or command.</small></label>
+          <label className="field"><span>Home Assistant phone tracker entity</span><input value={form.missed_exit_recovery_tracker_entity_id} onChange={(event) => update("missed_exit_recovery_tracker_entity_id", event.target.value)} placeholder="device_tracker.id" pattern="device_tracker\.[a-z0-9_]+" /><small className="field-hint">Use an explicit device_tracker entity. Global recovery must also be enabled. Saving does not send a notification or command.</small></label>
         </section>
         <label className="field">
           <span>Operational notes</span>
@@ -471,8 +433,10 @@ export function PersonModal({
         </label>
         <div className="field">
           <span>Vehicles</span>
-          <input aria-label="Search vehicle assignments" className="assignment-search" placeholder="Search plates or vehicles" value={vehicleQuery} onChange={(event) => setVehicleQuery(event.target.value)} />
-          <DirectoryPagination page={vehicleOptions} />
+          <div className="assignment-controls">
+            <input aria-label="Search vehicle assignments" className="assignment-search" placeholder="Plate or vehicle" value={vehicleQuery} onChange={(event) => setVehicleQuery(event.target.value)} />
+            <DirectoryPagination page={vehicleOptions} />
+          </div>
           <div className="vehicle-picker">
             {vehicleOptions.items.length ? vehicleOptions.items.map((vehicle) => {
               const selected = form.vehicle_ids.includes(vehicle.id);

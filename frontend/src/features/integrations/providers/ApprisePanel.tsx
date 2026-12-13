@@ -102,10 +102,10 @@ export function AppriseEditor(props: ProviderEditorProps) {
                 disabled={busy}
                 value={newUrl}
                 onChange={(event) => { if (!pending.current) setNewUrl(event.target.value); }}
-                placeholder="pover://USER_KEY@APP_TOKEN"
+                placeholder="Service URL"
               />
             </div>
-            <small className="field-hint">For Pushover use `pover://USER_KEY@APP_TOKEN`. `pushover://USER_KEY/APP_TOKEN` is accepted too.</small>
+            <small className="field-hint">For Pushover, use <code>pover://USER_KEY@APP_TOKEN</code> or <code>pushover://USER_KEY/APP_TOKEN</code>.</small>
           </label>
           <div className="apprise-add-actions">
             <button className="secondary-button" disabled={busy} onClick={() => whenLeaveAllowed(discardDraft(), () => { if (pending.current) return; setNewUrl(""); setAdding(false); })} type="button">Cancel</button>

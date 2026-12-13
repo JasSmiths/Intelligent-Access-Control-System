@@ -1,31 +1,9 @@
 import React from "react";
 import { createPortal } from "react-dom";
-import { CalendarDays, ChevronLeft, ChevronRight, Clock3 } from "lucide-react";
-import type { TooltipPositionState } from "../../api/types";
+import { CalendarDays, Clock3 } from "lucide-react";
+import { MonthCalendar, type CalendarDate } from "../../ui/MonthCalendar";
 import { getUsableViewportBounds, observeOverlayPlacement, placeOverlay } from "../../lib/viewportPlacement";
 import { parseDateTimeInput, toDateTimeInputValue } from "./model";
-
-const reportWeekdayLabels = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"];
-
-function localDateKey(date: Date) {
-  return [
-    date.getUTCFullYear(),
-    String(date.getUTCMonth() + 1).padStart(2, "0"),
-    String(date.getUTCDate()).padStart(2, "0")
-  ].join("-");
-}
-
-function reportCalendarDays(month: Date) {
-  const firstDay = new Date(Date.UTC(month.getUTCFullYear(), month.getUTCMonth(), 1));
-  const mondayOffset = (firstDay.getUTCDay() + 6) % 7;
-  const start = new Date(firstDay);
-  start.setUTCDate(firstDay.getUTCDate() - mondayOffset);
-  return Array.from({ length: 42 }, (_, index) => {
-    const next = new Date(start);
-    next.setUTCDate(start.getUTCDate() + index);
-    return next;
-  });
-}
 
 function formatReportPickerValue(date: Date) {
   return new Intl.DateTimeFormat(undefined, {
@@ -55,62 +33,90 @@ export function ReportsDateTimePicker({
 }) {
   const pickerId = React.useId();
   const [open, setOpen] = React.useState(false);
-  const [popoverPosition, setPopoverPosition] = React.useState<TooltipPositionState | null>(null);
   const buttonRef = React.useRef<HTMLButtonElement | null>(null);
   const popoverRef = React.useRef<HTMLDivElement | null>(null);
+  const calendarRef = React.useRef<HTMLDivElement | null>(null);
   const selectedDate = React.useMemo(() => parseDateTimeInput(value), [value]);
-  const [visibleMonth, setVisibleMonth] = React.useState(() => new Date(Date.UTC(selectedDate.getUTCFullYear(), selectedDate.getUTCMonth(), 1)));
-  const selectedKey = localDateKey(selectedDate);
-  const days = React.useMemo(() => reportCalendarDays(visibleMonth), [visibleMonth]);
-
-  React.useEffect(() => {
-    if (!open) setVisibleMonth(new Date(Date.UTC(selectedDate.getUTCFullYear(), selectedDate.getUTCMonth(), 1)));
-  }, [open, selectedDate]);
+  const finish = React.useCallback(() => {
+    setOpen(false);
+    buttonRef.current?.focus({ preventScroll: true });
+  }, []);
 
   React.useEffect(() => {
     if (!open) return undefined;
-    const closeOnOutside = (event: PointerEvent) => {
+    const closeOnOutside = (event: Event) => {
       const target = event.target;
       if (!(target instanceof Node)) return;
       if (buttonRef.current?.contains(target) || popoverRef.current?.contains(target)) return;
       setOpen(false);
     };
     const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setOpen(false);
+      if (event.key === "Escape") finish();
     };
     window.addEventListener("pointerdown", closeOnOutside);
+    window.addEventListener("focusin", closeOnOutside);
     window.addEventListener("keydown", closeOnEscape);
     return () => {
       window.removeEventListener("pointerdown", closeOnOutside);
+      window.removeEventListener("focusin", closeOnOutside);
       window.removeEventListener("keydown", closeOnEscape);
     };
-  }, [open]);
+  }, [open, finish]);
 
   React.useLayoutEffect(() => {
-    if (!open || !popoverPosition) return undefined;
+    if (!open) return undefined;
+    let lastCalendarHeight = -1;
     const update = () => {
       const button = buttonRef.current;
       const popover = popoverRef.current;
-      if (!button || !popover) return;
-      const placement = placeOverlay(button.getBoundingClientRect(), { width: popover.offsetWidth, height: popover.scrollHeight }, getUsableViewportBounds(), { gap: 10, alignment: "center" });
-      const center = placement.left + Math.min(popover.offsetWidth, placement.maxWidth) / 2;
-      setPopoverPosition((current) => current && (current.left !== center || current.top !== placement.top || current.placement !== placement.side)
-        ? { left: center, top: placement.top, placement: placement.side }
-        : current);
-      popover.style.maxWidth = `${placement.maxWidth}px`;
-      popover.style.maxHeight = `${placement.maxHeight}px`;
+      const calendar = calendarRef.current;
+      if (!button || !popover || !calendar) return;
+      const bounds = getUsableViewportBounds();
+      const available = bounds.bottom - bounds.top;
+      const usableWidth = bounds.right - bounds.left;
+      // The software keyboard changes the visual viewport without a media-query resize.
+      // Leave room for six weeks, the month navigation and the time fields.
+      const compact = available < 510;
+      popover.toggleAttribute("data-compact", compact);
+      popover.toggleAttribute("data-split", compact && usableWidth >= 464);
+      popover.style.maxWidth = `${usableWidth}px`;
+      // Measure against this viewport, independent of the previous anchor or orientation.
+      popover.style.setProperty("--picker-available", `${available}px`);
+      const { width, height } = popover.getBoundingClientRect();
+      const placement = placeOverlay(button.getBoundingClientRect(), { width, height }, bounds, { gap: 10, alignment: "center" });
+      const top = placement.maxHeight < height ? bounds.top + (available - height) / 2 : placement.top;
+      popover.style.setProperty("--picker-left", `${placement.left}px`);
+      popover.style.setProperty("--picker-top", `${top}px`);
+      popover.style.setProperty("--picker-height", `${height}px`);
       popover.style.visibility = "visible";
+
+      // Re-centre on open or resize only. Scrolling to another week is intentional.
+      if (calendar.clientHeight !== lastCalendarHeight) {
+        lastCalendarHeight = calendar.clientHeight;
+        const cursor = calendar.querySelector<HTMLButtonElement>("button[tabindex='0']");
+        const weekday = calendar.querySelector("span");
+        if (!cursor || !weekday) return;
+        const day = cursor.getBoundingClientRect();
+        const firstRow = weekday.getBoundingClientRect().bottom;
+        const bottom = calendar.getBoundingClientRect().bottom;
+        if (day.top < firstRow || day.bottom > bottom) {
+          calendar.scrollTop += (day.top + day.bottom - firstRow - bottom) / 2;
+        }
+      }
     };
-    return observeOverlayPlacement(buttonRef.current, popoverRef.current, update);
-  }, [open, Boolean(popoverPosition)]);
+    const disconnect = observeOverlayPlacement(buttonRef.current, popoverRef.current, update);
+    calendarRef.current?.querySelector<HTMLButtonElement>("button[tabindex='0']")?.focus({ preventScroll: true });
+    return disconnect;
+  }, [open]);
 
   const updateDate = (nextDate: Date) => {
     onChange(toDateTimeInputValue(nextDate));
   };
 
-  const setDay = (day: Date) => {
-    const next = new Date(day);
-    next.setUTCHours(selectedDate.getUTCHours(), selectedDate.getUTCMinutes(), 0, 0);
+  const setDay = ({ year, monthIndex, day }: CalendarDate) => {
+    const next = new Date(selectedDate);
+    next.setUTCFullYear(year, monthIndex, day);
+    next.setUTCSeconds(0, 0);
     updateDate(next);
   };
 
@@ -128,11 +134,12 @@ export function ReportsDateTimePicker({
       <span>{label}</span>
       <button
         aria-label={label}
+        aria-haspopup="dialog"
         disabled={!value}
         aria-controls={open ? pickerId : undefined}
         aria-expanded={open}
         className="report-date-time-trigger"
-        onClick={() => { setOpen((current) => !current); setPopoverPosition(open ? null : { left: 0, top: 0, placement: "bottom" }); }}
+        onClick={() => setOpen((current) => !current)}
         ref={buttonRef}
         type="button"
       >
@@ -140,52 +147,45 @@ export function ReportsDateTimePicker({
         <strong>{value ? formatReportPickerValue(selectedDate) : "Loading site time…"}</strong>
         <Clock3 size={14} />
       </button>
-      {open && popoverPosition ? createPortal(
+      {open ? createPortal(
         <div
-          className={`report-date-time-popover ${popoverPosition.placement}`}
+          className="report-date-time-popover"
+          aria-label={`${label} date and time`}
           id={pickerId}
           ref={popoverRef}
           role="dialog"
-          style={{ left: popoverPosition.left, top: popoverPosition.top, visibility: popoverPosition.left === 0 ? "hidden" : "visible" }}
         >
-          <div className="report-date-time-popover-head">
-            <button aria-label="Previous month" onClick={() => setVisibleMonth(new Date(Date.UTC(visibleMonth.getUTCFullYear(), visibleMonth.getUTCMonth() - 1, 1)))} type="button">
-              <ChevronLeft size={16} />
-            </button>
-            <strong>{visibleMonth.toLocaleDateString(undefined, { month: "long", year: "numeric", timeZone: "UTC" })}</strong>
-            <button aria-label="Next month" onClick={() => setVisibleMonth(new Date(Date.UTC(visibleMonth.getUTCFullYear(), visibleMonth.getUTCMonth() + 1, 1)))} type="button">
-              <ChevronRight size={16} />
-            </button>
-          </div>
-          <div className="report-date-time-calendar">
-            {reportWeekdayLabels.map((day) => <span key={day}>{day}</span>)}
-            {days.map((day) => {
-              const key = localDateKey(day);
-              return (
-                <button
-                  className={`${day.getUTCMonth() === visibleMonth.getUTCMonth() ? "" : "muted"} ${key === selectedKey ? "active" : ""}`}
-                  key={key}
-                  onClick={() => setDay(day)}
-                  type="button"
-                >
-                  {day.getUTCDate()}
-                </button>
-              );
-            })}
-          </div>
+          <MonthCalendar
+            calendarRef={calendarRef}
+            selected={{ year: selectedDate.getUTCFullYear(), monthIndex: selectedDate.getUTCMonth(), day: selectedDate.getUTCDate() }}
+            onSelect={setDay}
+          />
           <div className="report-date-time-footer">
-            <div>
-              <span>Time</span>
-              <strong>{String(selectedDate.getUTCHours()).padStart(2, "0")}:{String(selectedDate.getUTCMinutes()).padStart(2, "0")}</strong>
-            </div>
             <label>
               <span>Hour</span>
-              <input max={23} min={0} onChange={(event) => setTimePart("hour", event.target.value)} type="number" value={String(selectedDate.getUTCHours()).padStart(2, "0")} />
+              <input
+                inputMode="numeric"
+                max={23}
+                min={0}
+                onFocus={event => event.currentTarget.select()}
+                onChange={event => setTimePart("hour", event.target.value)}
+                type="number"
+                value={String(selectedDate.getUTCHours()).padStart(2, "0")}
+              />
             </label>
             <label>
               <span>Min</span>
-              <input max={59} min={0} onChange={(event) => setTimePart("minute", event.target.value)} type="number" value={String(selectedDate.getUTCMinutes()).padStart(2, "0")} />
+              <input
+                inputMode="numeric"
+                max={59}
+                min={0}
+                onFocus={event => event.currentTarget.select()}
+                onChange={event => setTimePart("minute", event.target.value)}
+                type="number"
+                value={String(selectedDate.getUTCMinutes()).padStart(2, "0")}
+              />
             </label>
+            <button className="primary-button" type="button" onClick={finish}>Done</button>
           </div>
         </div>,
         document.body

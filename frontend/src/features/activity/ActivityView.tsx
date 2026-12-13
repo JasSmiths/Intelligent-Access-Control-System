@@ -5,7 +5,7 @@ import { visitOutcomes, type AccessEvent, type NavigateToView, type UserAccount 
 import { visitorEventDisplayName } from "../../lib/format";
 import { useHistoryPage } from "../../lib/useHistoryPage";
 import { HistoryPagination } from "../../ui/HistoryPagination";
-import { Badge, EmptyState, ErrorState, LoadingState, Toolbar } from "../../ui/primitives";
+import { DateInput, Badge, EmptyState, ErrorState, LoadingState, Toolbar } from "../../ui/primitives";
 import { RecoveryAttempts } from "../missedExitRecovery/RecoveryAttempts";
 import { ActivityDetail } from "./ActivityDetail";
 import { outcomes } from "./outcome";
@@ -82,8 +82,8 @@ function VisitHistory({ filter, admin, event, movement, open, close }: {
   return <>
     <div className="history-filters" aria-label="Activity filters">
       <label>Search activity<input type="search" maxLength={120} value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Plate or source" /></label>
-      <label>From<input type="date" value={from} onChange={(e) => setFrom(e.target.value)} /></label>
-      <label>Before<input type="date" value={to} onChange={(e) => setTo(e.target.value)} /></label>
+      <label>From<DateInput hint="Any date" type="date" value={from} onChange={(e) => setFrom(e.target.value)} /></label>
+      <label>Before<DateInput hint="Any date" type="date" value={to} onChange={(e) => setTo(e.target.value)} /></label>
       {filter === "movements" && <label>Status<select value={state} onChange={(e) => setState(e.target.value)}>
         <option value="">All outcomes</option>
         {visitOutcomes.map((key) => <option key={key} value={key}>{outcomes[key].label}</option>)}

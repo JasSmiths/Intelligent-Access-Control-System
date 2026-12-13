@@ -1,6 +1,8 @@
 import type { ScheduleTimeBlock, ScheduleTimeBlocks } from "../../api/types";
 import { scheduleDays } from "../../lib/format";
 
+export const scheduleDayNames = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+
 export type ScheduleCellPoint = {
   day: number;
   slot: number;

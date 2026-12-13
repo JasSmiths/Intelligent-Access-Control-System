@@ -26,12 +26,12 @@
 
 .pass-filter-bar button,
 .visitor-pass-window-select button {
-  min-height: 34px;
+  min-height: var(--control-height);
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 7px;
-  padding: 0 12px;
+  gap: var(--icon-gap);
+  padding: 4px 10px;
   border: 1px solid var(--line);
   border-radius: 8px;
   background: var(--surface);
@@ -247,25 +247,6 @@
   white-space: nowrap;
 }
 
-.visitor-pass-detail-modal {
-  max-height: 100%;
-  overflow: auto;
-  display: grid;
-  width: min(980px, 100%);
-  gap: 18px;
-  padding: 26px 30px 24px;
-  border-radius: 14px;
-  background: linear-gradient(145deg, var(--surface) 0%, color-mix(in srgb, var(--blue-soft) 12%, var(--surface)) 100%);
-  box-shadow: 0 28px 70px rgba(15, 23, 42, 0.16);
-}
-
-.visitor-pass-detail-header {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  gap: 18px;
-  align-items: center;
-}
-
 .visitor-pass-detail-tabs button.active {
   color: var(--blue);
   background: transparent;
@@ -322,7 +303,7 @@
 
 .visitor-pass-detail-tile.green .visitor-pass-detail-tile-icon,
 .visitor-pass-detail-tile.green span:not(.visitor-pass-detail-tile-icon) {
-  color: var(--green);
+  color: var(--green-strong);
 }
 
 .visitor-pass-detail-tile.green .visitor-pass-detail-tile-icon {
@@ -331,7 +312,7 @@
 
 .visitor-pass-detail-tile.amber .visitor-pass-detail-tile-icon,
 .visitor-pass-detail-tile.amber span:not(.visitor-pass-detail-tile-icon) {
-  color: var(--amber);
+  color: var(--amber-strong);
 }
 
 .visitor-pass-detail-tile.amber .visitor-pass-detail-tile-icon {
@@ -340,7 +321,7 @@
 
 .visitor-pass-detail-tile.purple .visitor-pass-detail-tile-icon,
 .visitor-pass-detail-tile.purple span:not(.visitor-pass-detail-tile-icon) {
-  color: var(--violet);
+  color: var(--violet-strong);
 }
 
 .visitor-pass-detail-tile.purple .visitor-pass-detail-tile-icon {
@@ -446,17 +427,17 @@
 }
 
 .visitor-pass-status-pill.tone-green {
-  color: var(--green);
+  color: var(--green-strong);
   background: color-mix(in srgb, var(--green-soft) 78%, var(--surface));
 }
 
 .visitor-pass-status-pill.tone-orange {
-  color: var(--amber);
+  color: var(--amber-strong);
   background: color-mix(in srgb, var(--amber-soft) 78%, var(--surface));
 }
 
 .visitor-pass-status-pill.tone-red {
-  color: var(--red);
+  color: var(--red-strong);
   background: color-mix(in srgb, var(--red-soft) 82%, var(--surface));
 }
 
@@ -546,11 +527,10 @@
 }
 
 .modal-card.visitor-pass-detail-modal {
-  width: min(940px, calc(100vw - 40px));
-  max-height: calc(var(--app-viewport-height) - 40px);
-  grid-template-rows: auto auto minmax(0, 1fr) auto;
+  width: min(940px, 100%);
+  grid-template-rows: auto auto minmax(120px, 1fr) auto;
   gap: 16px;
-  overflow: hidden;
+  overflow: auto;
   padding: 24px;
   border-radius: 12px;
   background: var(--surface);
@@ -593,17 +573,17 @@
   color: var(--text);
   letter-spacing: 0;
   margin-top: 8px;
-  font-size: 30px;
-  line-height: 1.08;
+  font-size: clamp(20px, 3vw, 28px);
+  line-height: 1.15;
 }
 
 .visitor-pass-detail-title p {
-  display: flex;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
   align-items: center;
   color: var(--muted-strong);
   font-weight: 560;
-  flex-wrap: wrap;
-  gap: 8px;
+  gap: var(--icon-gap);
   margin-top: 10px;
   font-size: 14px;
   line-height: 1.35;
@@ -623,9 +603,9 @@
 }
 
 .visitor-pass-detail-header-actions .icon-button {
-  height: 42px;
-  width: 38px;
-  min-height: 38px;
+  height: var(--control-height);
+  width: var(--control-height);
+  min-height: var(--control-height);
   border-radius: 10px;
 }
 
@@ -653,23 +633,20 @@
   border-radius: 0;
   color: var(--muted-strong);
   font-weight: 720;
-  min-height: 38px;
+  min-height: var(--control-height);
   padding: 0 10px;
   font-size: 14px;
 }
 
 .visitor-pass-detail-body {
   display: grid;
+  container-type: inline-size;
+  grid-template-columns: minmax(0, 1fr);
   position: relative;
   min-height: 0;
   overflow: auto;
   gap: 14px;
-  padding: 0 2px 42px 0;
-  background:
-    radial-gradient(ellipse 28% 22% at 26% 70%, rgba(100, 116, 139, 0.16) 0%, rgba(100, 116, 139, 0.08) 46%, rgba(100, 116, 139, 0) 82%),
-    radial-gradient(ellipse 28% 22% at 74% 70%, rgba(100, 116, 139, 0.16) 0%, rgba(100, 116, 139, 0.08) 46%, rgba(100, 116, 139, 0) 82%),
-    radial-gradient(ellipse 44% 18% at 50% 84%, rgba(100, 116, 139, 0.13) 0%, rgba(100, 116, 139, 0.06) 44%, rgba(100, 116, 139, 0) 84%);
-  background-repeat: no-repeat;
+  padding: 0 4px 4px 0;
 }
 
 .visitor-pass-detail-window-card {
@@ -677,7 +654,7 @@
   align-items: center;
   border: 1px solid color-mix(in srgb, var(--blue) 28%, var(--line));
   background: linear-gradient(135deg, color-mix(in srgb, var(--blue-soft) 60%, var(--surface)), var(--surface));
-  grid-template-columns: 52px minmax(180px, max-content) 64px minmax(180px, max-content) minmax(0, 1fr);
+  grid-template-columns: 48px minmax(0, 1fr) 24px minmax(0, 1fr) minmax(0, 1.25fr);
   gap: 12px;
   padding: 16px;
   border-radius: 12px;
@@ -720,14 +697,13 @@
   margin-top: 2px;
   font-size: 15px;
   line-height: 1.25;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .visitor-pass-window-times small,
 .visitor-pass-window-source small {
   display: block;
+  overflow-wrap: anywhere;
   color: var(--muted-strong);
   font-size: 12px;
   line-height: 1.35;
@@ -763,7 +739,26 @@
   color: var(--muted);
   justify-self: center;
   align-self: center;
-  transform: translateX(-30px);
+}
+
+@container (max-width: 640px) {
+  .visitor-pass-detail-window-card {
+    grid-template-columns: 36px minmax(0, 1fr);
+    gap: var(--field-gap);
+    padding: 12px;
+  }
+
+  .visitor-pass-window-orb { width: 34px; height: 34px; }
+  .visitor-pass-window-orb svg { width: 20px; height: 20px; }
+  .visitor-pass-window-arrow { transform: rotate(90deg); }
+  .visitor-pass-window-source {
+    grid-column: 1 / -1;
+    gap: var(--field-gap);
+    padding-left: 0;
+    padding-top: 12px;
+    border-left: 0;
+    border-top: 1px solid var(--line);
+  }
 }
 
 .visitor-pass-detail-grid {
@@ -849,7 +844,7 @@
   background: var(--surface);
   padding: 12px;
   border-radius: 10px;
-  max-height: min(400px, calc(var(--app-viewport-height) - 225px));
+  max-height: 400px;
   padding-left: 18px;
 }
 
@@ -970,15 +965,6 @@
   font-size: 12px;
 }
 
-.modal-actions.visitor-pass-detail-actions {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 10px;
-  padding-top: 16px;
-  border-top: 1px solid var(--line);
-}
-
 .modal-actions.visitor-pass-detail-actions .secondary-button:first-child {
   margin-right: auto;
 }
@@ -987,9 +973,41 @@
 .visitor-pass-detail-actions .secondary-button,
 .visitor-pass-detail-actions .danger-button {
   min-width: 104px;
-  min-height: 38px;
+  min-height: var(--control-height);
   font-size: 13px;
   font-weight: 650;
+}
+
+@container overlay (max-width: 720px) or (max-height: 460px) {
+  .modal-card.visitor-pass-detail-modal { padding: 14px; gap: 10px; }
+  .modal-header.visitor-pass-detail-header { grid-template-columns: 44px minmax(0, 1fr) auto; gap: 10px; }
+  .visitor-pass-avatar { width: 44px; height: 44px; border-radius: 11px; font-size: 16px; }
+  .visitor-pass-detail-title p { font-size: 13px; margin-top: 6px; }
+  .modal-actions.visitor-pass-detail-actions > button { min-width: 0; padding-inline: 9px; }
+}
+
+@container overlay (max-width: 530px) {
+  .modal-header.visitor-pass-detail-header { gap: 8px 10px; }
+  .visitor-pass-detail-header .visitor-pass-avatar { grid-area: 1 / 1 / 3; }
+  .visitor-pass-detail-title, .visitor-pass-detail-header-actions { display: contents; }
+  .visitor-pass-detail-title h2 { grid-area: 2 / 2; margin: 0; }
+  .visitor-pass-detail-title p { grid-column: 1 / -1; margin: 0; }
+  .visitor-pass-detail-header-actions .visitor-pass-status-pill { grid-column: 1 / -1; justify-self: start; }
+  .visitor-pass-detail-header-actions .icon-button { grid-area: 1 / 3 / 3; }
+  .modal-actions.visitor-pass-detail-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .modal-actions.visitor-pass-detail-actions .secondary-button:first-child { margin-right: 0; }
+}
+
+@container overlay (max-width: 285px) {
+  .modal-header.visitor-pass-detail-header { grid-template-columns: minmax(0, 1fr) auto; }
+  .visitor-pass-detail-header .visitor-pass-avatar, .visitor-pass-detail-actions button svg { display: none; }
+  .visitor-pass-detail-title h2 { grid-column: 1; }
+  .visitor-pass-detail-header-actions .icon-button { grid-column: 2; }
+}
+
+@container overlay (max-height: 400px) or ((max-width: 310px) and (max-height: 510px)) {
+  .modal-card.visitor-pass-detail-modal { grid-template-rows: repeat(4, max-content); }
+  .visitor-pass-detail-body { overflow: visible; }
 }
 
 .passes-empty-card {
@@ -1007,67 +1025,21 @@
 }
 
 .visitor-pass-modal {
-  width: min(760px, calc(100vw - 32px));
+  width: min(760px, 100%);
 }
 
 .visitor-date-picker {
   display: grid;
-  gap: 12px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--field-gap);
   padding: 14px;
   border: 1px solid var(--line);
   border-radius: 8px;
   background: var(--surface-soft);
 }
 
-.visitor-date-picker-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.visitor-date-picker-head strong {
-  color: var(--text);
-  font-size: 14px;
-  font-weight: 650;
-}
-
-.visitor-calendar-grid {
-  display: grid;
-  grid-template-columns: repeat(7, minmax(0, 1fr));
-  gap: 6px;
-}
-
-.visitor-calendar-grid span,
-.visitor-calendar-grid button {
-  min-height: 34px;
-  display: grid;
-  place-items: center;
-  border-radius: 8px;
-  font-size: 12px;
-}
-
-.visitor-calendar-grid span {
-  color: var(--muted);
-  font-weight: 650;
-}
-
-.visitor-calendar-grid button {
-  border: 1px solid var(--line);
-  background: var(--surface);
-  color: var(--text);
-  font-weight: 620;
-}
-
-.visitor-calendar-grid button.muted {
-  color: var(--muted);
-  background: color-mix(in srgb, var(--surface) 70%, var(--surface-soft));
-}
-
-.visitor-calendar-grid button.active {
-  border-color: var(--blue);
-  background: var(--action-blue);
-  color: #ffffff;
+@container overlay (max-width: 360px) {
+  .visitor-date-picker .month-picker-days { gap: 3px; }
 }
 
 .visitor-pass-window-select {
@@ -1092,8 +1064,8 @@
 
 .visitor-pass-duration-fields {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 248px), 1fr));
+  gap: var(--field-gap);
   padding: 14px;
   border: 1px solid var(--line);
   border-radius: 8px;
@@ -1102,4 +1074,13 @@
 
 .visitor-pass-duration-fields .field:first-child {
   grid-column: 1 / -1;
+}
+
+@container overlay (max-width: 310px) {
+  .visitor-date-picker, .visitor-pass-duration-fields {
+    padding: 0;
+    border: 0;
+    background: transparent;
+    gap: 16px;
+  }
 }

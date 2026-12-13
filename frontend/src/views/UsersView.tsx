@@ -3,22 +3,24 @@ import { useCoordinatedRead } from "../lib/useCoordinatedRead";
 import { auditResource } from "../lib/realtime";
 import type { RealtimeMessage } from "../api/types";
 const usersEventMatches = (event: RealtimeMessage) => ["user", "person"].includes(auditResource(event));
+import { ProfilePhotoUpload } from "../ui/PhotoUpload";
 import { EditorForm } from "../ui/EditorDialog";
 import { useModalClose } from "../ui/useModalClose";
 import { useEditorDismiss } from "../ui/useEditorDismiss";
 import { useConfirm } from "../ui/useConfirm";
-import { Camera, Key, MessageCircle, Smartphone, Trash2, UserPlus, UserRound } from "lucide-react";
+import { Key, Mail, Smartphone, Trash2, UserPlus, UserRound } from "lucide-react";
 import React from "react";
 import { lookupPeople } from "../api/directory";
 import { useDirectoryOptions } from "../features/directory/reads";
-import { DirectoryPagination } from "../features/directory/DirectoryPagination";
+import { AccountIdentity } from "../features/directory/components";
+import { DirectorySelect } from "../features/directory/DirectorySelect";
 
 import { api } from "../api/client";
 import { confirmedDelete, confirmedPatch, confirmedPost } from "../api/confirmed";
 import { displayUserName, formatDate } from "../lib/format";
 import { fileToDataUrl, mediaSource, UserAvatar } from "../lib/media";
 import { Badge, PanelHeader } from "../ui/primitives";
-import type { Person, UserAccount, UserRole } from "../api/types";
+import type { Person, UserAccount } from "../api/types";
 
 export function UsersView({
   currentUser,
@@ -163,25 +165,23 @@ export function UsersView({
       ) : null}
 
       <div className="card users-card">
-        <PanelHeader title="User Roster" action={`${users.length} accounts`} actionKind="select" />
+        <PanelHeader title="User Roster" count={loading ? undefined : users.length} />
         {loading ? (
           <LoadingState compact label="Loading users" />
         ) : (
-          <div className="users-table">
+          <div className="users-table account-table">
             {users.map((user) => (
-              <article className="user-row" key={user.id}>
+              <article className="user-row account-row" key={user.id}>
                 <UserAvatar user={user} />
-                <div>
-                  <strong>{displayUserName(user)}</strong>
-                  <span>
-                    @{user.username}{user.email ? ` • ${user.email}` : ""}
-                    {user.mobile_phone_number ? ` • ${user.mobile_phone_number}` : ""}
-                    {user.person_id ? ` • linked to ${people.find((person) => person.id === user.person_id)?.display_name ?? "directory person"}` : ""}
-                  </span>
+                <AccountIdentity
+                  user={user}
+                  linkedName={user.person_id ? people.find(person => person.id === user.person_id)?.display_name : undefined}
+                />
+                <div className="account-meta">
+                  <Badge tone={user.role === "admin" ? "blue" : "gray"}>{user.role === "admin" ? "Admin" : "Standard"}</Badge>
+                  <Badge tone={user.is_active ? "green" : "amber"}>{user.is_active ? "Active" : "Inactive"}</Badge>
+                  <time>{user.last_login_at ? `Last sign-in ${formatDate(user.last_login_at)}` : "Never signed in"}</time>
                 </div>
-                <Badge tone={user.role === "admin" ? "blue" : "gray"}>{user.role === "admin" ? "Admin" : "Standard"}</Badge>
-                <Badge tone={user.is_active ? "green" : "amber"}>{user.is_active ? "Active" : "Inactive"}</Badge>
-                <time>{user.last_login_at ? formatDate(user.last_login_at) : "Never signed in"}</time>
                 {isAdmin ? (
                   <div className="user-actions">
                     <button className="secondary-button" disabled={pendingUserIds.has(user.id)} onClick={() => openEdit(user)} type="button">Edit</button>
@@ -243,7 +243,7 @@ function UserModal({
     temporary_password: "",
     generate_password: mode === "create"
   });
-  const existingProfilePhotoSource = mediaSource(user?.profile_photo_url, user?.profile_photo_data_url);
+  const existingProfilePhotoSource = mediaSource(user?.profile_photo_url, user?.profile_photo_data_url, "thumb");
   const personOptions = useDirectoryOptions("people", form.person_id ? [form.person_id] : []);
   const [profilePhotoChanged, setProfilePhotoChanged] = React.useState(false);
   const profilePhotoPreview = form.profile_photo_data_url || (!profilePhotoChanged ? existingProfilePhotoSource : "");
@@ -254,9 +254,7 @@ function UserModal({
 
   const update = (field: keyof typeof form, value: string | boolean) => setForm((current) => ({ ...current, [field]: value }));
 
-  const uploadPhoto = async (event: React.ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
-    if (!file) return;
+  const uploadPhoto = async (file: File) => {
     if (!file.type.startsWith("image/")) {
       setError("Please choose an image file.");
       return;
@@ -332,52 +330,22 @@ function UserModal({
   };
 
   return (
-    <EditorForm modalRef={modalRef}
+    <EditorForm modalRef={modalRef} className="account-editor"
       title={mode === "create" ? "Add User" : "Edit User"}
       description={mode === "create" ? "Create a dashboard login." : "Update account access."}
       onClose={requestClose} onSubmit={submit} saving={submitting}
-      submitLabel={"Save User"}>
+      submitLabel="Save User">
         {error ? <div className="auth-error">{error}</div> : null}
-        <div className="profile-upload-row">
-          <UserAvatar
-            user={{
-              id: user?.id ?? "preview",
-              username: form.username,
-              first_name: String(form.first_name),
-              last_name: String(form.last_name),
-              full_name: `${form.first_name} ${form.last_name}`.trim(),
-              profile_photo_data_url: profilePhotoPreview.startsWith("data:") ? profilePhotoPreview : null,
-              profile_photo_url: profilePhotoPreview && !profilePhotoPreview.startsWith("data:") ? profilePhotoPreview : null,
-              email: form.email || null,
-              mobile_phone_number: String(form.mobile_phone_number || "") || null,
-              role: form.role as UserRole,
-              is_active: Boolean(form.is_active),
-              last_login_at: user?.last_login_at ?? null,
-              person_id: String(form.person_id || "") || null,
-              preferences: user?.preferences ?? { sidebarCollapsed: false },
-              created_at: user?.created_at ?? new Date().toISOString(),
-              updated_at: user?.updated_at ?? new Date().toISOString()
-            }}
-            size="large"
-          />
-          <label className="upload-button">
-            <Camera size={16} />
-            <span>{profilePhotoPreview ? "Change photo" : "Upload profile picture"}</span>
-            <input accept="image/*" onChange={uploadPhoto} type="file" />
-          </label>
-          {profilePhotoPreview ? (
-            <button
-              className="secondary-button"
-              onClick={() => {
-                setProfilePhotoChanged(true);
-                update("profile_photo_data_url", "");
-              }}
-              type="button"
-            >
-              Remove
-            </button>
-          ) : null}
-        </div>
+        <ProfilePhotoUpload
+          firstName={form.first_name}
+          lastName={form.last_name}
+          source={profilePhotoPreview}
+          onChoose={uploadPhoto}
+          onRemove={() => {
+            setProfilePhotoChanged(true);
+            update("profile_photo_data_url", "");
+          }}
+        />
         <div className="field-grid">
           <label className="field">
             <span>First name</span>
@@ -394,19 +362,17 @@ function UserModal({
             </div>
           </label>
         </div>
-        <div className="field-grid">
-          <label className="field">
-            <span>Username</span>
-            <div className="field-control">
-              <UserRound size={17} />
-              <input value={form.username} onChange={(event) => update("username", event.target.value)} required />
-            </div>
-          </label>
-        </div>
+        <label className="field">
+          <span>Username</span>
+          <div className="field-control">
+            <UserRound size={17} />
+            <input value={form.username} onChange={(event) => update("username", event.target.value)} required />
+          </div>
+        </label>
         <label className="field">
           <span>Email</span>
           <div className="field-control">
-            <MessageCircle size={17} />
+            <Mail size={17} />
             <input value={form.email} onChange={(event) => update("email", event.target.value)} type="email" />
           </div>
         </label>
@@ -417,17 +383,15 @@ function UserModal({
             <input value={form.mobile_phone_number} onChange={(event) => update("mobile_phone_number", event.target.value)} type="tel" />
           </div>
         </label>
-        <label className="field">
-          <span>Directory person</span>
-          <input aria-label="Search linked person" placeholder="Search directory people" value={personOptions.query} onChange={(event) => personOptions.setQuery(event.target.value)} />
-          <DirectoryPagination page={personOptions} />
-          <select aria-label="Linked person" value={form.person_id} onChange={(event) => update("person_id", event.target.value)}>
-            <option value="">No linked person</option>
-            {personOptions.items.map((person) => (
-              <option key={person.id} value={person.id}>{person.display_name}</option>
-            ))}
-          </select>
-        </label>
+        <DirectorySelect
+          kind="people"
+          page={personOptions}
+          label="Linked person"
+          searchLabel="Search linked person"
+          emptyLabel="No linked person"
+          value={form.person_id}
+          onChange={id => update("person_id", id)}
+        />
         <div className="field-grid">
           <label className="field">
             <span>Role</span>

@@ -1,4 +1,4 @@
-import { Check, Key, Lock, LogIn, MessageCircle, Shield, ShieldCheck, UserRound } from "lucide-react";
+import { Check, Key, Lock, LogIn, Mail, Shield, ShieldCheck, UserRound } from "lucide-react";
 import React from "react";
 import { api } from "../api/client";
 import type { UserAccount } from "../api/types";
@@ -45,37 +45,41 @@ export function LoginPage({ onLogin }: { onLogin: (user: UserAccount) => void })
   };
   return (
     <main className="auth-page">
-      <form className="auth-card" onSubmit={submit}>
-        <div className="auth-mark">
-          <ShieldCheck size={30} />
-        </div>
-        <div>
-          <h1>Welcome back</h1>
-          <p>Sign in to Crest House access control.</p>
-        </div>
-        {error ? <div className="auth-error">{error}</div> : null}
-        <label className="field">
-          <span>Username</span>
-          <div className="field-control">
-            <UserRound size={17} />
-            <input value={username} onChange={(event) => setUsername(event.target.value)} autoComplete="username" required />
+      <form className="auth-card login-card" onSubmit={submit}>
+        <div className="login-intro">
+          <div className="auth-mark">
+            <ShieldCheck size={30} />
           </div>
-        </label>
-        <label className="field">
-          <span>Password</span>
-          <div className="field-control">
-            <Lock size={17} />
-            <input value={password} onChange={(event) => setPassword(event.target.value)} type="password" autoComplete="current-password" required />
+          <div>
+            <h1>Welcome back</h1>
+            <p>Sign in to Crest House access control.</p>
           </div>
-        </label>
-        <label className="check-row">
-          <input checked={rememberMe} onChange={(event) => setRememberMe(event.target.checked)} type="checkbox" />
-          <span>Remember me on this device</span>
-        </label>
-        <button className="primary-button auth-submit" disabled={submitting} type="submit">
-          <LogIn size={17} />
-          {submitting ? "Signing in..." : "Sign in"}
-        </button>
+          {error ? <div className="auth-error" role="alert">{error}</div> : null}
+        </div>
+        <div className="login-controls">
+          <label className="field">
+            <span>Username</span>
+            <div className="field-control">
+              <UserRound size={17} />
+              <input value={username} onChange={(event) => setUsername(event.target.value)} autoComplete="username" required />
+            </div>
+          </label>
+          <label className="field">
+            <span>Password</span>
+            <div className="field-control">
+              <Lock size={17} />
+              <input value={password} onChange={(event) => setPassword(event.target.value)} type="password" autoComplete="current-password" required />
+            </div>
+          </label>
+          <label className="check-row">
+            <input checked={rememberMe} onChange={(event) => setRememberMe(event.target.checked)} type="checkbox" />
+            <span>Remember me on this device</span>
+          </label>
+          <button className="primary-button auth-submit" disabled={submitting} type="submit">
+            <LogIn size={17} />
+            {submitting ? "Signing in..." : "Sign in"}
+          </button>
+        </div>
       </form>
     </main>
   );
@@ -83,8 +87,8 @@ export function LoginPage({ onLogin }: { onLogin: (user: UserAccount) => void })
 export function SetupPage({ onComplete }: { onComplete: (user: UserAccount) => void }) {
   const [form, setForm] = React.useState({
     username: "",
-    first_name: "Jason",
-    last_name: "Smith",
+    first_name: "",
+    last_name: "",
     email: "",
     password: ""
   });
@@ -120,7 +124,7 @@ export function SetupPage({ onComplete }: { onComplete: (user: UserAccount) => v
           <h1>First-run setup</h1>
           <p>Create the master Admin account. This setup locks once the first user exists.</p>
         </div>
-        {error ? <div className="auth-error">{error}</div> : null}
+        {error ? <div className="auth-error" role="alert">{error}</div> : null}
         <div className="field-grid">
           <label className="field">
             <span>First name</span>
@@ -137,19 +141,17 @@ export function SetupPage({ onComplete }: { onComplete: (user: UserAccount) => v
             </div>
           </label>
         </div>
-        <div className="field-grid">
-          <label className="field">
-            <span>Username</span>
-            <div className="field-control">
-              <UserRound size={17} />
-              <input value={form.username} onChange={(event) => update("username", event.target.value)} autoComplete="username" required />
-            </div>
-          </label>
-        </div>
+        <label className="field">
+          <span>Username</span>
+          <div className="field-control">
+            <UserRound size={17} />
+            <input value={form.username} onChange={(event) => update("username", event.target.value)} autoComplete="username" required />
+          </div>
+        </label>
         <label className="field">
           <span>Email</span>
           <div className="field-control">
-            <MessageCircle size={17} />
+            <Mail size={17} />
             <input value={form.email} onChange={(event) => update("email", event.target.value)} type="email" autoComplete="email" />
           </div>
         </label>

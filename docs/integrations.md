@@ -241,6 +241,21 @@ invalid, late or unavailable evidence leaves the original read in place.
 Timing diagnostics remain independent. This check creates no second webhook,
 does not revisit completed decisions and does not run during historical backfill.
 
+Admins can compare sources at `GET /api/v1/diagnostics/lpr-timing`. The
+`limit` controls the detail rows. The comparison uses the current in-memory
+sample (up to 2,000 observations). For each camera and Protect event, it takes
+the first consistent single-trigger webhook plate with a unique exact directory
+match. It measures the first matching WebSocket reading and track lookup
+separately. A positive median lead means the source was earlier than the webhook.
+Track availability includes queue time, retries and the API request. The
+original stream receipt and frame time remain separate.
+
+Missing matches and conflicting readings are counted. A source can give both
+a wrong reading and a later match. Agreement with a registered plate is a
+reference for timing, not proof of identity or permission to open the gate.
+Restarts clear the sample and stream gaps invalidate affected evidence. These
+figures cannot establish the number of missed webhooks.
+
 ## Commands, confirmation and evidence
 
 Gate opens use
@@ -392,6 +407,19 @@ advancement commit together. Provider calls run outside SQL locks; configuration
 and provider generation are checked again at acceptance. Startup and periodic
 recovery share this progress. Candidate processing errors remain separate from
 discovery coverage and never authorize hardware or notification replay.
+
+An explicit plate detection with no usable track or a capture time outside the
+requested interval gets a warning in the Admin audit (`access_event.discovery_unresolved`).
+The event reference, start time and reason commit with the page advance. No
+candidate is created, so the next detection can proceed and a later overlap
+can still recover a clearer reading. A completed scan can have unresolved
+readings. Its audit reports the count and a warning.
+
+A held scan opens one Needs attention alert immediately. Three consecutive
+periodic checks without a committed advance also open it. Processing an
+existing page counts as progress, as does completing an empty interval.
+The alert closes when discovery catches up. This uses the existing optional
+Needs attention notification rule and is separate from connection status.
 
 Each discovery cycle admits at most four raw pages, 32 event records and 36
 list/detail/track reads (a track operation reserves two reads), with a ten-second

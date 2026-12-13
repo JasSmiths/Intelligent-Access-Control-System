@@ -49,6 +49,8 @@ it.each(["keyboard", "mouse"])("inserts a variable before punctuation without ad
   expect(screen.getByTestId("value").textContent).toBe("arrived @VehicleTimeAway, I've let her in.");
   expect(window.getSelection()!.focusNode).toBe(editor);
   expect(window.getSelection()!.focusOffset).toBe(2);
+  fireEvent(document, new Event("selectionchange"));
+  expect(screen.queryByRole("listbox", { name: "Notification variables" })).toBeNull();
 });
 
 it.each([" ", ""])("inserts a variable without adding to the existing suffix %j", (suffix) => {
@@ -64,6 +66,22 @@ it.each([" ", ""])("inserts a variable without adding to the existing suffix %j"
   fireEvent.keyDown(editor, {key: "Tab"});
 
   expect(screen.getByTestId("value").textContent).toBe(`arrived @VehicleTimeAway${suffix}`);
+});
+
+it("keeps suggestions open when an existing variable moves under the pointer", () => {
+  render(<Editor initialValue="@FirstName arrived @" />);
+  const editor = screen.getByRole("textbox", { name: "Message" });
+  const token = screen.getByRole("button", { name: /Recipients for @FirstName/ });
+  editor.focus();
+  const text = editor.lastChild!;
+  window.getSelection()!.collapse(text, text.textContent!.length);
+  fireEvent.input(editor);
+  fireEvent.mouseOver(token);
+  expect(screen.getByRole("listbox")).toBeVisible();
+  expect(screen.queryByRole("dialog")).toBeNull();
+  fireEvent.click(token);
+  expect(screen.getByRole("dialog", { name: /Recipients for @FirstName/ })).toBeVisible();
+  expect(screen.queryByRole("listbox")).toBeNull();
 });
 
 it("restricts just the hovered occurrence and can restore Everyone", () => {

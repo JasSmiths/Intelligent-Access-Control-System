@@ -56,6 +56,41 @@ screenshots use the same output directory. Browser emulation does not establish
 physical-device keyboard, zoom, hinge or safe-area behavior. Report unavailable
 device checks as limits.
 
+Run `CI=1 npm run test:e2e -- e2e/layout.spec.ts` for the
+[layout regression suite](../frontend/e2e/layout.spec.ts). It measures space
+between time controls, icon and heading separation, native field size and
+alignment, calendar visibility, and access to editor actions after resizing.
+It covers the [Duo Safari viewports](https://webkit.org/blog/18486/) with
+browser controls expanded and collapsed, including Split View, plus phone,
+tablet and MacBook sizes. It checks the compact navigation bar, blank setup
+fields, alert rows with long messages and stacked notifications. Directory
+checks compare assignment controls with short and long result lists, keep a
+selected person visible when a search returns no matches, verify the widths
+of single account and notification fields, and distinguish a superseded editor
+read from a failed one. With the sidebar open on tablets, Zones and workflow
+tables must fit their own panels. Simulated keyboards exercise both report
+calendars, the notification recipient picker and the message cursor next to
+variable suggestions. Accepting a variable must release Enter and Tab.
+
+The schedule tests cover a cancelled touch, tapping, Draw mode and keyboard
+navigation. On touchscreens, swipe to scroll, tap to change one slot or turn
+on Draw to select a range. Mouse dragging remains available. Keyboard users
+can move between slots with the arrows, jump within a day with Home or End,
+toggle the focused slot with Space or Enter, and leave the grid with Tab.
+The [pop-up keyboard tests](../frontend/e2e/popup-keyboard.spec.ts) check
+choosing, removing and selecting the same draft photo again in the person,
+vehicle and user editors. They also check focus and dismissal in the profile,
+workflow and schedule menus. Shift+F10 opens the schedule menu. Visitor and
+report calendars use one Tab stop for the month grid. Arrows move focus across
+dates until Enter or Space selects one. Tab reaches the time fields and Escape
+leaves the report picker.
+The [presence](../frontend/e2e/compact-presence.spec.ts) and
+[GUI completion](../frontend/e2e/gui-completion.spec.ts) checks also exercise
+scrolling and keyboard dismissal of populated previews. Resizing beneath a
+stationary pointer must preserve the selected roster. Switching counters by
+mouse or keyboard must show only the new roster. Recovery tests verify the
+filter grid, the attempt details panel and keyboard focus after closing it.
+
 The [theme startup fixture](../frontend/e2e/theme-startup.spec.ts) withholds application
 code to check the initial canvas, then loads and reloads the dashboard with
 saved, system, missing and invalid appearance settings in Chromium/WebKit. It

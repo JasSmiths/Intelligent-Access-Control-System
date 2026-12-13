@@ -103,7 +103,6 @@ export function AuthSecretSecurityPanel() {
                 onKeyDown={(event) => {
                   if (event.key === "Enter") event.preventDefault();
                 }}
-                placeholder="Leave blank to generate a secure secret"
                 type="password"
               />
             </div>

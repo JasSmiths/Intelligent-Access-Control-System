@@ -15,7 +15,7 @@
 
 .alert-status-tabs {
   display: inline-flex;
-  height: 40px;
+  height: var(--control-height);
   gap: 4px;
   padding: 3px;
   border: 1px solid var(--line);
@@ -43,12 +43,6 @@
 .alerts-search {
   flex: 1 1 280px;
   width: auto;
-  height: 40px;
-  min-width: 0;
-}
-
-.alerts-controls .alerts-search input::placeholder {
-  color: var(--muted);
 }
 
 .alerts-select {
@@ -57,15 +51,14 @@
 
 .alerts-controls select {
   appearance: none;
-  height: 40px;
-  min-height: 40px;
+  height: var(--control-height);
   width: 100%;
   border: 1px solid var(--line);
   border-radius: 8px;
   padding: 0 34px 0 12px;
   background: var(--surface);
   color: var(--text);
-  font-size: 13px;
+  font-size: var(--control-font-size);
 }
 
 .alerts-select > svg {
@@ -78,32 +71,19 @@
 }
 
 .alerts-controls .history-date-range {
-  flex: 0 1 280px;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 142px), 1fr));
+  gap: var(--field-gap);
+  flex: 0 1 312px;
   min-width: 0;
-  gap: 12px;
 }
 
 .alerts-controls .history-date-field {
   min-width: 0;
 }
 
-.alerts-controls .history-date-field input {
-  height: 40px;
-  min-height: 40px;
-  width: 100%;
-  min-width: 0;
-  font-size: 13px;
-}
-
 .alerts-controls > .secondary-button {
-  min-height: 40px;
-}
-
-@media (max-width: 360px) {
-  .alerts-controls .history-date-range {
-    flex-direction: column;
-    align-items: stretch;
-  }
+  min-height: var(--control-height);
 }
 
 .alerts-list {
@@ -272,7 +252,7 @@
 }
 
 .toolbar select {
-  height: 36px;
+  font-size: var(--control-font-size);
   border: 1px solid var(--line);
   border-radius: 8px;
   background: var(--surface);
@@ -282,76 +262,6 @@
 
 .table-card {
   overflow: hidden;
-}
-
-@media (max-width: 980px) {
-
-  .zone-shadow-table-card {
-    overflow-x: visible;
-  }
-
-  .zone-shadow-table {
-    width: 100%;
-    min-width: 0;
-    display: block;
-  }
-
-  .zone-shadow-table thead {
-    display: none;
-  }
-
-  .zone-shadow-table tbody {
-    display: grid;
-    gap: 8px;
-    padding: 10px;
-  }
-
-  .zone-shadow-table tr {
-    display: grid;
-    gap: 10px 12px;
-    padding: 12px;
-    border: 1px solid var(--line);
-    border-radius: 8px;
-    background: var(--surface);
-  }
-
-  .zone-shadow-table tr {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
-  .zone-shadow-table th,
-  .zone-shadow-table td {
-    min-width: 0;
-    width: auto !important;
-    display: grid;
-    gap: 4px;
-    padding: 0;
-    border-bottom: 0;
-    text-align: left;
-  }
-
-  .zone-shadow-table td::before {
-    color: var(--muted);
-    font-size: 10px;
-    font-weight: 740;
-    letter-spacing: 0;
-    line-height: 1.2;
-    text-transform: uppercase;
-  }
-
-  .zone-shadow-table td:nth-child(6),
-  .zone-shadow-table td:nth-child(7) {
-    grid-column: 1 / -1;
-  }
-
-
-  .zone-shadow-table td:nth-child(1)::before { content: "Plate detected"; }
-  .zone-shadow-table td:nth-child(2)::before { content: "Day/night"; }
-  .zone-shadow-table td:nth-child(3)::before { content: "Zone"; }
-  .zone-shadow-table td:nth-child(4)::before { content: "Status"; }
-  .zone-shadow-table td:nth-child(5)::before { content: "Level"; }
-  .zone-shadow-table td:nth-child(6)::before { content: "Decision"; }
-  .zone-shadow-table td:nth-child(7)::before { content: "Time"; }
 }
 
 table {
@@ -387,6 +297,7 @@ tr:last-child td {
 }
 
 .zone-shadow-table-card {
+  container: zones / inline-size;
   overflow-x: auto;
 }
 
@@ -401,17 +312,15 @@ tr:last-child td {
 .zone-mode-toggle {
   display: grid;
   grid-template-columns: repeat(2, minmax(74px, 1fr));
-  gap: 4px;
-  padding: 4px;
-  border: 1px solid var(--line);
   border-radius: 8px;
+  box-shadow: inset 0 0 0 1px var(--line);
   background: var(--surface-soft);
 }
 
 .zone-mode-toggle button {
-  min-height: 32px;
-  border: 0;
-  border-radius: 6px;
+  min-height: var(--control-height);
+  border: 4px solid transparent;
+  border-radius: 10px;
   background: transparent;
   color: var(--muted);
   font-size: 12px;
@@ -419,7 +328,7 @@ tr:last-child td {
 }
 
 .zone-mode-toggle button.active {
-  background: var(--blue-soft);
+  background: var(--blue-soft) padding-box;
   color: var(--blue-strong);
 }
 
@@ -442,15 +351,76 @@ tr:last-child td {
 }
 
 .zone-shadow-table td,
-.zone-shadow-table .badge,
 .zone-shadow-table .table-muted-line {
   overflow-wrap: anywhere;
 }
 
-@media (max-width: 980px) {
+.zone-shadow-table .badge {
+  justify-self: start;
+  overflow-wrap: normal;
+}
+
+@container zones (max-width: 920px) {
   .zone-shadow-table {
+    width: 100%;
     min-width: 0;
+    display: block;
   }
+
+  .zone-shadow-table thead {
+    display: none;
+  }
+
+  .zone-shadow-table tbody {
+    display: grid;
+    gap: 8px;
+    padding: 10px;
+  }
+
+  .zone-shadow-table tr {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 14px 12px;
+    padding: 12px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--surface);
+  }
+
+  .zone-shadow-table th,
+  .zone-shadow-table td {
+    min-width: 0;
+    width: auto;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    align-content: start;
+    gap: 4px;
+    padding: 0;
+    border-bottom: 0;
+    text-align: left;
+  }
+
+  .zone-shadow-table td::before {
+    color: var(--muted);
+    font-size: 10px;
+    font-weight: 740;
+    letter-spacing: 0;
+    line-height: 1.2;
+    text-transform: uppercase;
+  }
+
+  .zone-shadow-table td[colspan],
+  .zone-shadow-table td:nth-child(7) {
+    grid-column: 1 / -1;
+  }
+
+  .zone-shadow-table td:nth-child(1):not([colspan])::before { content: "Plate detected"; }
+  .zone-shadow-table td:nth-child(2)::before { content: "Day/night"; }
+  .zone-shadow-table td:nth-child(3)::before { content: "Zone"; }
+  .zone-shadow-table td:nth-child(4)::before { content: "Status"; }
+  .zone-shadow-table td:nth-child(5)::before { content: "Level"; }
+  .zone-shadow-table td:nth-child(6)::before { content: "Zone filter result"; }
+  .zone-shadow-table td:nth-child(7)::before { content: "Observed / access decision"; }
 
   .zone-shadow-decision-cell {
     min-width: 0;
@@ -458,20 +428,21 @@ tr:last-child td {
   }
 }
 
-@media (max-width: 560px) {
-  .zone-shadow-table tbody {
-    padding: 8px;
-  }
-
+@container zones (640px <= width <= 920px) {
   .zone-shadow-table tr {
-    grid-template-columns: 1fr;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
   }
-
-  .zone-shadow-table td:nth-child(6),
   .zone-shadow-table td:nth-child(7) {
-    grid-column: auto;
+    grid-column: span 2;
   }
+}
 
+@container zones (max-width: 333px) {
+  .zone-shadow-table tbody { padding: 8px; }
+  .zone-shadow-table tr { grid-template-columns: minmax(0, 1fr); }
+}
+
+@media (max-width: 560px) {
   .zone-toolbar-actions {
     width: 100%;
     justify-content: flex-start;
@@ -524,12 +495,27 @@ tr:last-child td {
 
 .settings-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 14px;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+  gap: 16px;
+  min-width: 0;
 }
 
-.settings-grid .card {
-  min-height: 140px;
+.settings-grid > .card {
+  min-width: 0;
+  display: grid;
+  gap: 16px;
+}
+
+.settings-grid .card-header { margin-bottom: 0; flex-wrap: wrap; }
+.settings-fields-card { container-type: inline-size; }
+.settings-fields-card:only-child { max-width: 1024px; }
+.settings-note { margin: 0; color: var(--muted-strong); font-size: 13px; line-height: 1.5; }
+
+@media (min-width: 1160px) {
+  .settings-grid:has(.auth-secret-panel) {
+    grid-template-columns: minmax(0, 1.6fr) minmax(300px, 1fr);
+  }
 }
 
 .settings-list {
@@ -541,21 +527,14 @@ tr:last-child td {
   display: flex;
   flex-wrap: wrap;
   align-items: end;
-  gap: 10px;
-  padding: 10px;
+  gap: var(--field-gap);
+  padding: 12px;
   border: 1px solid var(--line);
   border-radius: 8px;
   background: var(--surface);
 }
 
-.history-filters label {
-  display: grid;
-  gap: 4px;
-  min-width: 140px;
-  color: var(--muted-strong);
-  font-size: 12px;
-}
-
+.history-filters label,
 .history-date-field {
   display: grid;
   gap: 4px;
@@ -564,25 +543,22 @@ tr:last-child td {
   font-size: 12px;
 }
 
-.history-date-field input {
-  min-height: 36px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  padding: 0 10px;
-  background: var(--surface);
-  color: var(--text);
-}
-
+.history-date-field input,
 .history-filters input,
 .history-filters select {
-  min-height: 36px;
-  max-width: 100%;
+  width: 100%;
+  min-width: 0;
+  min-height: var(--control-height);
   border: 1px solid var(--line);
   border-radius: 8px;
   padding: 0 10px;
   background: var(--surface);
   color: var(--text);
-  font: inherit;
+  font-size: var(--control-font-size);
+}
+
+.history-filters .secondary-button {
+  min-height: var(--control-height);
 }
 
 .history-new-activity {

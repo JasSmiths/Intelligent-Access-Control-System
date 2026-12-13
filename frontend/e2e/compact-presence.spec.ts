@@ -59,3 +59,48 @@ for (const width of [390, 1440, 900]) {
     await page.screenshot({ path: testInfo.outputPath(`presence-summary-${width}.png`), fullPage: true });
   });
 }
+
+test("only the intended presence preview stays open across pointer, keyboard and resize", async ({ page }) => {
+  const network = await fixture(page);
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto("/");
+  const inside = page.getByLabel("People inside now", { exact: true });
+  const forecast = page.getByLabel("Expected arrivals today", { exact: true });
+  const exits = page.getByLabel("People who exited today", { exact: true });
+  const previews = page.getByRole("tooltip");
+  await forecast.click();
+  await expect(forecast.getByRole("tooltip")).toBeVisible();
+  // At this width the stationary pointer moves over Inside Now as the columns reflow.
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+  await expect(previews).toHaveCount(1);
+  await expect(forecast.getByRole("tooltip")).toBeVisible();
+  await exits.hover();
+  await expect(exits.getByRole("tooltip")).toBeVisible();
+  await expect(previews).toHaveCount(1);
+  await inside.focus();
+  await expect(inside.getByRole("tooltip")).toBeVisible();
+  await expect(previews).toHaveCount(1);
+  await page.keyboard.press("Escape");
+  await expect(previews).toHaveCount(0);
+  await expect(inside).toBeFocused();
+  expect(network.unexpected).toEqual([]);
+});
+
+test("the full presence roster can be read and dismissed in short landscape", async ({ page }) => {
+  const network = await fixture(page);
+  await page.setViewportSize({ width: 594, height: 368 });
+  await page.goto("/");
+  const inside = page.getByLabel("People inside now", { exact: true });
+  await inside.evaluate(element => element.scrollIntoView({ block: "center" }));
+  await inside.focus();
+  const roster = inside.getByRole("tooltip");
+  await expect(roster).toBeInViewport({ ratio: 0.99 });
+  await expect(roster.locator(".expected-tooltip-person").nth(2)).toBeInViewport({ ratio: 0.99 });
+  for (let index = 0; index < 8; index++) await inside.press("ArrowDown");
+  await expect(roster.getByText("+13 more inside")).toBeInViewport({ ratio: 0.99 });
+  await inside.press("Escape");
+  await expect(roster).toBeHidden();
+  await expect(inside).toBeFocused();
+  expect(network.unexpected).toEqual([]);
+});

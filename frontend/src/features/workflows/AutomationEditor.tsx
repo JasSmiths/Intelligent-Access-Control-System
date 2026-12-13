@@ -1,11 +1,11 @@
 import { CheckCircle2, Play, Plus, Trash2 } from "lucide-react";
 import React from "react";
 import { useDirectoryOptions } from "../directory/reads";
-import { DirectoryPagination } from "../directory/DirectoryPagination";
+import { DirectorySelect } from "../directory/DirectorySelect";
 import type { AutomationDryRun, AutomationAction, AutomationCatalogGroup, AutomationCatalogItem, AutomationNode, AutomationVariable } from "../../api/workflows";
 import { fromDateTimeLocal, titleCase, toDateTimeLocal } from "../../lib/format";
-import { Badge } from "../../ui/primitives";
-import { automationCategoryIcon, automationNodeIcon, createAutomationNode } from "./automationModel";
+import { DateInput, Badge } from "../../ui/primitives";
+import { automationCategoryIcon, automationNodeIcon, automationStepLabel, createAutomationNode } from "./automationModel";
 import { TwoPaneSelectionModal } from "./components";
 import { matchesSearchText } from "./model";
 import { AutomationActionConfigEditor } from "./AutomationActionConfigEditor";
@@ -90,32 +90,32 @@ function AutomationNodeCard({
       <div className="workflow-card-title">
         <Icon size={16} />
         <span>
-          <strong>{meta?.label ?? titleCase(node.type)}</strong>
-          <small>{meta?.description ?? node.type}</small>
+          <strong>{automationStepLabel(node.type, meta)}</strong>
+          {meta?.description && <small>{meta.description}</small>}
         </span>
         <button className="icon-button danger" onClick={onRemove} type="button" aria-label={`Remove ${kind}`}><Trash2 size={14} /></button>
       </div>
 
-      {node.type.includes("person.") || node.type.includes("vehicle.") || node.type === "vehicle.known_plate" || node.type === "vehicle.outside_schedule" ? (
+      {directoryNode ? (
         <div className="field-grid compact-field-grid">
-          <label className="field compact-field">
-            <span>Person</span>
-            <input aria-label="Search automation person" placeholder="Search people" value={personOptions.query} onChange={(event) => personOptions.setQuery(event.target.value)} />
-            <DirectoryPagination page={personOptions} />
-            <select aria-label="Person" value={String(node.config.person_id ?? "")} onChange={(event) => updateConfig({ person_id: event.target.value })}>
-              <option value="">From trigger context</option>
-              {personOptions.items.map((person) => <option key={person.id} value={person.id}>{person.display_name}</option>)}
-            </select>
-          </label>
-          <label className="field compact-field">
-            <span>Vehicle</span>
-            <input aria-label="Search automation vehicle" placeholder="Search vehicles" value={vehicleOptions.query} onChange={(event) => vehicleOptions.setQuery(event.target.value)} />
-            <DirectoryPagination page={vehicleOptions} />
-            <select aria-label="Vehicle" value={String(node.config.vehicle_id ?? "")} onChange={(event) => updateConfig({ vehicle_id: event.target.value })}>
-              <option value="">From trigger context</option>
-              {vehicleOptions.items.map((vehicle) => <option key={vehicle.id} value={vehicle.id}>{vehicle.registration_number}</option>)}
-            </select>
-          </label>
+          <DirectorySelect
+            kind="people"
+            page={personOptions}
+            label="Person"
+            searchLabel="Search automation person"
+            emptyLabel="From trigger context"
+            value={String(node.config.person_id ?? "")}
+            onChange={id => updateConfig({ person_id: id })}
+          />
+          <DirectorySelect
+            kind="vehicles"
+            page={vehicleOptions}
+            label="Vehicle"
+            searchLabel="Search automation vehicle"
+            emptyLabel="From trigger context"
+            value={String(node.config.vehicle_id ?? "")}
+            onChange={id => updateConfig({ vehicle_id: id })}
+          />
         </div>
       ) : null}
 
@@ -128,9 +128,9 @@ function AutomationNodeCard({
 
       {node.type === "time.specific_datetime" ? (
         <div className="field-grid compact-field-grid">
-          <label className="field compact-field"><span>Run at</span><input type="datetime-local" value={toDateTimeLocal(String(node.config.run_at ?? ""))} onChange={(event) => updateConfig({ run_at: fromDateTimeLocal(event.target.value) })} /></label>
+          <label className="field compact-field"><span>Run at</span><DateInput hint="Choose date and time" type="datetime-local" value={toDateTimeLocal(String(node.config.run_at ?? ""))} onChange={(event) => updateConfig({ run_at: fromDateTimeLocal(event.target.value) })} /></label>
           <label className="field compact-field"><span>Recurrence</span><select value={String(node.config.recurrence ?? "none")} onChange={(event) => updateConfig({ recurrence: event.target.value, single_use: event.target.value === "none" })}><option value="none">Once</option><option value="daily">Daily</option><option value="weekly">Weekly</option><option value="monthly">Monthly</option></select></label>
-          <label className="field compact-field"><span>End date</span><input type="datetime-local" value={toDateTimeLocal(String(node.config.end_at ?? ""))} onChange={(event) => updateConfig({ end_at: fromDateTimeLocal(event.target.value) })} /></label>
+          <label className="field compact-field"><span>End date</span><DateInput hint="No end date" type="datetime-local" value={toDateTimeLocal(String(node.config.end_at ?? ""))} onChange={(event) => updateConfig({ end_at: fromDateTimeLocal(event.target.value) })} /></label>
         </div>
       ) : null}
 
@@ -144,7 +144,7 @@ function AutomationNodeCard({
       {node.type === "time.cron" ? (
         <div className="field-grid compact-field-grid">
           <label className="field compact-field"><span>Cron</span><input value={String(node.config.cron_expression ?? "")} onChange={(event) => updateConfig({ cron_expression: event.target.value })} placeholder="0 21 * * 4" /></label>
-          <label className="field compact-field"><span>End date</span><input type="datetime-local" value={toDateTimeLocal(String(node.config.end_at ?? ""))} onChange={(event) => updateConfig({ end_at: fromDateTimeLocal(event.target.value) })} /></label>
+          <label className="field compact-field"><span>End date</span><DateInput hint="No end date" type="datetime-local" value={toDateTimeLocal(String(node.config.end_at ?? ""))} onChange={(event) => updateConfig({ end_at: fromDateTimeLocal(event.target.value) })} /></label>
         </div>
       ) : null}
 
@@ -153,7 +153,7 @@ function AutomationNodeCard({
       {node.type.startsWith("webhook.") ? (
         <label className="field compact-field">
           <span>Webhook key</span>
-          <input value={String(node.config.webhook_key ?? "")} onChange={(event) => updateConfig({ webhook_key: event.target.value })} placeholder="Ungguessable endpoint key" />
+          <input value={String(node.config.webhook_key ?? "")} onChange={(event) => updateConfig({ webhook_key: event.target.value })} placeholder="Random key" />
         </label>
       ) : null}
 
@@ -235,7 +235,7 @@ export function AutomationSelectionModal({
             return (
               <button className="two-pane-item-card automation-selector-card" key={item.type} onClick={() => onSelect(createAutomationNode(kind, item.type, item))} type="button">
                 <Icon size={18} />
-                <span><strong>{item.label}</strong><small>{item.description ?? item.type}</small></span>
+                <span><strong>{item.label}</strong>{item.description && <small>{item.description}</small>}</span>
               </button>
             );
           })}
@@ -246,9 +246,11 @@ export function AutomationSelectionModal({
 }
 
 export function AutomationPreviewPanel({
+  actionMeta,
   actions,
   dryRun
 }: {
+  actionMeta: ReadonlyMap<string, AutomationCatalogItem>;
   actions: Array<AutomationAction & { renderedReason: string }>;
   dryRun: AutomationDryRun | null;
 }) {
@@ -263,7 +265,7 @@ export function AutomationPreviewPanel({
       <div className="notification-preview-stack">
         {!dryRun && (actions.length ? actions.map((action) => (
           <article className="notification-preview-card-inline" key={action.id}>
-            <div><Play size={16} /><strong>{titleCase(action.type)}</strong><Badge tone="green">Then</Badge></div>
+            <div><Play size={16} /><strong>{automationStepLabel(action.type, actionMeta.get(action.type))}</strong><Badge tone="green">Then</Badge></div>
             <p>{action.renderedReason || action.reason_template || "Default audit reason will be used."}</p>
           </article>
         )) : <div className="notification-endpoint-empty">Add an action to preview automation output.</div>)}
@@ -278,7 +280,7 @@ export function AutomationPreviewPanel({
           <article className="notification-preview-card-inline" key={preview.id}>
             <div>
               <Play size={16} />
-              <strong>{titleCase(preview.type)}</strong>
+              <strong>{automationStepLabel(preview.type, actionMeta.get(preview.type))}</strong>
               <Badge tone={preview.would_execute ? "blue" : "amber"}>{preview.would_execute ? "Can run" : "Skipped"}</Badge>
             </div>
             <p>

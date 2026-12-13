@@ -1,5 +1,6 @@
 import { CHANNEL_METADATA, isNotificationChannelType } from "../../api/generated/workflows";
 import { useModalClose } from "../../ui/useModalClose";
+import { getUsableViewportBounds, observeOverlayPlacement } from "../../lib/viewportPlacement";
 import { AlertTriangle, Check, Plus, Search, Smartphone, Sparkles, Trash2, Users, X } from "lucide-react";
 import React from "react";
 import { createPortal } from "react-dom";
@@ -121,8 +122,9 @@ export function NotificationActionCard({
       <div className="workflow-target-chips" aria-label={`${meta.label} selected endpoints`}>
         {targetChips.map((chip) => (
           <span className={`workflow-target-chip${chip.unavailable ? " unavailable" : ""}${action.type === "mobile" ? " workflow-recipient-pill" : ""}`} key={chip.id}>
-            <strong>{chip.provider}</strong>
-            <span>{chip.label}</span>
+            <span className="workflow-target-name">
+              <strong>{chip.provider}</strong> <span>{chip.label}</span>
+            </span>
             {action.type === "mobile" && editableTargetIds.includes(chip.id) ? (
               <button
                 className="workflow-recipient-remove"
@@ -287,10 +289,20 @@ function NotificationRecipientModal({ endpoints, onClose: finishClose, onAdd: fi
   React.useEffect(() => {
     const previousFocus = document.activeElement as HTMLElement | null;
     const dialog = dialogRef.current;
-    dialog?.showModal();
-    dialog?.querySelector<HTMLInputElement>("input")?.focus();
+    if (!dialog) return;
+    dialog.showModal();
+    // Native dialogs sit above the editor backdrop, including its keyboard insets.
+    const stopPositioning = observeOverlayPlacement(null, null, () => {
+      const { top, right, bottom, left } = getUsableViewportBounds();
+      const height = bottom - top;
+      dialog.style.inset = `${top}px ${window.innerWidth - right}px ${window.innerHeight - bottom}px ${left}px`;
+      dialog.style.setProperty("--recipient-height", `${height}px`);
+      dialog.toggleAttribute("data-compact", height < 380);
+    });
+    dialog.querySelector<HTMLInputElement>("input")?.focus({ preventScroll: true });
     return () => {
-      dialog?.close();
+      stopPositioning();
+      dialog.close();
       previousFocus?.focus();
     };
   }, []);
@@ -305,7 +317,7 @@ function NotificationRecipientModal({ endpoints, onClose: finishClose, onAdd: fi
       </div>
       <div className="workflow-recipient-search">
         <Search size={17} />
-        <input aria-label="Search recipients" placeholder="Search by name or provider…" value={query} onChange={(event) => setQuery(event.target.value)} autoFocus />
+        <input aria-label="Search recipients" placeholder="Name or provider" value={query} onChange={(event) => setQuery(event.target.value)} autoFocus />
       </div>
       <div className="workflow-recipient-results">
         {providers.map((provider) => (

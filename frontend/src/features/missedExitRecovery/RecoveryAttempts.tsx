@@ -2,14 +2,14 @@ import { useCoordinatedRead } from "../../lib/useCoordinatedRead";
 import { isRecord } from "../../lib/format";
 import type { RealtimeMessage } from "../../api/types";
 import { useDirectoryOptions } from "../directory/reads";
-import { DirectoryPagination } from "../directory/DirectoryPagination";
+import { RecoveryOwnerPicker } from "./RecoveryOwnerPicker";
 import { RefreshCw, X } from "lucide-react";
 import React from "react";
 import { isAbortError } from "../../api/client";
 import { missedExitRecoveryApi, type RecoveryAttempt, type RecoveryAttemptFilters, type RecoveryAttemptPage } from "../../api/missedExitRecovery";
 import type { UserAccount } from "../../api/types";
 import { formatDate } from "../../lib/format";
-import { Badge, LoadingState, PageButtons } from "../../ui/primitives";
+import { DateInput, Badge, LoadingState, PageButtons } from "../../ui/primitives";
 import { filterDate, recoveryLabel, recoveryMethods, safeDiagnosticRows } from "./model";
 
 function isRecoveryAccessEvent(event: RealtimeMessage) {
@@ -35,7 +35,17 @@ function RecoveryAdminView({ targetId }: Props) {
   const [error, setError] = React.useState("");
   const [reload, setReload] = React.useState(0);
   const [selectedId, setSelectedId] = React.useState<string | null>(targetId ?? null);
-  React.useEffect(() => { setSelectedId(targetId ?? null); }, [targetId]);
+  const triggerRef = React.useRef<HTMLButtonElement>(null);
+  const detailsRef = React.useRef<HTMLElement>(null);
+  const revealDetails = () => {
+    detailsRef.current?.focus({ preventScroll: true });
+    detailsRef.current?.scrollIntoView?.({ block: "start" });
+  };
+  React.useEffect(() => { triggerRef.current = null; setSelectedId(targetId ?? null); }, [targetId]);
+  React.useLayoutEffect(() => {
+    if (selectedId && triggerRef.current) revealDetails();
+    if (!selectedId) triggerRef.current = null;
+  }, [selectedId]);
   const readAttempts = React.useCallback(async (signal: AbortSignal) => {
     setLoading(true); setError("");
     try { const result = await missedExitRecoveryApi.attempts(filters, { signal }); if (!signal.aborted) setPage(receipt(result)); }
@@ -55,21 +65,26 @@ function RecoveryAdminView({ targetId }: Props) {
   function movePage(offset: number) { setPage(null); setSelectedId(null); setFilters({ ...filters, offset }); }
   const offset = page?.offset ?? filters.offset ?? 0, limit = page?.limit ?? filters.limit ?? 25;
   return <section className="view-stack recovery-page">
-    <section className="card"><div className="toolbar"><h2>Recovery attempts</h2><button className="secondary-button" type="button" disabled={loading} onClick={() => setReload((value) => value + 1)}><RefreshCw size={15} /> Refresh attempts</button></div>
-      <form onSubmit={applyFilters}><div className="recovery-fields">
-        <label className="field"><span>Owner filter</span><input aria-label="Search owner filter" value={owners.query} onChange={(event) => owners.setQuery(event.target.value)} placeholder="Search directory people" /><DirectoryPagination page={owners} /><select value={draft.owner_id} onChange={(event) => setDraft({ ...draft, owner_id: event.target.value })}><option value="">All owners</option>{owners.items.map((person) => <option key={person.id} value={person.id}>{person.display_name}</option>)}</select></label>
+    <section className="card recovery-list"><div className="toolbar"><h2>Recovery attempts</h2><button className="secondary-button" type="button" disabled={loading} onClick={() => setReload((value) => value + 1)}><RefreshCw size={15} /> Refresh attempts</button></div>
+      <form onSubmit={applyFilters}><div className="recovery-fields attempt-filters">
+        <RecoveryOwnerPicker filter page={owners} value={draft.owner_id}
+          onChange={(owner_id) => setDraft({ ...draft, owner_id })} />
         <label className="field"><span>Plate filter</span><input value={draft.registration_number} onChange={(event) => setDraft({ ...draft, registration_number: event.target.value })} /></label>
         <label className="field"><span>Outcome filter</span><input value={draft.outcome} list="recovery-outcomes" placeholder="Exact outcome" onChange={(event) => setDraft({ ...draft, outcome: event.target.value })} /></label>
         <datalist id="recovery-outcomes">{["denied", "authorized", "awaiting_resident", "coalesced", "departure", "expired", "verified", "command_pending", "rejected"].map((outcome) => <option key={outcome} value={outcome}>{recoveryLabel(outcome)}</option>)}</datalist>
         <label className="field"><span>Method filter</span><select value={draft.method} onChange={(event) => setDraft({ ...draft, method: event.target.value })}><option value="">All methods</option>{recoveryMethods.map((method) => <option key={method} value={method}>{recoveryLabel(method)}</option>)}</select></label>
-        <label className="field"><span>From</span><input type="datetime-local" value={draft.from_at} onChange={(event) => setDraft({ ...draft, from_at: event.target.value })} /></label>
-        <label className="field"><span>To</span><input type="datetime-local" value={draft.to_at} onChange={(event) => setDraft({ ...draft, to_at: event.target.value })} /></label>
         <label className="field"><span>Attempts per page</span><select value={filters.limit ?? 25} onChange={(event) => { setPage(null); setSelectedId(null); setFilters({ ...filters, limit: Number(event.target.value), offset: 0 }); }}>{[25, 50, 100].map((size) => <option key={size} value={size}>{size}</option>)}</select></label>
+        <label className="field"><span>From</span><DateInput hint="Any time" type="datetime-local" value={draft.from_at} onChange={(event) => setDraft({ ...draft, from_at: event.target.value })} /></label>
+        <label className="field"><span>To</span><DateInput hint="Any time" type="datetime-local" value={draft.to_at} onChange={(event) => setDraft({ ...draft, to_at: event.target.value })} /></label>
         <button className="primary-button" type="submit">Apply filters</button>
       </div></form>
       {error ? <div className="auth-error" role="alert">{error}</div> : null}
       {loading && !page ? <LoadingState compact label="Loading recovery attempts…" /> : page ? <>
-        <div className="table-scroll"><table className="data-table"><thead><tr><th>Occurred</th><th>Owner / plate</th><th>Method</th><th>Outcome</th><th>Reason</th><th>Details</th></tr></thead><tbody>{page.items.map((attempt) => <tr key={attempt.id}><td>{formatDate(attempt.occurred_at)}</td><td>{attempt.owner_name || "Unresolved owner"}<br /><strong>{attempt.registration_number}</strong></td><td>{recoveryLabel(attempt.method)}</td><td><Badge tone="gray">{recoveryLabel(attempt.outcome)}</Badge></td><td>{attempt.reason}</td><td><button className="secondary-button" type="button" onClick={() => setSelectedId(attempt.id)} aria-label={`View recovery attempt ${attempt.registration_number} ${attempt.id}`}>View</button></td></tr>)}</tbody></table></div>
+        <AttemptTable attempts={page.items} selected={selectedId} onView={(id, trigger) => {
+          triggerRef.current = trigger;
+          if (id === selectedId) revealDetails();
+          else setSelectedId(id);
+        }} />
         {!page.items.length ? <p className="empty-state">No recovery attempts match these filters.</p> : null}
         <div className="toolbar"><span role="status">{page.total ? `${offset + 1}–${Math.min(offset + page.items.length, page.total)} of ${page.total}` : "0 attempts"}</span><div className="recovery-pagination">
           <PageButtons loading={loading} className="secondary-button"
@@ -78,9 +93,55 @@ function RecoveryAdminView({ targetId }: Props) {
         </div></div>
       </> : null}
     </section>
-    {selectedId ? <section className="card" aria-label="Recovery attempt details"><div className="toolbar"><h2>Attempt details</h2><button className="icon-button" type="button" onClick={() => setSelectedId(null)} aria-label="Close attempt details"><X size={18} /></button></div><RecoveryEvidence key={selectedId} selectedId={selectedId} reload={reload} /></section> : null}
+    {selectedId && (
+      <section ref={detailsRef} tabIndex={-1} className="card attempt-detail" aria-label="Recovery attempt details">
+        <div className="toolbar">
+          <h2>Attempt details</h2>
+          <button className="icon-button" type="button" aria-label="Close attempt details" onClick={() => {
+            triggerRef.current?.focus();
+            setSelectedId(null);
+          }}><X size={18} /></button>
+        </div>
+        <RecoveryEvidence key={selectedId} selectedId={selectedId} reload={reload} />
+      </section>
+    )}
   </section>;
 }
+
+function AttemptTable({ attempts, selected, onView }: {
+  attempts: RecoveryAttemptPage["items"];
+  selected: string | null;
+  onView: (id: string, trigger: HTMLButtonElement) => void;
+}) {
+  if (!attempts.length) return null;
+  return (
+    <table className="attempt-table" aria-label="Recovery attempts">
+      <thead>
+        <tr>
+          <th scope="col">Occurred</th><th scope="col">Owner / plate</th><th scope="col">Method</th>
+          <th scope="col">Outcome</th><th scope="col">Reason</th><th scope="col">Details</th>
+        </tr>
+      </thead>
+      <tbody>{attempts.map(attempt => (
+        <tr key={attempt.id}>
+          <td data-label="Occurred"><time dateTime={attempt.occurred_at}>{formatDate(attempt.occurred_at)}</time></td>
+          <td data-label="Owner / plate">
+            {attempt.owner_name || "Unresolved owner"}<br /><strong>{attempt.registration_number}</strong>
+          </td>
+          <td data-label="Method">{recoveryLabel(attempt.method)}</td>
+          <td data-label="Outcome"><Badge tone="gray">{recoveryLabel(attempt.outcome)}</Badge></td>
+          <td data-label="Reason">{/^[a-z_]+$/.test(attempt.reason) ? recoveryLabel(attempt.reason) : attempt.reason}</td>
+          <td>
+            <button className="secondary-button" type="button" onClick={event => onView(attempt.id, event.currentTarget)}
+              aria-label={`View recovery attempt ${attempt.registration_number} ${attempt.id}`}
+              aria-expanded={selected === attempt.id}>View</button>
+          </td>
+        </tr>
+      ))}</tbody>
+    </table>
+  );
+}
+
 // One timer per recorded expiry. Failures stay visible until a manual retry.
 function useExpiry(deadline: number | null | undefined, refresh: () => Promise<void>) {
   React.useEffect(() => {

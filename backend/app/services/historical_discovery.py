@@ -14,6 +14,7 @@ from app.models import HistoricalDiscoveryProgress
 from app.modules.unifi_protect.client import protect_connection_key
 from app.services.historical_candidates import HistoricalCandidateStore, HistoricalClaimLost
 from app.services.settings import get_runtime_config_for_session
+from app.services.telemetry import TELEMETRY_CATEGORY_ACCESS, write_audit_log
 
 DISCOVERY_RAW_LIMIT = 100
 DISCOVERY_RAW_REQUEST_LIMIT = 4
@@ -139,7 +140,8 @@ class HistoricalDiscoveryStore:
 
     async def checkpoint(self, claim: DiscoveryClaim, *, release: bool = False,
                          hold: str | None = None, authoritative: bool = True,
-                         candidate: dict[str, Any] | None = None) -> DiscoveryStatus:
+                         candidate: dict[str, Any] | None = None,
+                         unresolved_reason: str | None = None) -> DiscoveryStatus:
         if len(claim.frontier) > 64 or len(claim.page) > DISCOVERY_RAW_LIMIT:
             raise ValueError('Discovery checkpoint exceeds its bounds')
         async with self.candidates.session() as session:
@@ -151,7 +153,20 @@ class HistoricalDiscoveryStore:
             if (row is None or row.state != 'leased' or row.lease_token != claim.token or
                     row.lease_until is None or row.lease_until <= now):
                 raise HistoricalClaimLost('historical_discovery_lease_lost')
-            if candidate is not None:
+            if unresolved_reason:
+                # Record the exception against the current event before advancing.
+                # A later overlap may have a clearer track. The full provider ID
+                # fits in audit metadata but can exceed AuditLog.target_id.
+                event = row.page[row.page_index]
+                await write_audit_log(
+                    session, category=TELEMETRY_CATEGORY_ACCESS,
+                    action="access_event.discovery_unresolved", actor="System",
+                    target_entity="ProtectEvent",
+                    target_label="Unresolved historical plate", outcome="warning", level="warning",
+                    metadata={"reason": unresolved_reason, "event_start": event["start"],
+                              "protect_event_id": event["id"]},
+                )
+            elif candidate is not None:
                 await self.candidates.reserve_in_session(session, protect_event_id=candidate['protect_event_id'],
                     captured_at=datetime.fromisoformat(candidate['captured_at']), candidate=candidate)
                 # Reservation and page advancement are one commit. A crash

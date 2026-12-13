@@ -64,6 +64,24 @@ export function placeOverlay(
   };
 }
 
+/** Use spare horizontal space when a preview would be truncated above and below. */
+export function placeTooltip(anchor: OverlayAnchor, size: OverlaySize, bounds: ViewportBounds) {
+  const gap = 10;
+  const vertical = placeOverlay(anchor, size, bounds, { gap, alignment: "center" });
+  if (size.height <= vertical.maxHeight) return vertical;
+
+  const right = anchor.right + gap;
+  const left = anchor.left - gap - size.width;
+  const fitsRight = right + size.width <= bounds.right;
+  if (!fitsRight && left < bounds.left) return vertical;
+
+  return {
+    left: clamp(fitsRight ? right : left, bounds.left, bounds.right - size.width),
+    top: clamp((anchor.top + anchor.bottom - size.height) / 2, bounds.top, bounds.bottom - size.height),
+    maxHeight: bounds.bottom - bounds.top
+  };
+}
+
 /** Reposition an open overlay when its anchor, content, or usable viewport changes. */
 export function observeOverlayPlacement(anchor: Element | null, overlay: Element | null, update: () => void): () => void {
   let frame = 0;

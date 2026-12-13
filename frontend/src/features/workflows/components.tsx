@@ -1,13 +1,14 @@
 import { useModalClose } from "../../ui/useModalClose";
 import { useEditorDismiss } from "../../ui/useEditorDismiss";
 import "./workflows.css";
-import { ArrowLeft, Bell, ChevronDown, ChevronRight, Copy, GitBranch, MoreHorizontal, Pencil, Search, Trash2, X } from "lucide-react";
+import { ArrowLeft, Bell, ChevronDown, ChevronRight, Copy, GitBranch, MoreHorizontal, Pencil, Search, Split, Trash2, X } from "lucide-react";
 import React from "react";
 import { createPortal } from "react-dom";
 import type { BadgeTone } from "../../ui/primitives";
 import { Badge } from "../../ui/primitives";
 import { getUsableViewportBounds, observeOverlayPlacement, placeOverlay } from "../../lib/viewportPlacement";
 import { useModalFocus } from "../../ui/useModalFocus";
+import { useMenuFocus } from "../../ui/useMenuFocus";
 import type { NotificationFilterCounts, NotificationStatusFilter, TwoPaneCategory, WorkflowListCategory, WorkflowRuleBase, WorkflowRuleListKind, WorkflowRuleMenuState, WorkflowRuleStatusFeedback } from "./model";
 import { formatCompactLastFired, pluralize } from "./model";
 
@@ -33,22 +34,7 @@ export function WorkflowRuleList<Rule extends WorkflowRuleBase>({
   const menuRef = React.useRef<HTMLDivElement | null>(null);
   const [collapsedCategoryIds, setCollapsedCategoryIds] = React.useState<Set<string>>(() => new Set());
 
-  React.useEffect(() => {
-    if (!openMenu) return undefined;
-    const closeOnPointerDown = (event: PointerEvent) => {
-      if ((event.target as HTMLElement | null)?.closest("[data-workflow-rule-menu]")) return;
-      setOpenMenu(null);
-    };
-    const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setOpenMenu(null);
-    };
-    document.addEventListener("pointerdown", closeOnPointerDown);
-    document.addEventListener("keydown", closeOnEscape);
-    return () => {
-      document.removeEventListener("pointerdown", closeOnPointerDown);
-      document.removeEventListener("keydown", closeOnEscape);
-    };
-  }, [openMenu?.id]);
+  const dismissMenu = useMenuFocus(Boolean(openMenu?.left || openMenu?.top), menuRef, menuButtonRef, () => setOpenMenu(null));
 
   React.useLayoutEffect(() => {
     if (!openMenu) return undefined;
@@ -121,11 +107,11 @@ export function WorkflowRuleList<Rule extends WorkflowRuleBase>({
                                     <input checked={rule.is_active} disabled={togglingRuleIds.has(rule.id)} onChange={(event) => onToggleActive(rule, event.target.checked)} type="checkbox" />
                                     <span className="workflow-rule-toggle-track" aria-hidden="true"><span /></span>
                                   </label>
-                                  <span className="workflow-rule-menu" data-workflow-rule-menu>
+                                  <span className="workflow-rule-menu">
                                     <button aria-expanded={menuOpen} aria-haspopup="menu" aria-label={`Options for ${rule.name}`} className="icon-button workflow-rule-menu-button" onClick={(event) => toggleRuleMenu(rule.id, event.currentTarget)} type="button"><MoreHorizontal size={16} /></button>
                                   </span>
                                 </span>
-                                {menuOpen ? <WorkflowRuleMenu left={openMenu.left} menuRef={menuRef} rule={rule} top={openMenu.top} onClose={() => setOpenMenu(null)} onDelete={onDelete} onDuplicate={onDuplicate} onSelect={onSelect} /> : null}
+                                {menuOpen ? <WorkflowRuleMenu left={openMenu.left} menuRef={menuRef} rule={rule} top={openMenu.top} onClose={dismissMenu} onDelete={onDelete} onDuplicate={onDuplicate} onSelect={onSelect} /> : null}
                               </td>
                             </tr>
                           );
@@ -145,10 +131,10 @@ export function WorkflowRuleList<Rule extends WorkflowRuleBase>({
 
 function WorkflowRuleMenu<Rule extends WorkflowRuleBase>({ left, menuRef, rule, top, onClose, onDelete, onDuplicate, onSelect }: { left: number; menuRef: React.RefObject<HTMLDivElement | null>; rule: Rule; top: number; onClose: () => void; onDelete: (rule: Rule) => void | Promise<void>; onDuplicate?: (rule: Rule) => void | Promise<void>; onSelect: (rule: Rule) => void }) {
   return createPortal(
-    <div className="workflow-rule-menu-popover" data-workflow-rule-menu ref={menuRef} role="menu" style={{ left, top, overflowY: "auto", visibility: left === 0 && top === 0 ? "hidden" : "visible" }}>
-      <button onClick={() => { onClose(); onSelect(rule); }} role="menuitem" type="button"><Pencil size={14} /> Edit</button>
-      {onDuplicate ? <button onClick={() => { onClose(); onDuplicate(rule); }} role="menuitem" type="button"><Copy size={14} /> Duplicate</button> : null}
-      <button className="danger" onClick={() => { onClose(); onDelete(rule); }} role="menuitem" type="button"><Trash2 size={14} /> Delete</button>
+    <div className="workflow-rule-menu-popover" ref={menuRef} role="menu" aria-label={`Options for ${rule.name}`} tabIndex={-1} style={{ left, top, overflowY: "auto", visibility: left === 0 && top === 0 ? "hidden" : "visible" }}>
+      <button onClick={() => { onClose(); onSelect(rule); }} role="menuitem" tabIndex={-1} type="button"><Pencil size={14} /> Edit</button>
+      {onDuplicate ? <button onClick={() => { onClose(); onDuplicate(rule); }} role="menuitem" tabIndex={-1} type="button"><Copy size={14} /> Duplicate</button> : null}
+      <button className="danger" onClick={() => { onClose(); onDelete(rule); }} role="menuitem" tabIndex={-1} type="button"><Trash2 size={14} /> Delete</button>
     </div>,
     document.body
   );
@@ -158,7 +144,7 @@ function WorkflowEmptyState({ kind, statusFilter, totalRuleCount }: { kind: Work
   const automation = kind === "automation";
   const Icon = automation ? GitBranch : Bell;
   const emptyTitle = totalRuleCount === 0 ? (automation ? "No automation rules" : "No notification workflows") : statusFilter === "active" ? (automation ? "No active automation rules" : "No active notification workflows") : (automation ? "No paused automation rules" : "No inactive notification workflows");
-  const emptyDetail = totalRuleCount === 0 ? (automation ? "Use Add Automation to create the first Trigger / If / Then rule." : "Use Add Notification to create the first automation.") : statusFilter === "active" ? (automation ? "Active automation rules will appear here as soon as they are switched on." : "Active workflows will appear here as soon as they are switched on.") : (automation ? "Paused automation rules will appear here as soon as they are switched off." : "Paused workflows will appear here as soon as they are switched off.");
+  const emptyDetail = totalRuleCount === 0 ? (automation ? "Use Add Automation to create the first Trigger / If / Then rule." : "Use Add Notification to create the first workflow.") : statusFilter === "active" ? (automation ? "Active automation rules will appear here as soon as they are switched on." : "Active workflows will appear here as soon as they are switched on.") : (automation ? "Paused automation rules will appear here as soon as they are switched off." : "Paused workflows will appear here as soon as they are switched off.");
   return <div className="notification-empty-list workflow-empty-list"><Icon size={20} /><strong>{emptyTitle}</strong><span>{emptyDetail}</span></div>;
 }
 
@@ -192,18 +178,22 @@ export function WorkflowStatusFilters({
   );
 }
 
-export function NotificationConfigChip({ count, icon: Icon, label }: { count: number; icon: React.ElementType; label: string }) {
-  const itemName = label === "Triggers" ? "trigger" : label === "Conditions" ? "condition" : "action";
-  const tooltip = `${count} ${pluralize(itemName, count)} configured`;
+export function WorkflowSummary({ triggers, actions, conditions }: {
+  triggers: string[];
+  actions: string[];
+  conditions: number;
+}) {
   return (
-    <span
-      className="notification-config-chip"
-      aria-label={`${label}: ${count}`}
-      title={tooltip}
-    >
-      <Icon size={13} />
-      <span>{count}</span>
-    </span>
+    <>
+      <span className="workflow-flow-summary">
+        {triggers.join(", ") || "No trigger"} <span aria-hidden="true">→</span> <span className="sr-only">then </span>
+        {actions.join(", ") || "No action"}
+      </span>
+      <span className="notification-config-chip">
+        <Split size={13} aria-hidden="true" />
+        <span>{conditions} {pluralize("condition", conditions)}</span>
+      </span>
+    </>
   );
 }
 
@@ -311,6 +301,7 @@ export function TwoPaneSelectionModal({
             return (
               <button
                 className={category.id === activeCategoryId ? "two-pane-category active" : "two-pane-category"}
+                aria-pressed={category.id === activeCategoryId}
                 disabled={category.disabled}
                 key={category.id}
                 onClick={() => onCategoryChange(category.id)}

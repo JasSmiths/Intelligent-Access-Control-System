@@ -17,6 +17,9 @@ export function InputBooleanEntityPicker({
   selectedEntityIds: string[];
   onChange: (entityIds: string[]) => void;
 }) {
+  const inputId = React.useId();
+  const listId = React.useId();
+  const listRef = React.useRef<HTMLDivElement>(null);
   const [draft, setDraft] = React.useState("");
   const [open, setOpen] = React.useState(false);
   const [highlightedIndex, setHighlightedIndex] = React.useState(0);
@@ -38,6 +41,30 @@ export function InputBooleanEntityPicker({
     setHighlightedIndex(0);
   }, [draft]);
 
+  const expanded = open && suggestions.length > 0;
+  const active = expanded ? Math.min(highlightedIndex, suggestions.length - 1) : -1;
+  const activeId = active >= 0 ? `${listId}-${active}` : undefined;
+
+  // Follow keyboard navigation and changes in available height, without
+  // snapping the user back when they scroll the list or the editor by hand.
+  React.useLayoutEffect(() => {
+    const list = listRef.current;
+    if (!list || !activeId) return;
+    const option = document.getElementById(activeId);
+    if (!option) return;
+    const reveal = () => option.scrollIntoView({ block: "nearest", inline: "nearest" });
+    reveal();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(reveal);
+    observer.observe(list);
+    observer.observe(option);
+    const body = list.closest(".editor-body");
+    if (body) observer.observe(body);
+    const dialog = list.closest('[role="dialog"]');
+    if (dialog) observer.observe(dialog);
+    return () => observer.disconnect();
+  }, [activeId]);
+
   const addEntity = (entityId: string) => {
     const normalized = entityId.trim();
     if (!normalized) return;
@@ -54,7 +81,7 @@ export function InputBooleanEntityPicker({
   };
 
   const acceptHighlighted = () => {
-    const suggestion = suggestions[highlightedIndex] ?? suggestions[0];
+    const suggestion = suggestions[active];
     if (suggestion) {
       addEntity(suggestion.entity_id);
       return true;
@@ -66,16 +93,16 @@ export function InputBooleanEntityPicker({
     if (event.key === "ArrowDown" && suggestions.length) {
       event.preventDefault();
       setOpen(true);
-      setHighlightedIndex((current) => Math.min(current + 1, suggestions.length - 1));
+      setHighlightedIndex(Math.min(active + 1, suggestions.length - 1));
       return;
     }
     if (event.key === "ArrowUp" && suggestions.length) {
       event.preventDefault();
       setOpen(true);
-      setHighlightedIndex((current) => Math.max(current - 1, 0));
+      setHighlightedIndex(Math.max(active - 1, 0));
       return;
     }
-    if ((event.key === "Tab" || event.key === " ") && suggestions.length && draft.trim()) {
+    if ((event.key === "Tab" || event.key === " ") && expanded && draft.trim()) {
       event.preventDefault();
       acceptHighlighted();
       return;
@@ -84,7 +111,8 @@ export function InputBooleanEntityPicker({
       event.preventDefault();
       if (!acceptHighlighted()) addEntity(draft);
     }
-    if (event.key === "Escape") {
+    if (event.key === "Escape" && expanded) {
+      event.preventDefault();
       setOpen(false);
     }
   };
@@ -94,7 +122,7 @@ export function InputBooleanEntityPicker({
       <div className="input-boolean-chip-list" aria-label="Selected input_boolean entities">
         {selectedEntityIds.length ? selectedEntityIds.map((entityId) => (
           <span className="input-boolean-chip" key={entityId}>
-            {entityId}
+            <span>{entityId}</span>
             <button
               aria-label={`Remove ${entityId}`}
               onClick={() => onChange(selectedEntityIds.filter((selected) => selected !== entityId))}
@@ -105,13 +133,20 @@ export function InputBooleanEntityPicker({
           </span>
         )) : <span className="muted-value">No input_booleans selected</span>}
       </div>
-      <label className="field input-boolean-autocomplete">
-        <span>Entity ID</span>
+      <div className="field input-boolean-autocomplete">
+        <label htmlFor={inputId}>Entity ID</label>
         <div className="field-control">
           <Zap size={17} />
           <input
+            aria-activedescendant={activeId}
+            aria-autocomplete="list"
+            aria-controls={expanded ? listId : undefined}
+            aria-expanded={expanded}
             autoComplete="off"
-            onBlur={() => window.setTimeout(() => setOpen(false), 120)}
+            id={inputId}
+            role="combobox"
+            onBlur={() => setOpen(false)}
+            onClick={() => setOpen(true)}
             onChange={(event) => {
               setDraft(event.target.value);
               setOpen(true);
@@ -119,23 +154,23 @@ export function InputBooleanEntityPicker({
             }}
             onFocus={() => setOpen(true)}
             onKeyDown={handleKeyDown}
-            placeholder={loading ? "Loading input_booleans..." : "input_boolean.person_announcements"}
+            placeholder={loading ? "Loading…" : "Find or type ID"}
             value={draft}
           />
         </div>
-        {open && suggestions.length ? (
-          <div className="input-boolean-suggestions" role="listbox">
+        {expanded ? (
+          <div className="input-boolean-suggestions" id={listId} ref={listRef} role="listbox" aria-label="Matching entities">
             {suggestions.map((entity, index) => (
               <button
-                className={index === highlightedIndex ? "active" : ""}
+                className={index === active ? "active" : ""}
+                id={`${listId}-${index}`}
                 key={entity.entity_id}
-                onMouseDown={(event) => {
-                  event.preventDefault();
-                  addEntity(entity.entity_id);
-                }}
+                onMouseDown={event => event.preventDefault()}
+                onClick={() => addEntity(entity.entity_id)}
                 role="option"
+                tabIndex={-1}
                 type="button"
-                aria-selected={index === highlightedIndex}
+                aria-selected={index === active}
               >
                 <strong>{entity.entity_id}</strong>
                 <span>{entity.name || titleFromEntityId(entity.entity_id)}</span>
@@ -143,8 +178,8 @@ export function InputBooleanEntityPicker({
             ))}
           </div>
         ) : null}
-        {error ? <small className="input-boolean-error">{error}</small> : null}
-      </label>
+        {error ? <small className="input-boolean-error" role="alert">{error}</small> : null}
+      </div>
     </div>
   );
 }
@@ -197,7 +232,7 @@ export function MobileAppNotifySelectField({
     <label className="field">
       <span>{label}</span>
       <select value={value} onChange={(event) => onChange(event.target.value)}>
-        <option value="">Select mobile app service</option>
+        <option value="">Select a service</option>
         {hasCurrentValue ? <option value={value}>{value}</option> : null}
         {services.map((service) => (
           <option key={service.service_id} value={service.service_id}>

@@ -191,8 +191,9 @@ export function ESPHomeEditor(props: ProviderEditorProps) {
               <span>Encryption key</span>
               <div className="field-control">
                 <Key size={16} />
-                <input disabled={busy} type="password" value={form.encryption_key} onChange={(event) => updateForm("encryption_key", event.target.value)} placeholder="Blank if encryption is disabled" />
+                <input disabled={busy} type="password" value={form.encryption_key} onChange={(event) => updateForm("encryption_key", event.target.value)} />
               </div>
+              <small className="field-hint">Leave blank when encryption is disabled.</small>
             </label>
           </div>
           <div className="apprise-add-actions">

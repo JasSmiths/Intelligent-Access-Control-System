@@ -354,11 +354,6 @@ export type NotificationTriggerOption = {
   severity: "info" | "warning" | "critical";
   description: string;
 };
-export type TooltipPositionState = {
-  left: number;
-  placement: "top" | "bottom";
-  top: number;
-};
 export type UnifiProtectCamera = {
   id: string;
   mac?: string | null;

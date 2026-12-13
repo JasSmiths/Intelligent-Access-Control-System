@@ -1,6 +1,6 @@
 """Bounded diagnostic batches and mandatory audit transactions on isolated PostgreSQL."""
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -19,6 +19,74 @@ pytestmark = pytest.mark.asyncio
 async def count(model):
     async with AsyncSessionLocal() as session:
         return await session.scalar(select(func.count()).select_from(model))
+
+
+async def test_admin_plate_timings_compare_first_exact_same_event_including_probe_wait(isolated_resources, monkeypatch):
+    import httpx
+    from fastapi import FastAPI
+    from app.api.dependencies import current_user
+    from app.api.v1 import diagnostics
+    from app.models import Vehicle
+    from app.modules.lpr.ubiquiti import UbiquitiLprAdapter
+    from app.services.lpr_timing import (
+        LprTimingRecorder, extract_unifi_protect_track_observations, unifi_protect_timing_fields,
+    )
+    from app.services.unifi_protect_contracts import ProtectEvidenceGeneration, ProtectWorkValidity
+
+    async with AsyncSessionLocal() as session:
+        session.add(Vehicle(registration_number="ab12 cde"))
+        await session.commit()
+    recorder = LprTimingRecorder()
+    monkeypatch.setattr(diagnostics, "get_lpr_timing_recorder", lambda: recorder)
+    start = datetime(2026, 12, 1, tzinfo=UTC)
+
+    async def webhook(identity, plate="AB12CDE", seconds=3):
+        read = UbiquitiLprAdapter().to_plate_read({"alarm": {"triggers": [{
+            "key": "license_plate_unknown", "eventId": identity, "value": plate,
+            "sourceEvent": {"camera": "gate", "smartDetectTypes": ["licensePlate"]},
+        }]}})
+        await recorder.record_webhook_plate(read, received_at=start + timedelta(seconds=seconds))
+
+    await webhook("arrival")
+    await webhook("arrival", seconds=8)
+    await webhook("no-match")
+    await webhook("unknown", "XX22XXX")
+    await webhook("conflict")
+    await webhook("conflict", "XX22XXX")
+    for camera, identity, plate, seconds in [
+        ("other", "arrival", "AB12CDE", 0), ("gate", "different", "AB12CDE", 0),
+        ("gate", "arrival", "AB12", 0), ("gate", "arrival", "AB12CDE", 1),
+        ("gate", "arrival", "AB12CDE", 5),
+    ]:
+        event_obj = SimpleNamespace(id=identity, camera_id=camera, license_plate=plate)
+        await recorder.record_unifi_protect_message(
+            SimpleNamespace(new_obj=event_obj, changed_data={"modelKey": "event"}),
+            received_at=start + timedelta(seconds=seconds))
+    generation = ProtectEvidenceGeneration()
+    rows = extract_unifi_protect_track_observations(
+        {"payload": [{"licensePlate": "AB12CDE"}]}, context=unifi_protect_timing_fields(event_obj, start),
+        received_at=start + timedelta(seconds=4))
+    await recorder.record_observations(tuple(rows), ProtectWorkValidity(generation.stamp()))
+
+    app = FastAPI()
+    app.include_router(diagnostics.router)
+    user = SimpleNamespace(role="standard")
+    app.dependency_overrides[current_user] = lambda: user
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://synthetic") as client:
+        assert (await client.get("/lpr-timing")).status_code == 403
+        assert (await client.delete("/lpr-timing")).status_code == 403
+        user.role = "admin"
+        response = (await client.get("/lpr-timing?limit=1")).raise_for_status().json()
+        assert len(response["observations"]) == 1
+        result = response["comparison"]
+        assert (result["webhook_events"], result["conflicting_webhooks"], result["registered_events"]) == (4, 1, 2)
+        assert result["websocket"] == {"matches": 1, "missing": 1, "conflicting": 1, "earlier": 1,
+                                      "at_least_one_second_earlier": 1, "median_lead_ms": 2000}
+        assert result["track_lookup"]["median_lead_ms"] == -1000
+        generation.invalidate()
+        assert (await client.get("/lpr-timing")).json()["comparison"]["track_lookup"]["matches"] == 0
+        assert (await client.delete("/lpr-timing")).status_code == 204
+        assert (await client.get("/lpr-timing")).json()["comparison"]["registered_events"] == 0
 
 
 async def test_actual_writer_batches_fifo_rows_and_audit_is_independent(isolated_resources):

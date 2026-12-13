@@ -244,12 +244,6 @@
       "purpose": "Demand-driven editor/search/save debounce, focus placement or message dismissal retains current feature request and draft lifetimes; no recurring collection polling."
     },
     {
-      "path": "frontend/src/features/directory/PersonIntegrationFields.tsx",
-      "timer_sites": 1,
-      "classification": "display_interaction",
-      "purpose": "Demand-driven editor/search/save debounce, focus placement or message dismissal retains current feature request and draft lifetimes; no recurring collection polling."
-    },
-    {
       "path": "frontend/src/features/directory/useVehicleInformation.ts",
       "timer_sites": 1,
       "classification": "bounded_request",

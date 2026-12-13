@@ -38,16 +38,12 @@
 /* Presence totals and their keyboard-accessible rosters. */
 .presence-stats { container-type: inline-size; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); margin: 26px 0 24px; }
 .presence-stat {
-  --presence-tooltip-left: 50%; --presence-tooltip-right: auto;
-  --presence-tooltip-shift: translateX(-50%) translateY(-4px); --presence-tooltip-shift-open: translateX(-50%);
-  --presence-tooltip-arrow-left: calc(50% - 5px); --presence-tooltip-arrow-right: auto;
   position: relative; min-height: 88px; display: grid; align-content: center; justify-items: center; gap: 9px;
   padding: 0 8px; border-right: 1px solid var(--line); text-align: center;
 }
-.presence-stat:first-child { --presence-tooltip-left: 0px; --presence-tooltip-shift: translateY(-4px); --presence-tooltip-shift-open: none; --presence-tooltip-arrow-left: 30px; }
-.presence-stat:last-child { --presence-tooltip-left: auto; --presence-tooltip-right: 0px; --presence-tooltip-shift: translateY(-4px); --presence-tooltip-shift-open: none; --presence-tooltip-arrow-left: auto; --presence-tooltip-arrow-right: 30px; border-right: 0; }
+.presence-stat:last-child { border-right: 0; }
 .presence-stat.has-tooltip { cursor: help; }
-.presence-stat.has-tooltip:is(:hover, .tooltip-open, :focus, :focus-within) { z-index: 96; }
+.presence-stat.tooltip-open { z-index: 96; }
 .presence-stat.has-tooltip:focus-visible { outline: 2px solid var(--blue); outline-offset: 3px; border-radius: 4px; }
 .presence-stat > span { color: var(--muted-strong); font-size: 11px; font-weight: 500; }
 .presence-stat > strong { font-size: 32px; font-weight: 600; line-height: 1; letter-spacing: -.04em; font-variant-numeric: tabular-nums; }
@@ -59,33 +55,9 @@
 
 .presence-stat .expected-presence-tooltip {
   position: absolute;
-  top: calc(100% + 12px);
-  left: var(--presence-tooltip-left);
-  right: var(--presence-tooltip-right);
-  z-index: 95;
   width: min(340px, 100cqw);
   gap: 10px;
   padding: 12px;
-  opacity: 0;
-  pointer-events: none;
-  transform: var(--presence-tooltip-shift);
-  transition: opacity 140ms ease, transform 140ms ease, visibility 140ms ease;
-  visibility: hidden;
-}
-
-.presence-stat .expected-presence-tooltip::before {
-  left: var(--presence-tooltip-arrow-left);
-  right: var(--presence-tooltip-arrow-right);
-}
-
-.presence-stat.has-tooltip:hover .expected-presence-tooltip,
-.presence-stat.has-tooltip.tooltip-open .expected-presence-tooltip,
-.presence-stat.has-tooltip:focus .expected-presence-tooltip,
-.presence-stat.has-tooltip:focus-within .expected-presence-tooltip,
-.presence-stat.has-tooltip:focus-visible .expected-presence-tooltip {
-  opacity: 1;
-  transform: var(--presence-tooltip-shift-open);
-  visibility: visible;
 }
 
 .expected-tooltip-head {
@@ -141,6 +113,11 @@
   align-items: center;
   gap: 10px;
   padding: 6px;
+}
+
+@media (max-height: 480px) {
+  .expected-tooltip-list { gap: 4px; }
+  .expected-tooltip-person { padding: 2px 4px; }
 }
 
 .expected-tooltip-avatar {
@@ -247,7 +224,7 @@
 .anomaly-icon { width: 32px; height: 32px; border-radius: 6px; color: var(--amber); background: var(--amber-soft); }
 .anomaly-icon.critical { color: var(--red); background: var(--red-soft); }
 .anomaly-icon.info { color: var(--blue); background: var(--blue-soft); }
-.unresolved-count { color: var(--amber); }
+.unresolved-count { color: var(--amber-strong); }
 
 .dashboard-event-snapshot-preview {
   width: clamp(176px, 46vw, 248px);
@@ -314,7 +291,7 @@
   .dashboard-intro h1 { font-size: 26px; }
   .intro-clock { font-size: 11px; }
   .dashboard-grid { grid-template-columns: minmax(0, 1fr); gap: 14px; }
-  .dashboard-grid > *, .dashboard-grid > :is(.recent-events-card, .anomaly-card, .span-2) { grid-column: 1; }
+  .dashboard-grid > *, .dashboard-grid > :is(.recent-events-card, .anomaly-card) { grid-column: 1; }
   .site-status-main { min-height: 66px; }
   .status-metrics { margin-top: 18px; }
   .status-metrics strong { font-size: 25px; }
@@ -336,5 +313,5 @@
   .anomaly-feed-row { gap: 8px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .presence-stat .expected-presence-tooltip, .dashboard-event-snapshot-preview { transition: none; }
+  .dashboard-event-snapshot-preview { transition: none; }
 }

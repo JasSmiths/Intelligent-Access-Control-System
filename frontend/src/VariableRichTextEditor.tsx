@@ -1,6 +1,6 @@
 import React from "react";
 import { createPortal } from "react-dom";
-import { getUsableViewportBounds, observeOverlayPlacement, placeOverlay } from "./lib/viewportPlacement";
+import { getUsableViewportBounds, observeOverlayPlacement, placeOverlay, type ViewportBounds } from "./lib/viewportPlacement";
 import type { NotificationEndpoint, VariableRecipientRestriction } from "./api/workflows";
 import { restrictionsAfterReplacement, templateOccurrences } from "./lib/templateRecipients";
 
@@ -59,6 +59,7 @@ function VariableRichTextEditor({
   const editorRef = React.useRef<HTMLDivElement | null>(null);
   const filteredRef = React.useRef<NotificationVariableWithGroup[]>([]);
   const itemRefs = React.useRef<Array<HTMLButtonElement | null>>([]);
+  const menuId = React.useId();
   const menuRef = React.useRef<HTMLDivElement | null>(null);
   const onChangeRef = React.useRef(onChange);
   const pendingSelectionRef = React.useRef<number | null>(null);
@@ -144,7 +145,17 @@ function VariableRichTextEditor({
         updateSuggestion(null);
         return;
       }
-      updateSuggestion(findMentionSuggestion(valueRef.current, selection.end));
+      const next = findMentionSuggestion(valueRef.current, selection.end);
+      if (next) {
+        // Restoring the caret after insertion fires selectionchange. The rendered
+        // token is complete and must leave Enter and Tab available to the editor.
+        const { node, offset } = positionAtOffset(editor, selection.end);
+        if (closestVariablePill(node.childNodes[offset - 1])) {
+          updateSuggestion(null);
+          return;
+        }
+      }
+      updateSuggestion(next);
     };
     document.addEventListener("selectionchange", onSelectionChange);
     return () => document.removeEventListener("selectionchange", onSelectionChange);
@@ -179,8 +190,9 @@ function VariableRichTextEditor({
     }
 
     const updatePosition = () => {
-      const rect = caretRectForOffset(editor, suggestion.to);
-      const placement = placeOverlay(rect, { width: menu.offsetWidth, height: Math.min(menu.scrollHeight, 256) }, getUsableViewportBounds());
+      const bounds = getUsableViewportBounds();
+      const rect = visibleCaret(editor, suggestion.to, bounds);
+      const placement = placeOverlay(rect, { width: menu.offsetWidth, height: Math.min(menu.scrollHeight, 256) }, bounds);
 
       setMenuLayout({
         maxHeight: Math.min(256, placement.maxHeight),
@@ -192,12 +204,29 @@ function VariableRichTextEditor({
       });
     };
 
-    return observeOverlayPlacement(editor, menu, updatePosition);
-  }, [filtered.length, filteredSignature, suggestion]);
+    // A native End-key scroll can continue after typing starts. Keep the line
+    // in view until the user deliberately scrolls away or clicks elsewhere.
+    const dismiss = (event: Event) => {
+      if (!(event.target instanceof Node) || menu.contains(event.target)) return;
+      if (event.type === "pointerdown" && editor.contains(event.target)) return;
+      updateSuggestion(null);
+    };
+    const stop = observeOverlayPlacement(editor, menu, updatePosition);
+    document.addEventListener("pointerdown", dismiss, true);
+    document.addEventListener("wheel", dismiss, { capture: true, passive: true });
+    document.addEventListener("touchmove", dismiss, { capture: true, passive: true });
+    return () => {
+      stop();
+      document.removeEventListener("pointerdown", dismiss, true);
+      document.removeEventListener("wheel", dismiss, true);
+      document.removeEventListener("touchmove", dismiss, true);
+    };
+  }, [filtered.length, filteredSignature, suggestion, updateSuggestion]);
 
   const handleInput = React.useCallback(() => {
     const editor = editorRef.current;
     if (!editor) return;
+    setAudience(null);
     const nextValue = editableText(editor);
     const caretOffset = getSelectionOffsets(editor)?.end ?? nextValue.length;
     commitValue(nextValue, caretOffset, restrictionsFromEditor(editor, nextValue));
@@ -336,7 +365,7 @@ function VariableRichTextEditor({
       style={{left: audienceLayout.x, top: audienceLayout.y, maxHeight: audienceLayout.maxHeight, maxWidth: audienceLayout.maxWidth, visibility: audienceLayout.ready ? "visible" : "hidden"}}>
       <strong>@{audience.name}</strong><span>Show this occurrence to</span>
       <label><input type="checkbox" checked={!audienceRule} onChange={(event) => setVariableAudience(event.target.checked ? null : [])} />Everyone</label>
-      {audienceChoices.length > 5 ? <input aria-label="Search variable recipients" value={audienceSearch} onChange={(event) => setAudienceSearch(event.target.value)} placeholder="Search recipients" /> : null}
+      {audienceChoices.length > 5 ? <div className="field"><input aria-label="Search variable recipients" value={audienceSearch} onChange={(event) => setAudienceSearch(event.target.value)} placeholder="Search recipients" /></div> : null}
       <div className="variable-recipient-options">
         {audienceChoices.filter((item) => `${item.label} ${item.provider}`.toLowerCase().includes(audienceSearch.toLowerCase())).map((item) => (
           <label key={item.id}><input type="checkbox" checked={audienceRule?.target_ids.includes(item.id) ?? false}
@@ -344,12 +373,13 @@ function VariableRichTextEditor({
         ))}
       </div>
       <small>Other recipients get the message without this variable.</small>
-      <button type="button" onClick={() => setAudience(null)}>Done</button>
+      <button className="secondary-button" type="button" onClick={() => setAudience(null)}>Done</button>
     </div>, document.body) : null;
 
   const menu = suggestion && filtered.length && typeof document !== "undefined"
     ? createPortal(
       <div
+        id={menuId}
         aria-label="Notification variables"
         className="variable-suggestion-menu"
         data-placement={menuLayout.placement}
@@ -369,11 +399,12 @@ function VariableRichTextEditor({
             {group.items.map(({ index, variable }) => (
               <button
                 aria-selected={index === activeIndex}
-                className={index === activeIndex ? "active" : undefined}
+                id={`${menuId}-${index}`}
+                tabIndex={-1}
                 key={variable.name}
                 onClick={() => insertVariable(variable)}
                 onMouseDown={(mouseEvent) => mouseEvent.preventDefault()}
-                onMouseEnter={() => updateActiveIndex(index)}
+                onMouseMove={() => { if (index !== activeIndexRef.current) updateActiveIndex(index); }}
                 ref={(node) => {
                   itemRefs.current[index] = node;
                 }}
@@ -398,13 +429,18 @@ function VariableRichTextEditor({
         <div className="variable-editor-wrap">
           <div
             aria-label={label}
+            aria-autocomplete="list"
+            aria-controls={menu ? menuId : undefined}
+            aria-activedescendant={menu && filtered[activeIndex] ? `${menuId}-${activeIndex}` : undefined}
             aria-multiline={multiline}
             className={multiline ? "variable-editor-content multiline" : "variable-editor-content"}
             contentEditable
             onClick={handleClick}
             onMouseOver={(event) => {
               const pill = closestVariablePill(event.target);
-              if (recipients === undefined || !pill) return;
+              // Resizing or scrolling can move a token under a stationary pointer.
+              // Leave active suggestions in place until a click or keyboard choice.
+              if (recipients === undefined || !pill || (suggestionRef.current && filteredRef.current.length)) return;
               keepAudienceOpen(); updateSuggestion(null); setAudienceSearch("");
               setAudience({occurrence: Number(pill.dataset.occurrence), name: pill.dataset.variable!, anchor: pill});
             }}
@@ -583,6 +619,23 @@ function positionAtOffset(root: HTMLElement, offset: number): TextPosition {
   };
 
   return walkChildren(root) ?? { node: root, offset: root.childNodes.length };
+}
+
+function visibleCaret(editor: HTMLElement, offset: number, viewport: ViewportBounds) {
+  const caret = caretRectForOffset(editor, offset);
+  if (document.activeElement !== editor) return caret;
+  // The scroll area switches from the form to the dialog on short screens.
+  for (let pane = editor.parentElement; pane; pane = pane.parentElement) {
+    if (pane.scrollHeight <= pane.clientHeight || !["auto", "scroll"].includes(getComputedStyle(pane).overflowY)) continue;
+    const box = pane.getBoundingClientRect();
+    const upper = Math.max(box.top, viewport.top) + 8;
+    const lower = Math.min(box.bottom, viewport.bottom) - 8;
+    const shift = Math.min(0, caret.top - upper) + Math.max(0, caret.bottom - lower);
+    if (Math.abs(shift) < 1) return caret;
+    pane.scrollTo({ top: pane.scrollTop + shift, behavior: "instant" });
+    return caretRectForOffset(editor, offset);
+  }
+  return caret;
 }
 
 function caretRectForOffset(root: HTMLElement, offset: number) {

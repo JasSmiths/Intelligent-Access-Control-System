@@ -1,9 +1,10 @@
-"""Persist changes in local, configured connections. Never consume remote log replay."""
+"""Persist changes in local integration health. Never consume remote log replay."""
 from __future__ import annotations
 
 import uuid
 
 from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.session import AsyncSessionLocal
 from app.models import Anomaly
@@ -47,27 +48,34 @@ async def record_connection_status(event: RealtimeEvent) -> None:
     if observation is None:
         return
     key, name, healthy = observation
+    message = f"{name} lost its connection."
+    # Give templates a safe reason. Never retain raw provider errors.
+    context = NotificationContext(INTEGRATION_DEGRADED_EVENT_TYPE, f"{name} degraded", "warning", {
+        "integration_name": name, "integration_status": "Degraded", "integration_reason": message,
+        "integration_last_connected_at": event.payload.get("last_connected_at") or "",
+        "integration_last_failure_at": event.created_at, "message": message,
+        "occurred_at": event.created_at, "source": key,
+    }) if not healthy else None
     async with AsyncSessionLocal() as session:
-        await session.execute(select(func.pg_advisory_xact_lock(func.hashtext(f"iacs:connection:{key}"))))
-        opened = await session.scalar(select(Anomaly).where(
-            Anomaly.anomaly_type == AnomalyType.OPERATIONAL,
-            Anomaly.resolved_at.is_(None),
-            Anomaly.context["component"].astext == key,
-        ).order_by(Anomaly.created_at.desc()).limit(1))
-        if opened and healthy:
-            await resolve_problem(session, Problem.INTEGRATION, uuid.UUID((opened.context or {})["origin_id"]),
-                                  f"{name} reconnected.")
-        elif not opened and not healthy:
-            message = f"{name} lost its connection."
-            # Give templates a safe reason. Never retain raw provider errors.
-            context = NotificationContext(INTEGRATION_DEGRADED_EVENT_TYPE, f"{name} degraded", "warning", {
-                "integration_name": name, "integration_status": "Degraded", "integration_reason": message,
-                "integration_last_connected_at": event.payload.get("last_connected_at") or "",
-                "integration_last_failure_at": event.created_at, "message": message,
-                "occurred_at": event.created_at, "source": key,
-            })
-            await report_problem(session, Problem.INTEGRATION, uuid.uuid4(), message, component=key,
-                                 queue=NotificationRunStore(), specific=context)
-        else:
-            return
+        await update_integration_health(session, key, healthy=healthy, message=message,
+                                        resolution=f"{name} reconnected.", specific=context)
         await commit_with_alerts(session)
+
+
+async def update_integration_health(
+    session: AsyncSession, key: str, *, healthy: bool, message: str, resolution: str,
+    specific: NotificationContext | None = None,
+) -> None:
+    """One open incident per component. The caller commits it with the observation."""
+    await session.execute(select(func.pg_advisory_xact_lock(func.hashtext(f"iacs:connection:{key}"))))
+    opened = await session.scalar(select(Anomaly).where(
+        Anomaly.anomaly_type == AnomalyType.OPERATIONAL,
+        Anomaly.resolved_at.is_(None),
+        Anomaly.context["component"].astext == key,
+    ).order_by(Anomaly.created_at.desc()).limit(1))
+    if opened and healthy:
+        await resolve_problem(session, Problem.INTEGRATION, uuid.UUID((opened.context or {})["origin_id"]),
+                              resolution)
+    elif not opened and not healthy:
+        await report_problem(session, Problem.INTEGRATION, uuid.uuid4(), message, component=key,
+                             queue=NotificationRunStore(), specific=specific)

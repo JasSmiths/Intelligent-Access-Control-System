@@ -15,7 +15,7 @@ import pytest_asyncio
 from sqlalchemy import delete, select, text, update
 
 from app.db.session import AsyncSessionLocal
-from app.models import GateCommandRecord, HistoricalAccessCandidate
+from app.models import Anomaly, AuditLog, GateCommandRecord, HistoricalAccessCandidate, NotificationRun
 from app.services import restart_backfill as owner
 from app.services.unifi_protect import UnifiProtectIntegrationService
 
@@ -199,14 +199,106 @@ async def test_provider_failure_retries_captured_page_after_restart(provider):
     assert [call.args[0] for call in service.event_lpr_track.await_args_list].count('synthetic-0') == 1
 
 
-async def test_explicit_plate_event_without_resolved_track_is_held(provider):
-    _, service = provider
-    service.event_lpr_track.side_effect = None
-    service.event_lpr_track.return_value = {'event': {}, 'observations': []}
+@pytest.mark.parametrize("reason", ["discovery_lpr_track_unresolved", "discovery_capture_time_outside_window"])
+async def test_unusable_detection_is_audited_without_blocking_the_next_plate(provider, reason):
+    api, service = provider
+    # Place the three detections in the final minute, within the two-minute rescan.
+    for index, row in enumerate(api.records):
+        row["start"] = int((END - timedelta(seconds=50 - index)).timestamp() * 1000)
+        row["end"] = row["start"] + 500
+    unresolved_id = api.records[1]["id"] = "x" * 178 + "-1"
+    actual = service.event_lpr_track.side_effect
+
+    async def track(identity):
+        if identity != unresolved_id:
+            return await actual(identity)
+        if reason == "discovery_lpr_track_unresolved":
+            return {"event": {}, "observations": []}
+        return {"observations": [{"registration_number": "BAD123", "captured_at": (END + timedelta(days=1)).isoformat()}]}
+
+    service.event_lpr_track.side_effect = track
     result = await cycles()
-    assert result.discovery_state == 'held' and not result.discovery_complete
-    assert result.discovery_reason == 'discovery_lpr_track_unresolved'
-    assert not await saved_ids()
+    assert result.discovery_complete and result.unresolved == 1 and not result.errors
+    assert await saved_ids() == {"synthetic-0", "synthetic-2"}
+    await owner._audit_backfill_result(result)
+    async with AsyncSessionLocal() as session:
+        issue = (await session.scalars(select(AuditLog).where(
+            AuditLog.action == "access_event.discovery_unresolved"))).one()
+        assert issue.metadata_["protect_event_id"] == unresolved_id and issue.outcome == "warning"
+        assert issue.metadata_["reason"] == reason
+        assert "BAD123" not in str(issue.metadata_)
+        assert await session.scalar(select(AuditLog.outcome).where(
+            AuditLog.action == "access_event.restart_backfill_checked")) == "warning"
+        assert not await session.scalar(select(GateCommandRecord.id).limit(1))
+        assert not await session.scalar(select(NotificationRun.id).limit(1))
+    # If Protect supplies the plate later, normal overlap can still pick it up.
+    service.event_lpr_track.side_effect = actual
+    await owner.MissedAccessEventBackfillService().run(
+        startup_at=END + timedelta(minutes=1), window_start_override=START)
+    assert await saved_ids() == {r["id"] for r in api.records}
+
+
+async def test_unresolved_record_and_cursor_roll_back_together(provider, monkeypatch):
+    from app.services import historical_discovery
+    _, service = provider
+    actual = service.event_lpr_track.side_effect
+    service.event_lpr_track.side_effect = None
+    service.event_lpr_track.return_value = {"event": {}, "observations": []}
+    with monkeypatch.context() as patch:
+        patch.setattr(historical_discovery, "write_audit_log", AsyncMock(side_effect=RuntimeError("failed")))
+        failed = await owner.MissedAccessEventBackfillService().run(startup_at=END, window_start_override=START)
+    assert failed.errors == 1 and not failed.discovery_complete
+    service.event_lpr_track.side_effect = actual
+    assert (await cycles()).discovery_complete
+    assert await saved_ids() == {"synthetic-0", "synthetic-1", "synthetic-2"}
+
+
+async def test_recovery_stall_has_one_alert_until_confirmed_catch_up(provider, monkeypatch):
+    api, _ = provider
+    api.records = []
+    healthy = await cycles()
+    assert healthy.discovery_complete and healthy.discovery_advanced and healthy.scanned == 0
+    held = owner.MissedAccessEventBackfillResult(discovery_state="held", discovery_reason="discovery_dense_boundary_unproven")
+    await asyncio.gather(owner._audit_backfill_result(held), owner._audit_backfill_result(held))
+
+    async def alerts():
+        async with AsyncSessionLocal() as session:
+            return list(await session.scalars(select(Anomaly).where(
+                Anomaly.context["component"].astext == "protect_plate_recovery",
+                Anomaly.resolved_at.is_(None))))
+
+    assert len(await alerts()) == 1
+    async with AsyncSessionLocal() as session:
+        assert (await session.scalars(select(AuditLog.outcome).where(
+            AuditLog.action == "access_event.restart_backfill_checked"))).all() == ["warning", "warning"]
+        assert not await session.scalar(select(NotificationRun.id).limit(1))
+    await owner._audit_backfill_result(owner.MissedAccessEventBackfillResult(discovery_state="disabled"))
+    # One interval can be complete while the next one is already queued.
+    await owner._audit_backfill_result(owner.MissedAccessEventBackfillResult(
+        discovery_state="completed", discovery_advanced=True))
+    async with AsyncSessionLocal() as session:
+        assert await session.scalar(select(AuditLog.outcome).where(
+            AuditLog.action == "access_event.restart_backfill_checked"
+        ).order_by(AuditLog.timestamp.desc()).limit(1)) == "pending"
+    assert len(await alerts()) == 1
+    await owner._audit_backfill_result(healthy)
+    assert not await alerts()
+
+    # Three consecutive cycles with no durable progress, even without exceptions.
+    pending = owner.MissedAccessEventBackfillResult
+    results = [pending(), pending(), pending(discovery_advanced=True), pending(), pending(),
+               pending(), pending(), healthy]
+    counts = []
+    async def sleep(_):
+        counts.append(len(await alerts()))
+        if len(counts) == len(results):
+            raise asyncio.CancelledError
+
+    monkeypatch.setattr(owner.MissedAccessEventBackfillService, "run", AsyncMock(side_effect=results))
+    monkeypatch.setattr(owner, "asyncio", SimpleNamespace(sleep=sleep, CancelledError=asyncio.CancelledError))
+    with pytest.raises(asyncio.CancelledError):
+        await owner.run_missed_access_event_reconciliation()
+    assert counts == [0, 0, 0, 0, 0, 1, 1, 0]
 
 
 @pytest.mark.parametrize('interruption', ['error', 'cancel'])

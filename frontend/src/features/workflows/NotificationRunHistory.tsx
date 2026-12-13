@@ -8,7 +8,7 @@ const PAGE_SIZE = 20;
 
 export function NotificationRunHistory({ accountKey }: { accountKey: string }) {
   const [open, setOpen] = React.useState(false);
-  return <details onToggle={(event) => setOpen(event.currentTarget.open)}>
+  return <details className="card delivery-history" onToggle={(event) => setOpen(event.currentTarget.open)}>
     <summary>Notification delivery history</summary>
     {open && <DeliveryHistory key={accountKey} />}
   </details>;
@@ -36,7 +36,7 @@ function DeliveryHistory() {
   function show(next: number) {
     setRuns([]); setError(""); setOffset(next);
   }
-  return <section aria-label="Notification deliveries">
+  return <section className="run-history" aria-label="Notification deliveries">
     <p>Provider acceptance does not prove audible playback or that a person received an alert. Open problems are listed in Alerts.</p>
     <div className="history-filters">
       <label>Delivery history
@@ -48,13 +48,13 @@ function DeliveryHistory() {
     </div>
     {error && <p role="alert">{error} Delivery is not established by a failed history read.</p>}
     {!error && !runs.length && <p>{loading ? "Loading deliveries…" : "No matching deliveries."}</p>}
-    <ol start={offset + 1}>{runs.slice(0, PAGE_SIZE).map((run) => <li key={run.id}>
-      <strong>{run.status === "review_required" ? "Delivery uncertain" : titleCase(run.status)}</strong> · {titleCase(run.trigger_event)} · {formatDate(run.queued_at)}
+    <ol className="run-records" start={offset + 1}>{runs.slice(0, PAGE_SIZE).map((run) => <li key={run.id}>
+      <div className="run-record-title"><strong>{run.status === "review_required" ? "Delivery uncertain" : titleCase(run.status)}</strong><span>{titleCase(run.trigger_event)}</span><time dateTime={run.queued_at}>{formatDate(run.queued_at)}</time></div>
       {run.review_state === "open" ? <p>Open in Alerts</p> : run.review_state === "reviewed" ? <p>Reviewed · Original outcome unchanged</p> :
         run.status === "review_required" && <p>Historical record</p>}
       {run.review_reason && <p>{titleCase(run.review_reason)}</p>}
       <a href={notificationRunReceiptUrl(run.id)} target="_blank" rel="noreferrer">View delivery receipt</a>
-      {run.actions.map((action) => <div key={action.index}>
+      {run.actions.map((action) => <div className="run-destinations" key={action.index}>
         <p>Action {action.index + 1} · {action.accepted_any ? "At least one provider accepted" : "No recorded provider acceptance"}{action.partial_failure && " · Partial failure"}{action.review_required && " · Delivery uncertain"}</p>
         <ul>{action.destination_outcomes.map((target, index) => <li key={`${target.target}:${index}`}>{target.target}: {titleCase(target.delivery)}</li>)}</ul>
       </div>)}

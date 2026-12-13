@@ -1,18 +1,15 @@
-import { AlertCircle, ChevronDown, LoaderCircle, RefreshCw } from "lucide-react";
+import { AlertCircle, CalendarDays, LoaderCircle, RefreshCw } from "lucide-react";
 import React from "react";
 export type BadgeTone = "green" | "gray" | "amber" | "red" | "blue" | "purple";
 export function Badge({ children, tone }: { children: React.ReactNode; tone: BadgeTone }) {
   return <span className={`badge ${tone}`}><span className="badge-label">{children}</span></span>;
 }
-export function PanelHeader({ title, action, actionKind, onAction }: { title: string; action?: string; actionKind?: "link" | "select"; onAction?: () => void }) {
+export function PanelHeader({ title, count, action, onAction }: { title: string; count?: number; action?: string; onAction?: () => void }) {
   return (
     <div className="panel-header">
       <h2>{title}</h2>
-      {action && onAction ? (
-        actionKind === "select" ? (
-          <button className="panel-select" onClick={onAction} type="button">{action}<ChevronDown size={14} /></button>
-        ) : <button className="panel-link" onClick={onAction} type="button">{action}</button>
-      ) : null}
+      {count !== undefined ? <Badge tone="gray">{count}</Badge> : null}
+      {action && onAction ? <button className="panel-link" onClick={onAction} type="button">{action}</button> : null}
     </div>
   );
 }
@@ -20,8 +17,24 @@ export function CardHeader({ icon: Icon, title, action }: { icon: React.ElementT
   return <div className="card-header"><div className="card-title"><Icon size={17} /><h2>{title}</h2></div>{action}</div>;
 }
 export function Toolbar({ title, count, badge, icon: Icon, children }: { title: string; count?: number; badge?: React.ReactNode; icon: React.ElementType; children?: React.ReactNode }) {
-  const badgeContent = badge ?? (typeof count === "number" ? count : null);
-  return <div className="toolbar"><div className="card-title"><Icon size={18} /><h2>{title}</h2>{badgeContent !== null ? <Badge tone="gray">{badgeContent}</Badge> : null}</div>{children}</div>;
+  const badgeContent = badge ?? (typeof count === "number" ? <Badge tone="gray">{count}</Badge> : null);
+  return <div className="toolbar"><div className="card-title"><Icon size={18} /><h2>{title}</h2>{badgeContent}</div>{children}</div>;
+}
+// WebKit may show today's date in an empty native control. Keep the picker and
+// keyboard input intact, and make the unfiltered state explicit while unfocused.
+export function DateInput({ hint, ...input }: {
+  id?: string;
+  type: "date" | "datetime-local";
+  value: string;
+  hint: string;
+  onChange: React.ChangeEventHandler<HTMLInputElement>;
+}) {
+  return (
+    <span className="date-input">
+      <input {...input} />
+      {!input.value && <span aria-hidden="true">{hint}<CalendarDays size={15} /></span>}
+    </span>
+  );
 }
 export function EmptyState({ icon: Icon, label, description, action }: {
   icon: React.ElementType;

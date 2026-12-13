@@ -41,6 +41,24 @@ it("duplicates notification rules as paused drafts for review", async () => {
   await waitFor(() => expect(duplicate).toHaveBeenCalledWith(expect.objectContaining({ name: "Test notification Copy", is_active: false })));
   await screen.findByText("Notification workflow duplicated and paused for review.");
 });
+it("uses the same catalogue names in the summary, editor and action preview", async () => {
+  const catalog = {
+    ...automationCatalog,
+    triggers: [{ id: "time", label: "Time", triggers: [{ type: "time.every_x", label: "Regular interval" }] }],
+    actions: [{ id: "notice", label: "Notices", actions: [{ type: "notification.run", label: "Send reminder" }] }]
+  };
+  vi.spyOn(workflowApi, "getAutomationData").mockResolvedValue({ rules: [automation], catalog });
+  render(<AutomationsView currentUser={currentUser} />);
+  const summary = await screen.findByLabelText("Automation summary");
+  expect(summary).toHaveTextContent("Regular interval");
+  expect(summary).toHaveTextContent("Send reminder");
+  expect(summary).toHaveTextContent("0 conditions");
+  fireEvent.click(screen.getByRole("button", { name: automation.name }));
+  const editor = screen.getByRole("dialog", { name: "Automation editor" });
+  expect(editor).toHaveTextContent("Regular interval");
+  expect(screen.getByLabelText("Automation preview")).toHaveTextContent("Send reminder");
+});
+
 it("saves automation edits and reports a subsequent read failure independently", async () => {
   const read = vi.spyOn(workflowApi, "getAutomationData").mockResolvedValueOnce({ rules: [automation], catalog: automationCatalog }).mockRejectedValueOnce(new Error("List offline"));
   const save = vi.spyOn(workflowApi, "saveAutomationRule").mockResolvedValue(automation);

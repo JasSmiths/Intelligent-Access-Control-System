@@ -3,14 +3,12 @@ import { useModalClose } from "../../ui/useModalClose";
 import { useConfirm } from "../../ui/useConfirm";
 import { useEditorLifetime } from "../../ui/useEditorLifetime";
 import { useEditorDismiss } from "../../ui/useEditorDismiss";
-import { Car, ChevronDown, ChevronRight, Smartphone, UserPlus } from "lucide-react";
+import { MonthCalendar, type CalendarDate } from "../../ui/MonthCalendar";
+import { Car, Smartphone, UserPlus } from "lucide-react";
 import React from "react";
 
 import { confirmedPatch, confirmedPost } from "../../api/confirmed";
-import { formatDate, fromDateTimeLocal, scheduleDays, toDateTimeLocal } from "../../lib/format";
-
-
-
+import { formatDate, fromDateTimeLocal, toDateTimeLocal } from "../../lib/format";
 import type { VisitorPassType, VisitorPass } from "./types";
 
 export const visitorPassTypes: VisitorPassType[] = ["one-time", "duration"];
@@ -240,15 +238,13 @@ export function VisitorPassModal({
 }
 
 function VisitorDateTimePicker({ value, onChange }: { value: Date; onChange: (value: Date) => void }) {
-  const [visibleMonth, setVisibleMonth] = React.useState(() => new Date(value.getFullYear(), value.getMonth(), 1));
-  const days = visitorCalendarDays(visibleMonth);
-  const selectedKey = visitorDateKey(value);
   const timeValue = `${String(value.getHours()).padStart(2, "0")}:${String(value.getMinutes()).padStart(2, "0")}`;
   const timeOptions = visitorTimeOptions(timeValue);
 
-  const setDay = (day: Date) => {
-    const next = new Date(day);
-    next.setHours(value.getHours(), value.getMinutes(), 0, 0);
+  const setDay = ({ year, monthIndex, day }: CalendarDate) => {
+    const next = new Date(value);
+    next.setFullYear(year, monthIndex, day);
+    next.setSeconds(0, 0);
     onChange(next);
   };
 
@@ -261,28 +257,10 @@ function VisitorDateTimePicker({ value, onChange }: { value: Date; onChange: (va
 
   return (
     <section className="visitor-date-picker">
-      <div className="visitor-date-picker-head">
-        <button aria-label="Previous month" className="icon-button" onClick={() => setVisibleMonth(new Date(visibleMonth.getFullYear(), visibleMonth.getMonth() - 1, 1))} type="button">
-          <ChevronDown className="rotate-90" size={15} />
-        </button>
-        <strong>{visibleMonth.toLocaleDateString(undefined, { month: "long", year: "numeric" })}</strong>
-        <button aria-label="Next month" className="icon-button" onClick={() => setVisibleMonth(new Date(visibleMonth.getFullYear(), visibleMonth.getMonth() + 1, 1))} type="button">
-          <ChevronRight size={15} />
-        </button>
-      </div>
-      <div className="visitor-calendar-grid">
-        {scheduleDays.map((day) => <span key={day}>{day.slice(0, 2)}</span>)}
-        {days.map((day) => (
-          <button
-            className={`${day.getMonth() === visibleMonth.getMonth() ? "" : "muted"} ${visitorDateKey(day) === selectedKey ? "active" : ""}`}
-            key={day.toISOString()}
-            onClick={() => setDay(day)}
-            type="button"
-          >
-            {day.getDate()}
-          </button>
-        ))}
-      </div>
+      <MonthCalendar
+        selected={{ year: value.getFullYear(), monthIndex: value.getMonth(), day: value.getDate() }}
+        onSelect={setDay}
+      />
       <label className="field">
         <span>Expected time</span>
         <select value={timeValue} onChange={(event) => setTime(event.target.value)}>
@@ -302,22 +280,6 @@ function nextVisitorPassDate() {
     next.setHours(next.getHours() + 1, 0, 0, 0);
   }
   return next;
-}
-
-function visitorDateKey(value: Date) {
-  return `${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, "0")}-${String(value.getDate()).padStart(2, "0")}`;
-}
-
-function visitorCalendarDays(month: Date) {
-  const first = new Date(month.getFullYear(), month.getMonth(), 1);
-  const mondayOffset = (first.getDay() + 6) % 7;
-  const start = new Date(first);
-  start.setDate(first.getDate() - mondayOffset);
-  return Array.from({ length: 42 }, (_, index) => {
-    const day = new Date(start);
-    day.setDate(start.getDate() + index);
-    return day;
-  });
 }
 
 function visitorTimeOptions(selected?: string) {

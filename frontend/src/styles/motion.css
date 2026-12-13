@@ -42,7 +42,7 @@
 .refresh-button[aria-busy="true"] { border-color: var(--blue); background: var(--blue-soft); color: var(--blue-strong); opacity: 1; }
 
 @media (prefers-reduced-motion: no-preference) {
-  .view-stack, .settings-grid { animation: console-reveal 400ms var(--ease-out); }
+  .view-stack { animation: console-reveal 400ms var(--ease-out); }
   .dashboard-intro, .topbar-page { animation: console-reveal 420ms var(--ease-out); }
   .dashboard-grid > .card, .settings-home-group { animation: console-reveal 540ms var(--ease-out) backwards; }
   .dashboard-grid > .card:nth-child(2), .settings-home-group:nth-child(2) { animation-delay: 55ms; }
@@ -89,5 +89,12 @@
 }
 /* The accessibility preference also covers legacy feature animations. */
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after { animation-duration: .01ms !important; animation-delay: 0ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; transition-delay: 0ms !important; scroll-behavior: auto !important; }
+  /* Even a fractional duration delays visibility and keyboard focus until the next frame. */
+  *, *::before, *::after {
+    animation-duration: .01ms !important;
+    animation-delay: 0ms !important;
+    animation-iteration-count: 1 !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
 }

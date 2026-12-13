@@ -57,7 +57,7 @@ export function SettingField({
   value: string;
   onChange: (value: string) => void;
 }) {
-  const secretPlaceholder = isConfiguredSecret ? "Configured. Paste a new value to replace it." : undefined;
+  const secretPlaceholder = isConfiguredSecret ? "Saved securely" : undefined;
   return (
     <label className="field">
       {action ? (
@@ -87,7 +87,7 @@ export function SettingField({
             step={field.step}
             value={value}
             onChange={(event) => onChange(event.target.value)}
-            placeholder={field.type === "password" ? secretPlaceholder ?? "Leave blank to keep existing secret" : undefined}
+            placeholder={field.type === "password" ? secretPlaceholder : undefined}
             type={field.type === "password" && !revealPasswordValue ? "password" : field.type === "number" ? "number" : "text"}
           />
         </div>

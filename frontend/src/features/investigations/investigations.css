@@ -112,8 +112,8 @@
 }
 
 .investigation-outcome.success { color: var(--green-strong); background: var(--green-soft); border-color: color-mix(in srgb, var(--green) 35%, var(--line)); }
-.investigation-outcome.blocked { color: #a74708; background: var(--amber-soft); border-color: color-mix(in srgb, var(--amber) 35%, var(--line)); }
-.investigation-outcome.failed { color: var(--red); background: var(--red-soft); border-color: color-mix(in srgb, var(--red) 32%, var(--line)); }
+.investigation-outcome.blocked { color: var(--amber-strong); background: var(--amber-soft); border-color: color-mix(in srgb, var(--amber) 35%, var(--line)); }
+.investigation-outcome.failed { color: var(--red-strong); background: var(--red-soft); border-color: color-mix(in srgb, var(--red) 32%, var(--line)); }
 .investigation-outcome.pending { color: var(--blue-strong); background: var(--blue-soft); border-color: color-mix(in srgb, var(--blue) 30%, var(--line)); }
 .investigation-outcome.skipped,
 .investigation-outcome.cancelled,
@@ -155,7 +155,7 @@
 .investigation-important-strip h3 {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: var(--icon-gap);
   margin: 0 0 7px;
   color: var(--muted-strong);
   font-size: 11px;
@@ -246,7 +246,7 @@
   place-items: center;
   border-radius: 6px;
   background: var(--red-soft);
-  color: var(--red);
+  color: var(--red-strong);
   font-size: 11px;
   font-weight: 750;
 }
@@ -314,7 +314,7 @@
 .investigation-filter-heading h2 {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: var(--icon-gap);
   margin-bottom: 3px;
   color: var(--text);
   font-size: 14px;
@@ -331,20 +331,22 @@
 .investigation-filter-primary {
   display: grid;
   grid-template-columns: minmax(220px, 1.5fr) minmax(150px, 0.65fr) minmax(160px, 0.8fr) minmax(150px, 0.65fr);
-  gap: 8px;
+  align-items: end;
+  gap: var(--field-gap);
 }
 
 .investigation-search-field,
 .investigation-filter-field select,
 .investigation-filter-field input,
 .investigation-custom-range input {
-  min-height: 38px;
+  min-width: 0;
+  min-height: var(--control-height);
   border: 1px solid var(--line);
   border-radius: 7px;
   outline: 0;
   background: var(--surface-soft);
   color: var(--text);
-  font-size: 12px;
+  font-size: var(--control-font-size);
 }
 
 .investigation-search-field {
@@ -373,26 +375,8 @@
 .investigation-filter-field > span,
 .investigation-custom-range label > span {
   color: var(--muted);
-  font-size: 10px;
-  font-weight: 650;
-}
-
-.investigation-filter-primary .investigation-filter-field {
-  position: relative;
-  gap: 0;
-}
-
-.investigation-filter-primary .investigation-filter-field > span {
-  position: absolute;
-  top: 5px;
-  left: 10px;
-  z-index: 1;
-  pointer-events: none;
-}
-
-.investigation-filter-primary .investigation-filter-field select {
-  min-height: 42px;
-  padding: 15px 28px 2px 9px;
+  font-size: 12px;
+  font-weight: 600;
 }
 
 .investigation-filter-field select,
@@ -405,7 +389,7 @@
 .investigation-custom-range {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px 12px;
+  gap: var(--field-gap);
   align-items: end;
   margin-top: 10px;
   padding: 10px;
@@ -420,6 +404,7 @@
   gap: 4px;
 }
 
+.investigation-custom-range .date-input > span { background: var(--surface-soft); }
 .investigation-custom-range input { width: 100%; min-width: 0; padding-inline: 9px; }
 .investigation-custom-range small { flex: 1 1 260px; padding-bottom: 10px; color: var(--muted); font-size: 10px; }
 
@@ -449,14 +434,14 @@
 .investigation-filter-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 9px;
-  margin-top: 10px;
+  gap: var(--field-gap);
+  margin-top: 12px;
 }
 
 .investigation-routine-toggle {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  gap: var(--icon-gap);
   margin-top: 10px;
   color: var(--muted-strong);
   font-size: 11px;
@@ -489,7 +474,7 @@
   display: grid;
   place-content: center;
   justify-items: center;
-  gap: 7px;
+  gap: var(--icon-gap);
   padding: 28px;
   color: var(--muted);
   text-align: center;
@@ -692,7 +677,7 @@
 .investigation-no-evidence {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: var(--icon-gap);
   padding: 18px 0 5px;
   color: var(--muted);
   font-size: 11px;
@@ -821,7 +806,7 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 7px;
+  gap: var(--icon-gap);
   margin: 8px 16px 16px;
   border: 1px solid var(--line);
   border-radius: 7px;
@@ -881,7 +866,7 @@
   .investigation-expand-icon { grid-column: 3; grid-row: 1 / span 2; }
   .investigation-episode-expanded { margin-left: 0; padding: 12px; }
   .investigation-evidence-list::before { left: 105px; }
-  .investigation-evidence-list > li { grid-template-columns: 92px 10px minmax(0, 1fr); gap: 7px; }
+  .investigation-evidence-list > li { grid-template-columns: 92px 10px minmax(0, 1fr); gap: var(--icon-gap); }
   .investigation-episode-summary > strong,
   .investigation-episode-summary > small {
     overflow: visible;

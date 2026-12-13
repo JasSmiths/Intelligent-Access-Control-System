@@ -227,7 +227,7 @@ export function ReportsView() {
                   }}
                   onFocus={() => setIsPersonSearchOpen(true)}
                   onKeyDown={handlePersonSearchKeyDown}
-                  placeholder="Search people, visitor passes or plates"
+                  placeholder="Name, pass or plate"
                   role="combobox"
                   type="text"
                   value={personQuery}

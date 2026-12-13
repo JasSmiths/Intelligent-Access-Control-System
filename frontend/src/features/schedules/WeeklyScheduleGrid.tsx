@@ -2,9 +2,11 @@ import { CalendarDays, ClipboardPaste, Copy, Trash2, X } from "lucide-react";
 import React from "react";
 import type { ScheduleTimeBlocks } from "../../api/types";
 import { scheduleDays } from "../../lib/format";
+import { useMenuFocus } from "../../ui/useMenuFocus";
+import { ScheduleCalendar } from "./ScheduleCalendar";
 import { getUsableViewportBounds, observeOverlayPlacement, placeOverlay } from "../../lib/viewportPlacement";
 import type { ScheduleCellPoint, ScheduleCopiedBlock } from "./model";
-import { addSlotRange, formatScheduleBlockLabel, formatSlotLabel, scheduleBlocksToSlots, scheduleSlotCount, scheduleSlotKey, scheduleSummary, selectedSlotRange, slotsToScheduleBlocks } from "./model";
+import { addSlotRange, formatScheduleBlockLabel, scheduleDayNames, scheduleBlocksToSlots, scheduleSlotCount, scheduleSlotKey, selectedSlotRange, slotsToScheduleBlocks } from "./model";
 
 type ScheduleDragState = {
   active: boolean;
@@ -28,8 +30,6 @@ type ScheduleContextMenu =
     y: number;
     day: number;
   };
-
-const scheduleDayNames = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
 
 export function WeeklyScheduleGrid({
   value,
@@ -56,6 +56,8 @@ export function WeeklyScheduleGrid({
   const [contextMenu, setContextMenu] = React.useState<ScheduleContextMenu | null>(null);
   const contextMenuRef = React.useRef<HTMLDivElement | null>(null);
   const contextPointRef = React.useRef({ x: 0, y: 0 });
+  const contextCellRef = React.useRef<HTMLButtonElement | null>(null);
+  const dismissMenu = useMenuFocus(contextMenu !== null && contextMenu.x >= 0, contextMenuRef, contextCellRef, () => setContextMenu(null));
 
   React.useEffect(() => {
     setSelectedSlots(scheduleBlocksToSlots(value));
@@ -91,19 +93,16 @@ export function WeeklyScheduleGrid({
     onChange(slotsToScheduleBlocks(next));
   }, [onChange]);
 
-  const applyBlockToDays = React.useCallback((days: number[], block: ScheduleCopiedBlock) => {
-    setSelectedSlots((current) => {
-      const next = new Set(current);
-      for (const day of days) {
-        for (let slot = block.startSlot; slot <= block.endSlot; slot += 1) {
-          next.add(scheduleSlotKey(day, slot));
-        }
+  const applyBlockToDays = (days: number[], block: ScheduleCopiedBlock) => {
+    const next = new Set(selectedSlots);
+    for (const day of days) {
+      for (let slot = block.startSlot; slot <= block.endSlot; slot += 1) {
+        next.add(scheduleSlotKey(day, slot));
       }
-      onChange(slotsToScheduleBlocks(next));
-      return next;
-    });
-    setContextMenu(null);
-  }, [onChange]);
+    }
+    commitSlots(next);
+    dismissMenu();
+  };
 
   const stopAutoScroll = React.useCallback(() => {
     if (autoScrollRef.current.frame !== null) {
@@ -178,24 +177,6 @@ export function WeeklyScheduleGrid({
     };
   }, [applyDragRange, stopAutoScroll, updateAutoScrollPointer]);
 
-  React.useEffect(() => {
-    if (!contextMenu) return undefined;
-    const closeMenu = () => setContextMenu(null);
-    const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        event.stopPropagation();
-        closeMenu();
-      }
-    };
-    window.addEventListener("pointerdown", closeMenu);
-    document.addEventListener("keydown", closeOnEscape, true);
-    return () => {
-      window.removeEventListener("pointerdown", closeMenu);
-      document.removeEventListener("keydown", closeOnEscape, true);
-    };
-  }, [contextMenu?.kind]);
-
   React.useLayoutEffect(() => {
     if (!contextMenu) return undefined;
     const update = () => {
@@ -227,13 +208,21 @@ export function WeeklyScheduleGrid({
     applyDragRange(day, slot);
   };
 
-  const openCellMenu = (day: number, slot: number, event: React.MouseEvent<HTMLButtonElement>) => {
+  const openCellMenu = (
+    day: number,
+    slot: number,
+    event: React.MouseEvent<HTMLButtonElement> | React.KeyboardEvent<HTMLButtonElement>,
+  ) => {
     event.preventDefault();
     event.stopPropagation();
     dragRef.current.active = false;
     stopAutoScroll();
 
-    contextPointRef.current = { x: event.clientX, y: event.clientY };
+    contextCellRef.current = event.currentTarget;
+    const cell = event.currentTarget.getBoundingClientRect();
+    contextPointRef.current = "clientX" in event && (event.clientX || event.clientY)
+      ? { x: event.clientX, y: event.clientY }
+      : { x: cell.left + cell.width / 2, y: cell.bottom };
     const point = { x: -1, y: -1 };
     const key = scheduleSlotKey(day, slot);
     if (selectedSlots.has(key)) {
@@ -250,7 +239,7 @@ export function WeeklyScheduleGrid({
   const copyContextRange = () => {
     if (contextMenu?.kind !== "selected") return;
     setCopiedBlock(contextMenu.range);
-    setContextMenu(null);
+    dismissMenu();
   };
 
   const replicateContextRange = (days: number[]) => {
@@ -261,20 +250,17 @@ export function WeeklyScheduleGrid({
   const clearContextRange = () => {
     if (contextMenu?.kind !== "selected") return;
     const { day, range } = contextMenu;
-    setSelectedSlots((current) => {
-      const next = new Set(current);
-      for (let slot = range.startSlot; slot <= range.endSlot; slot += 1) {
-        next.delete(scheduleSlotKey(day, slot));
-      }
-      onChange(slotsToScheduleBlocks(next));
-      return next;
-    });
-    setContextMenu(null);
+    const next = new Set(selectedSlots);
+    for (let slot = range.startSlot; slot <= range.endSlot; slot += 1) {
+      next.delete(scheduleSlotKey(day, slot));
+    }
+    commitSlots(next);
+    dismissMenu();
   };
 
   const clearAllContextRanges = () => {
     commitSlots(new Set());
-    setContextMenu(null);
+    dismissMenu();
   };
 
   const pasteCopiedBlock = () => {
@@ -303,7 +289,6 @@ export function WeeklyScheduleGrid({
       <div className="weekly-schedule-toolbar">
         <div>
           <strong>Weekly Access</strong>
-          <span>{scheduleSummary(slotsToScheduleBlocks(selectedSlots))}</span>
         </div>
         <div>
           <button className="secondary-button" onClick={() => applyPreset("weekdays")} type="button">Weekdays</button>
@@ -313,56 +298,26 @@ export function WeeklyScheduleGrid({
         </div>
       </div>
 
-      <p className="schedule-swipe-hint">Swipe horizontally to see all seven days.</p>
-      <div className="schedule-calendar" onDragStart={(event) => event.preventDefault()} ref={calendarRef}>
-        <div className="schedule-calendar-head">
-          <span />
-          {scheduleDays.map((day) => <strong key={day}>{day}</strong>)}
-        </div>
-        <div className="schedule-calendar-body">
-          <div className="schedule-time-axis" aria-hidden="true">
-            {Array.from({ length: 24 }, (_, hour) => (
-              <span key={hour} style={{ gridRow: `${hour * 2 + 1} / span 2` }}>{`${hour.toString().padStart(2, "0")}:00`}</span>
-            ))}
-          </div>
-          {scheduleDays.map((day, dayIndex) => (
-            <div className="schedule-day-column" key={day}>
-              {Array.from({ length: scheduleSlotCount }, (_, slot) => {
-                const key = scheduleSlotKey(dayIndex, slot);
-                const selected = selectedSlots.has(key);
-                const previousSelected = selectedSlots.has(scheduleSlotKey(dayIndex, slot - 1));
-                const nextSelected = selectedSlots.has(scheduleSlotKey(dayIndex, slot + 1));
-                const className = [
-                  "schedule-cell",
-                  selected ? "selected" : "",
-                  selected && !previousSelected ? "selected-start" : "",
-                  selected && !nextSelected ? "selected-end" : ""
-                ].filter(Boolean).join(" ");
-                return (
-                  <button
-                    aria-label={`${scheduleDayNames[dayIndex]} ${formatSlotLabel(slot)} ${selected ? "allowed" : "blocked"}`}
-                    className={className}
-                    data-day={dayIndex}
-                    data-schedule-cell="true"
-                    data-slot={slot}
-                    key={key}
-                    onContextMenu={(event) => openCellMenu(dayIndex, slot, event)}
-                    onPointerDown={(event) => startPaint(dayIndex, slot, event)}
-                    type="button"
-                  />
-                );
-              })}
-            </div>
-          ))}
-        </div>
-      </div>
+      <ScheduleCalendar
+        calendarRef={calendarRef}
+        selectedSlots={selectedSlots}
+        onPaint={startPaint}
+        onMenu={openCellMenu}
+        onToggle={(key) => {
+          const next = new Set(selectedSlots);
+          if (next.has(key)) next.delete(key);
+          else next.add(key);
+          commitSlots(next);
+        }}
+      />
       {contextMenu ? (
         <div
           className="schedule-context-menu"
           onContextMenu={(event) => event.preventDefault()}
-          onPointerDown={(event) => event.stopPropagation()}
           ref={contextMenuRef}
           role="menu"
+          aria-label={`${scheduleDayNames[contextMenu.day]} time slots`}
+          tabIndex={-1}
           style={{ left: contextMenu.x, top: contextMenu.y, overflowY: "auto", visibility: contextMenu.x < 0 ? "hidden" : "visible" }}
         >
           {contextMenu.kind === "selected" ? (
@@ -371,24 +326,24 @@ export function WeeklyScheduleGrid({
                 <span>{scheduleDayNames[contextMenu.day]}</span>
                 <strong>{formatScheduleBlockLabel(contextMenu.range)}</strong>
               </div>
-              <button onClick={copyContextRange} role="menuitem" type="button">
+              <button onClick={copyContextRange} role="menuitem" tabIndex={-1} type="button">
                 <Copy size={15} />
                 Copy
               </button>
-              <button onClick={() => replicateContextRange([0, 1, 2, 3, 4, 5, 6])} role="menuitem" type="button">
+              <button onClick={() => replicateContextRange([0, 1, 2, 3, 4, 5, 6])} role="menuitem" tabIndex={-1} type="button">
                 <CalendarDays size={15} />
                 Replicate All Week
               </button>
-              <button onClick={() => replicateContextRange([0, 1, 2, 3, 4])} role="menuitem" type="button">
+              <button onClick={() => replicateContextRange([0, 1, 2, 3, 4])} role="menuitem" tabIndex={-1} type="button">
                 <CalendarDays size={15} />
                 Replicate Week Days Only
               </button>
               <div aria-hidden="true" className="schedule-context-menu-separator" />
-              <button className="danger" onClick={clearContextRange} role="menuitem" type="button">
+              <button className="danger" onClick={clearContextRange} role="menuitem" tabIndex={-1} type="button">
                 <Trash2 size={15} />
                 Clear Selected
               </button>
-              <button className="danger" onClick={clearAllContextRanges} role="menuitem" type="button">
+              <button className="danger" onClick={clearAllContextRanges} role="menuitem" tabIndex={-1} type="button">
                 <X size={15} />
                 Clear All
               </button>
@@ -399,12 +354,12 @@ export function WeeklyScheduleGrid({
                 <span>{scheduleDayNames[contextMenu.day]}</span>
                 <strong>{copiedBlock ? formatScheduleBlockLabel(copiedBlock) : "Nothing copied"}</strong>
               </div>
-              <button disabled={!copiedBlock} onClick={pasteCopiedBlock} role="menuitem" type="button">
+              <button disabled={!copiedBlock} onClick={pasteCopiedBlock} role="menuitem" tabIndex={-1} type="button">
                 <ClipboardPaste size={15} />
                 Paste
               </button>
               <div aria-hidden="true" className="schedule-context-menu-separator" />
-              <button className="danger" disabled={selectedSlots.size === 0} onClick={clearAllContextRanges} role="menuitem" type="button">
+              <button className="danger" disabled={selectedSlots.size === 0} onClick={clearAllContextRanges} role="menuitem" tabIndex={-1} type="button">
                 <X size={15} />
                 Clear All
               </button>

@@ -22,54 +22,26 @@
   overflow-wrap: anywhere;
 }
 
-.integration-category-title strong,
-.integration-category-title span {
-  display: block;
-}
-
-.integration-category-title strong {
-  font-size: 14px;
+.integration-category-title h3 {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--icon-gap);
+  font-size: 15px;
   font-weight: 620;
 }
 
-.integration-category-title span {
+.integration-category-title p {
   margin-top: 3px;
   color: var(--muted);
-  font-size: 12px;
-}
-
-.integration-category-actions {
-  display: inline-flex;
-  align-items: center;
-  justify-content: flex-end;
-  flex-wrap: wrap;
-  gap: 10px;
-  margin-left: auto;
-  max-width: 100%;
-}
-
-.integration-category-actions .badge {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
+  font-size: 13px;
+  line-height: 1.4;
 }
 
 .integration-tile-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 310px), 1fr));
   gap: 14px;
-}
-
-@container (max-width: 1000px) {
-  .integration-tile-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-
-@container (max-width: 620px) {
-  .integration-tile-grid {
-    grid-template-columns: minmax(0, 1fr);
-  }
 }
 
 .camera-analysis-settings {
@@ -86,18 +58,21 @@
 }
 
 .integration-tile {
-  min-height: 118px;
-  position: relative;
+  container-type: inline-size;
+  display: grid;
+  min-width: 0;
+  min-height: 0;
   padding: 0;
 }
 
 .integration-tile-main {
   width: 100%;
-  min-height: 118px;
+  min-height: 98px;
   display: grid;
-  grid-template-columns: 50px minmax(0, 1fr) max-content;
-  align-items: center;
-  column-gap: 16px;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 12px;
+  border-radius: inherit;
   padding: 18px;
   border: 0;
   background: transparent;
@@ -106,21 +81,24 @@
   cursor: pointer;
 }
 
-@container (max-width: 620px) {
+.integration-tile-main:hover:not(:disabled) { background: var(--surface-soft); }
+
+@container (max-width: 430px) {
   .integration-tile-main {
-    grid-template-columns: 40px minmax(0, 1fr) auto;
-    gap: 10px;
-    padding: 12px;
+    grid-template-columns: auto minmax(0, 1fr);
+    row-gap: 10px;
+    padding: 14px;
   }
 
   .integration-tile-main > .badge:last-child {
-    grid-column: 2 / -1;
+    grid-column: 2;
     justify-self: start;
   }
 }
 
 .integration-tile-main > div {
   min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .integration-tile strong {
@@ -137,45 +115,32 @@
 }
 
 .integration-tile-main > div > .integration-notification-link {
-  width: max-content;
-  max-width: 100%;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
+  display: flex;
+  align-items: flex-start;
+  gap: var(--icon-gap);
   margin-top: 10px;
-  padding: 5px 8px;
-  border: 1px solid color-mix(in srgb, var(--blue) 20%, var(--line));
-  border-radius: 999px;
-  color: var(--blue);
-  background: var(--blue-soft);
-  font-size: 11px;
-  line-height: 1.2;
+  color: var(--blue-strong);
+  font-size: 12px;
+  line-height: 1.4;
 }
 
 .integration-notification-link svg {
+  margin-top: 2px;
   flex: 0 0 auto;
 }
 
 .integration-tile .badge {
   width: max-content;
-  min-height: 26px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
   justify-self: end;
-  align-self: center;
-  padding: 0 12px;
-  line-height: 1;
-  text-transform: none;
 }
 
 .integration-icon {
-  width: 50px;
-  height: 50px;
+  width: 42px;
+  height: 42px;
   display: grid;
   place-items: center;
-  border-radius: 8px;
-  color: var(--blue);
+  border-radius: 9px;
+  color: var(--blue-strong);
   background: var(--blue-soft);
 }
 
@@ -363,12 +328,12 @@
 }
 
 .integration-modal-tab {
-  min-height: 34px;
+  min-height: var(--control-height);
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 7px;
-  padding: 0 12px;
+  gap: var(--icon-gap);
+  padding: 0 10px;
   border: 0;
   border-radius: 6px;
   background: transparent;
@@ -541,6 +506,7 @@
 
 .ha-health-strip {
   min-height: 44px;
+  flex-wrap: wrap;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -551,6 +517,7 @@
 }
 
 .ha-health-strip span:not(.badge):not(.badge-label) {
+  flex: 1 1 200px;
   min-width: 0;
   color: var(--muted-strong);
   font-size: 13px;
@@ -575,17 +542,6 @@
 .ha-setup-grid .field > span {
   min-height: 16px;
   font-size: 12px;
-}
-
-.ha-setup-grid .field-control,
-.ha-setup-grid select {
-  min-height: 40px;
-  border-radius: 8px;
-}
-
-.ha-setup-grid input,
-.ha-setup-grid select {
-  font-size: 14px;
 }
 
 .ha-grid-wide {
@@ -711,16 +667,6 @@
     grid-template-columns: 1fr;
   }
 
-  .integration-category-header {
-    flex-wrap: wrap;
-  }
-
-  .integration-category-actions {
-    width: 100%;
-    justify-content: space-between;
-    margin-left: 0;
-  }
-
   .ha-section-heading,
   .protect-section-header,
   .protect-exposes-header,
@@ -728,16 +674,12 @@
     grid-template-columns: 1fr;
   }
 
-  .protect-section-header,
-  .protect-section-actions {
+  .protect-section-header {
     align-items: stretch;
     flex-direction: column;
   }
 
-  .integration-category-header {
-    align-items: stretch;
-    flex-direction: column;
-  }
+  .protect-section-actions { justify-content: space-between; flex-wrap: wrap; }
 
   .protect-expose-table-card {
     overflow-x: auto;
@@ -750,9 +692,9 @@
 
 /* Integration overrides formerly in gui-completion.css. */
 
-.integration-state-note { margin: 0; color: var(--muted); font-size: 13px; }
 
 .apprise-manager {
+  container-type: inline-size;
   display: grid;
   gap: 13px;
 }
@@ -791,7 +733,7 @@
 }
 
 .apprise-manager-header .primary-button {
-  min-height: 34px;
+  min-height: var(--control-height);
   flex: 0 0 auto;
   padding-inline: 12px;
   font-size: 12px;
@@ -806,7 +748,7 @@
 }
 
 .esphome-stream-pill {
-  min-height: 34px;
+  min-height: var(--control-height);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -821,13 +763,13 @@
 
 .esphome-stream-pill.live {
   border-color: color-mix(in srgb, var(--green) 34%, var(--line));
-  color: var(--green);
+  color: var(--green-strong);
   background: color-mix(in srgb, var(--green-soft) 58%, var(--surface));
 }
 
 .esphome-stream-pill.polling {
   border-color: color-mix(in srgb, var(--amber) 34%, var(--line));
-  color: var(--amber);
+  color: var(--amber-strong);
   background: color-mix(in srgb, var(--amber-soft) 58%, var(--surface));
 }
 
@@ -885,7 +827,7 @@
 .apprise-url-head,
 .apprise-url-row {
   display: grid;
-  grid-template-columns: 150px minmax(0, 1fr) 42px;
+  grid-template-columns: 150px minmax(0, 1fr) 44px;
   align-items: center;
   gap: 12px;
 }
@@ -902,6 +844,7 @@
 }
 
 .apprise-url-row {
+  overflow-wrap: anywhere;
   min-height: 58px;
   padding: 10px 12px;
   border-bottom: 1px solid var(--line);
@@ -960,7 +903,7 @@
 
 .esphome-device-stream .esphome-stream-pill {
   width: max-content;
-  min-height: 30px;
+  min-height: var(--control-height);
   padding-inline: 7px;
 }
 
@@ -981,7 +924,28 @@
 }
 
 .esphome-device-actions .secondary-button {
-  min-height: 32px;
+  min-height: var(--control-height);
   padding-inline: 10px;
   font-size: 12px;
+}
+
+@container (max-width: 780px) {
+  .esphome-device-head { display: none; }
+  .esphome-device-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .esphome-device-stream { grid-column: 1 / -1; }
+  .esphome-device-stream > span { max-width: none; }
+}
+
+@container (max-width: 600px) {
+  .apprise-manager-header { align-items: stretch; flex-direction: column; }
+  .esphome-header-actions, .apprise-add-actions { flex-wrap: wrap; }
+  .apprise-manager-header .primary-button, .apprise-add-actions button { flex: 1 1 auto; }
+  .apprise-url-head { display: none; }
+  .apprise-url-row:not(.esphome-device-row) { grid-template-columns: minmax(0, 1fr) auto; }
+  .apprise-url-row:not(.esphome-device-row) > div:nth-child(2) { grid-area: 2 / 1 / auto / -1; }
+}
+
+@container (max-width: 350px) {
+  .esphome-device-row { grid-template-columns: minmax(0, 1fr); }
+  .esphome-device-actions { justify-content: space-between; }
 }

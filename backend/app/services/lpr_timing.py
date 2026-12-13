@@ -6,9 +6,15 @@ from collections import deque
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from functools import lru_cache
+from statistics import median
 from typing import Any
 
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
 from app.modules.lpr.base import PlateRead
+from app.modules.lpr.ubiquiti import single_plate_event
+from app.services.access.plate_matching import normalized_vehicle_plate
 from app.services.event_bus import event_bus
 from app.services.unifi_protect_contracts import (
     ProtectEvidenceStamp,
@@ -89,6 +95,8 @@ class LprTimingObservation:
     source_detail: str
     registration_number: str
     received_at: str
+    # A track lookup can finish seconds after its triggering stream message.
+    available_at: str | None = None
     raw_value: str | None = None
     candidate_kind: str = "normalized_plate"
     captured_at: str | None = None
@@ -103,6 +111,79 @@ class LprTimingObservation:
     payload_path: str | None = None
 
 
+@dataclass(frozen=True)
+class SourceTiming:
+    matches: int
+    missing: int
+    conflicting: int
+    earlier: int
+    at_least_one_second_earlier: int
+    median_lead_ms: float | None
+
+
+@dataclass(frozen=True)
+class TimingComparison:
+    webhook_events: int
+    conflicting_webhooks: int
+    registered_events: int
+    websocket: SourceTiming
+    track_lookup: SourceTiming
+
+
+@dataclass(frozen=True)
+class TimingReport:
+    observations: list[LprTimingObservation]
+    comparison: TimingComparison
+
+
+async def compare_sources(rows: list[LprTimingObservation], session: AsyncSession) -> TimingComparison:
+    """Compare one first exact reading per camera/event, only on Admin demand."""
+    events: dict[tuple[str, str], dict[str, dict[str, datetime]]] = {}
+    for row in rows:
+        if not row.camera_id or not row.event_id or not row.registration_number:
+            continue
+        when = row.available_at if row.source == "uiprotect_track" else row.received_at
+        if not when:
+            continue
+        event = events.setdefault((row.camera_id, row.event_id), {})
+        readings = event.setdefault(row.source, {})
+        at = datetime.fromisoformat(when)
+        plate = row.registration_number
+        readings[plate] = min(at, readings.get(plate, at))
+
+    webhooks = [event for event in events.values() if "webhook" in event]
+    consistent = [event for event in webhooks if len(event["webhook"]) == 1]
+    candidates = {plate for event in consistent for plate in event["webhook"]}
+    normalized = normalized_vehicle_plate()
+    registered = set(await session.scalars(
+        select(normalized).where(normalized.in_(candidates)).group_by(normalized).having(func.count() == 1)
+    )) if candidates else set()
+    references = [(event, plate, at) for event in consistent
+                  for plate, at in event["webhook"].items() if plate in registered]
+
+    def compare(source: str) -> SourceTiming:
+        leads: list[float] = []
+        conflicts = 0
+        for event, plate, webhook_at in references:
+            readings = event.get(source, {})
+            if any(other != plate for other in readings):
+                conflicts += 1
+            if plate in readings:
+                leads.append((webhook_at - readings[plate]).total_seconds() * 1000)
+        return SourceTiming(
+            matches=len(leads), missing=len(references) - len(leads), conflicting=conflicts,
+            earlier=sum(ms > 0 for ms in leads),
+            at_least_one_second_earlier=sum(ms >= 1000 for ms in leads),
+            median_lead_ms=round(median(leads), 3) if leads else None,
+        )
+
+    return TimingComparison(
+        webhook_events=len(webhooks), conflicting_webhooks=len(webhooks) - len(consistent),
+        registered_events=len(references), websocket=compare("uiprotect"),
+        track_lookup=compare("uiprotect_track"),
+    )
+
+
 class LprTimingRecorder:
     """In-memory diagnostic timing feed for comparing LPR sources."""
 
@@ -112,12 +193,16 @@ class LprTimingRecorder:
         )
         self._lock = asyncio.Lock()
 
-    async def recent(self, limit: int = 200) -> list[dict[str, Any]]:
+    async def _snapshot(self) -> list[LprTimingObservation]:
         async with self._lock:
-            observations = [
-                row for row, stamp in self._observations if stamp is None or stamp.current()
-            ][-limit:]
-        return [asdict(observation) for observation in reversed(observations)]
+            return [row for row, stamp in reversed(self._observations) if stamp is None or stamp.current()]
+
+    async def recent(self, limit: int = 200) -> list[dict[str, Any]]:
+        return [asdict(row) for row in (await self._snapshot())[:limit]]
+
+    async def diagnostics(self, session: AsyncSession, limit: int) -> TimingReport:
+        rows = await self._snapshot()
+        return TimingReport(rows[:limit], await compare_sources(rows, session))
 
     async def clear(self) -> None:
         async with self._lock:
@@ -127,10 +212,15 @@ class LprTimingRecorder:
     async def record_webhook_plate(
         self, read: PlateRead, *, received_at: datetime | None = None
     ) -> None:
+        identity = single_plate_event(read)
+        if identity and any(len(value) > 180 for value in identity):
+            identity = None
         observation = LprTimingObservation(
             id=str(uuid.uuid4()),
             source="webhook",
             source_detail="ubiquiti_lpr_webhook",
+            event_id=identity[0] if identity else None,
+            camera_id=identity[1] if identity else None,
             registration_number=_normalize_plate(read.registration_number),
             received_at=(received_at or _now_utc()).astimezone(UTC).isoformat(),
             raw_value=read.registration_number,
@@ -236,6 +326,7 @@ def extract_unifi_protect_track_observations(
         )
     )
     common["event_id"] = resolved_event_id or common["event_id"]
+    common["available_at"] = _isoformat(received_at)
 
     observations: list[LprTimingObservation] = []
     seen_plates: set[str] = set()

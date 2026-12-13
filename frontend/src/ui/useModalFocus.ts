@@ -75,6 +75,7 @@ export function useModalFocus<T extends HTMLElement>(
       !element.closest('[aria-hidden="true"]') && isVisible(element),
     );
     (controls()[0] ?? modal).focus({ preventScroll: true });
+    let tabFrame = 0;
     const onKeyDown = (event: KeyboardEvent) => {
       if (modalStack.at(-1) !== modal || event.defaultPrevented || hasNativeModalOutside(modal)) return;
       if (event.key === "Escape") {
@@ -82,6 +83,7 @@ export function useModalFocus<T extends HTMLElement>(
         event.stopPropagation();
         if (!modal.closest('[data-closing="true"]')) closeRef.current();
       } else if (event.key === "Tab") {
+        window.cancelAnimationFrame(tabFrame);
         const elements = controls();
         const first = elements[0] ?? modal;
         const last = elements.at(-1) ?? modal;
@@ -94,6 +96,15 @@ export function useModalFocus<T extends HTMLElement>(
         } else if (!event.shiftKey && document.activeElement === last) {
           event.preventDefault();
           first.focus();
+        } else {
+          // WebKit can skip the remaining buttons and leave focus on the body.
+          // Preserve native tab order (including the parts of a date input) whenever it succeeds.
+          const current = elements.findIndex(element => element === document.activeElement);
+          const next = elements[current + (event.shiftKey ? -1 : 1)] ?? (event.shiftKey ? last : first);
+          tabFrame = window.requestAnimationFrame(() => {
+            if (document.activeElement !== document.body || modalStack.at(-1) !== modal || hasNativeModalOutside(modal)) return;
+            (next.isConnected && isVisible(next) ? next : modal).focus();
+          });
         }
       }
     };
@@ -104,6 +115,7 @@ export function useModalFocus<T extends HTMLElement>(
       viewport?.removeEventListener("scroll", updateViewport);
       backdrop?.style.removeProperty("--overlay-viewport-height");
       backdrop?.style.removeProperty("--overlay-viewport-top");
+      window.cancelAnimationFrame(tabFrame);
       document.removeEventListener("keydown", onKeyDown);
       modalStack.splice(modalStack.indexOf(modal), 1);
       if (!modalStack.length) document.body.classList.remove("iacs-modal-open");

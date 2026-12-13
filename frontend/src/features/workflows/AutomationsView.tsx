@@ -3,19 +3,19 @@ import { useModalClose } from "../../ui/useModalClose";
 import { useModalFocus } from "../../ui/useModalFocus";
 import { useEditorDismiss } from "../../ui/useEditorDismiss";
 import { useConfirm } from "../../ui/useConfirm";
-import { GitBranch, Play, Plus, Save, Split, Trash2, X } from "lucide-react";
+import { GitBranch, Play, Plus, Save, Trash2 } from "lucide-react";
+import { WorkflowEditorHeader } from "./WorkflowEditorHeader";
 import React from "react";
 import type { UserAccount } from "../../api/types";
-import type { AutomationDryRun, AutomationAction, AutomationCatalogGroup, AutomationRule } from "../../api/workflows";
+import type { AutomationDryRun, AutomationAction, AutomationCatalogGroup, AutomationCatalogItem, AutomationRule } from "../../api/workflows";
 import { workflowApi } from "../../api/workflows";
 import { ErrorState, LoadingState, Toolbar } from "../../ui/primitives";
 import { AutomationNodeStack, AutomationPreviewPanel, AutomationSelectionModal } from "./AutomationEditor";
-import { automationRulePayload, automationVariablesForTrigger, cloneAutomationRule, createAutomationDraft, groupAutomationRulesByTriggerCategory } from "./automationModel";
-import { NotificationConfigChip, WorkflowBlock, WorkflowRuleList, WorkflowStatusFilters } from "./components";
+import { automationStepLabel, automationRulePayload, automationVariablesForTrigger, cloneAutomationRule, createAutomationDraft, groupAutomationRulesByTriggerCategory } from "./automationModel";
+import { WorkflowSummary, WorkflowBlock, WorkflowRuleList, WorkflowStatusFilters } from "./components";
 import { usePendingWorkflowIds, useTransientRuleStatusFeedback, useWorkflowData, useWorkflowRuleFilters } from "./hooks";
 import type { NotificationStatusFilter, WorkflowFeedback, WorkflowRuleStatusFeedback } from "./model";
 import { renderWorkflowTemplate } from "./model";
-import { titleCase } from "../../lib/format";
 import { AutomationRunHistory } from "./AutomationRunHistory";
 
 export function AutomationsView({ currentUser }: { currentUser: UserAccount }) {
@@ -27,7 +27,11 @@ export function AutomationsView({ currentUser }: { currentUser: UserAccount }) {
   const [previewOpen, setPreviewOpen] = React.useState(false);
   const modalRef = React.useRef<HTMLDivElement>(null);
   const baseline = React.useRef("");
-  const closeDraft = useModalClose(modalRef, () => { setDraft(null); setModal(null); });
+  const closeDraft = useModalClose(modalRef, () => {
+    setDraft(null);
+    setModal(null);
+    setPreviewOpen(false);
+  });
   const dismissDraft = useEditorDismiss(closeDraft, Boolean(draft) && JSON.stringify(draft) !== baseline.current, saving, "automation changes");
   const requestClose = () => { if (saving) return; if (modal) setModal(null); else dismissDraft(); };
   const askConfirm = useConfirm();
@@ -50,8 +54,6 @@ export function AutomationsView({ currentUser }: { currentUser: UserAccount }) {
     ...action,
     renderedReason: renderWorkflowTemplate(action.reason_template ?? "", previewContext)
   })), [draft, previewContext]);
-
-
 
   const updateDraft = (updater: (rule: AutomationRule) => AutomationRule) => {
     setDraft((current) => updater(current ?? createAutomationDraft()));
@@ -95,10 +97,7 @@ export function AutomationsView({ currentUser }: { currentUser: UserAccount }) {
   };
 
   const deleteRule = async (rule: AutomationRule) => {
-    if (rule.id.startsWith("draft-")) {
-      await closeDraft();
-      return;
-    }
+    if (rule.id.startsWith("draft-")) return;
     if (!(await askConfirm({ title: `Delete ${rule.name}?`, message: "This automation will be permanently deleted.", confirmLabel: "Delete", tone: "danger" }))) return;
     try {
       await workflowApi.deleteAutomationRule(rule);
@@ -160,7 +159,7 @@ export function AutomationsView({ currentUser }: { currentUser: UserAccount }) {
     <section className="view-stack notifications-page workflow-notifications-page">
       <Toolbar title="Automations" count={rules.length} icon={GitBranch}>
         {currentUser.role === "admin" ? <button className="secondary-button" type="button" aria-expanded={showRuns} onClick={() => setShowRuns((value) => !value)}>{showRuns ? "Hide run history" : "Run history"}</button> : null}
-        <button className="secondary-button" onClick={addAutomation} type="button">
+        <button className="primary-button" onClick={addAutomation} type="button">
           <Plus size={15} /> Add Automation
         </button>
       </Toolbar>
@@ -182,6 +181,8 @@ export function AutomationsView({ currentUser }: { currentUser: UserAccount }) {
         statusFilter={statusFilter}
         totalRuleCount={rules.length}
         triggerGroups={catalog?.triggers ?? []}
+        triggerMeta={triggerByType}
+        actionMeta={actionByType}
         togglingRuleIds={togglingRuleIds}
         onDelete={deleteRule}
         onSelect={(rule) => {
@@ -220,16 +221,16 @@ export function AutomationsView({ currentUser }: { currentUser: UserAccount }) {
                   />
                 ) : (
                   <>
-                    <div className="modal-header">
-                      <div>
-                        <h2>{draft.id.startsWith("draft-") ? "Add Automation" : "Edit Automation"}</h2>
-                        <p>Build the Trigger, If, and Then flow for autonomous system actions.</p>
-                      </div>
-                      <div className="workflow-header-actions"><button className="secondary-button workflow-preview-toggle" aria-expanded={previewOpen} aria-controls="workflow-preview" onClick={() => setPreviewOpen((open) => !open)} type="button">Preview</button><button className="icon-button" onClick={requestClose} type="button" aria-label="Close automation editor"><X size={16} /></button></div>
-                    </div>
+                    <WorkflowEditorHeader
+                      kind="automation"
+                      creating={draft.id.startsWith("draft-")}
+                      previewOpen={previewOpen}
+                      onTogglePreview={() => setPreviewOpen(open => !open)}
+                      onClose={requestClose}
+                    />
                     <div className="workflow-editor-modal-grid">
-                      <div className="workflow-editor-column">
-                        <section className="notification-editor-panel workflow-builder-panel">
+                      <section className="notification-editor-panel workflow-editor-column">
+                        <div className="workflow-builder-panel">
                           <div className="notification-editor-header workflow-editor-header">
                             <div>
                               <span className="eyebrow">Name</span>
@@ -240,12 +241,16 @@ export function AutomationsView({ currentUser }: { currentUser: UserAccount }) {
                                 <input checked={draft.is_active} onChange={(event) => updateDraft((rule) => ({ ...rule, is_active: event.target.checked }))} type="checkbox" />
                                 <span>{draft.is_active ? "Active" : "Paused"}</span>
                               </label>
-                              <button className="icon-button danger" onClick={() => deleteRule(draft)} type="button" aria-label="Delete automation"><Trash2 size={15} /></button>
+                              {!draft.id.startsWith("draft-") ? (
+                                <button className="icon-button danger" onClick={() => deleteRule(draft)} type="button" aria-label="Delete automation">
+                                  <Trash2 size={15} />
+                                </button>
+                              ) : null}
                             </div>
                           </div>
                           <label className="field compact-field">
                             <span>Description</span>
-                            <input value={draft.description} onChange={(event) => updateDraft((rule) => ({ ...rule, description: event.target.value }))} placeholder="Optional operator note" />
+                            <input value={draft.description} onChange={(event) => updateDraft((rule) => ({ ...rule, description: event.target.value }))} placeholder="Optional note" />
                           </label>
                           <div className="workflow-vertical">
                             <WorkflowBlock badge="When" tone="blue" title="Trigger" required>
@@ -296,15 +301,17 @@ export function AutomationsView({ currentUser }: { currentUser: UserAccount }) {
                               />
                             </WorkflowBlock>
                           </div>
-                          <div className="modal-actions workflow-editor-footer">
-                            {feedback ? <div className={`notification-feedback workflow-editor-feedback ${feedback.tone}`} role="status">{feedback.text}</div> : null}
-                            <button className="secondary-button" onClick={runDryRun} type="button"><Play size={15} /> Dry Run</button>
-                            <button className="secondary-button" onClick={requestClose} type="button">Cancel</button>
-                            <button className="primary-button" onClick={save} disabled={saving} type="button"><Save size={15} /> {saving ? "Saving..." : "Save"}</button>
-                          </div>
-                        </section>
+                        </div>
+                        <div className="modal-actions workflow-editor-footer">
+                          {feedback ? <div className={`notification-feedback workflow-editor-feedback ${feedback.tone}`} role="status">{feedback.text}</div> : null}
+                          <button className="secondary-button" onClick={runDryRun} type="button"><Play size={15} /> Dry Run</button>
+                          <button className="secondary-button" onClick={requestClose} type="button">Cancel</button>
+                          <button className="primary-button" onClick={save} disabled={saving} type="button"><Save size={15} /> {saving ? "Saving..." : "Save"}</button>
+                        </div>
+                      </section>
+                      <div id="workflow-preview" className="workflow-preview-wrapper">
+                        <AutomationPreviewPanel actions={renderedReasons} actionMeta={actionByType} dryRun={dryRun} />
                       </div>
-                      <div id="workflow-preview" className="workflow-preview-wrapper"><AutomationPreviewPanel actions={renderedReasons} dryRun={dryRun} /></div>
                     </div>
                   </>
                 )}
@@ -318,9 +325,12 @@ export function AutomationsView({ currentUser }: { currentUser: UserAccount }) {
 }
 
 function AutomationWorkflowList({
-  activeId, rules, ruleStatusFeedback, statusFilter, totalRuleCount, triggerGroups, togglingRuleIds, onDelete, onSelect, onToggleActive
+  activeId, rules, ruleStatusFeedback, statusFilter, totalRuleCount, triggerGroups, triggerMeta, actionMeta, togglingRuleIds, onDelete, onSelect, onToggleActive
 }: {
-  activeId: string; rules: AutomationRule[]; ruleStatusFeedback: WorkflowRuleStatusFeedback | null; statusFilter: NotificationStatusFilter; totalRuleCount: number; triggerGroups: AutomationCatalogGroup[]; togglingRuleIds: Set<string>; onDelete: (rule: AutomationRule) => void | Promise<void>; onSelect: (rule: AutomationRule) => void; onToggleActive: (rule: AutomationRule, isActive: boolean) => void | Promise<void>;
+  activeId: string; rules: AutomationRule[]; ruleStatusFeedback: WorkflowRuleStatusFeedback | null; statusFilter: NotificationStatusFilter; totalRuleCount: number; triggerGroups: AutomationCatalogGroup[];
+  triggerMeta: ReadonlyMap<string, AutomationCatalogItem>;
+  actionMeta: ReadonlyMap<string, AutomationCatalogItem>;
+  togglingRuleIds: Set<string>; onDelete: (rule: AutomationRule) => void | Promise<void>; onSelect: (rule: AutomationRule) => void; onToggleActive: (rule: AutomationRule, isActive: boolean) => void | Promise<void>;
 }) {
   const groupedRules = React.useMemo(() => groupAutomationRulesByTriggerCategory(rules, triggerGroups), [rules, triggerGroups]);
   return (
@@ -329,7 +339,13 @@ function AutomationWorkflowList({
       ariaLabel="Automation rules"
       groupedRules={groupedRules}
       kind="automation"
-      renderConfigChips={(rule) => (<><span className="workflow-flow-summary">When {rule.triggers.map((node) => titleCase(node.type.replaceAll("_", " "))).join(", ") || "no trigger"} → {rule.actions.map((node) => titleCase(node.type.replaceAll("_", " "))).join(", ") || "no action"}</span><NotificationConfigChip count={rule.conditions.length} icon={Split} label="Conditions" /></>)}
+      renderConfigChips={rule => (
+        <WorkflowSummary
+          triggers={rule.triggers.map(node => automationStepLabel(node.type, triggerMeta.get(node.type)))}
+          actions={rule.actions.map(node => automationStepLabel(node.type, actionMeta.get(node.type)))}
+          conditions={rule.conditions.length}
+        />
+      )}
       ruleStatusFeedback={ruleStatusFeedback}
       statusFilter={statusFilter}
       summaryAriaLabel="Automation summary"

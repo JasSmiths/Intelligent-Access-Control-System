@@ -1,3 +1,4 @@
+import { DateInput } from "../../ui/primitives";
 import { Filter, RotateCcw, Search, SlidersHorizontal } from "lucide-react";
 import type { FilterOption, InvestigationFilterCatalog, InvestigationQuery } from "./types";
 import { activeFilterCount } from "./query";
@@ -56,7 +57,7 @@ export function InvestigationFilters({
           <input
             id="investigation-free-text"
             onChange={(event) => onChange({ q: event.target.value })}
-            placeholder="Search activity, reason codes or IDs"
+            placeholder="Activity, code or ID"
             type="search"
             value={query.q}
           />
@@ -76,8 +77,8 @@ export function InvestigationFilters({
       </div>
       {query.range === "custom" ? (
         <div className="investigation-custom-range">
-          <label htmlFor="investigation-from"><span>From</span><input id="investigation-from" onChange={(event) => onChange({ from: event.target.value })} type="datetime-local" value={query.from} /></label>
-          <label htmlFor="investigation-to"><span>To</span><input id="investigation-to" onChange={(event) => onChange({ to: event.target.value })} type="datetime-local" value={query.to} /></label>
+          <label htmlFor="investigation-from"><span>From</span><DateInput hint="Choose date and time" id="investigation-from" onChange={(event) => onChange({ from: event.target.value })} type="datetime-local" value={query.from} /></label>
+          <label htmlFor="investigation-to"><span>To</span><DateInput hint="Choose date and time" id="investigation-to" onChange={(event) => onChange({ to: event.target.value })} type="datetime-local" value={query.to} /></label>
           <small>Custom times use {timezone}; no browser-timezone conversion is applied.</small>
         </div>
       ) : null}

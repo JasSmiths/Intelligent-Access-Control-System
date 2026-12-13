@@ -3,6 +3,7 @@ import type { ReportSnapshot, ReportSnapshotVehicle } from "../../api/reports";
 import { titleCase } from "../../lib/format";
 import { mediaSource } from "../../lib/media";
 import { Badge } from "../../ui/primitives";
+import { TooltipGroup } from "../../ui/useAnchoredTooltip";
 import { ReportDurationCell, ReportSnapshotThumb } from "./ReportEventCells";
 import { eventIcon, formatSiteDate, personMetaLabel, reportInitials, vehicleLabel, reportVehicleTitle, reportComplianceTone, reportComplianceLabel } from "./model";
 
@@ -92,7 +93,7 @@ export function ReportPreview({ activeReport, reportId }: { activeReport: Report
           <div className="report-document-grid">
             <section className="report-table-panel">
               {previewEvents.length ? (
-                <div className="report-table">
+                <TooltipGroup className="report-table">
                   <div className="report-table-head">
                     <span>Date / Time</span>
                     <span>Type</span>
@@ -120,7 +121,7 @@ export function ReportPreview({ activeReport, reportId }: { activeReport: Report
                       </div>
                     );
                   })}
-                </div>
+                </TooltipGroup>
               ) : (
                 <div className="report-empty-state">
                   <UserRound size={28} />

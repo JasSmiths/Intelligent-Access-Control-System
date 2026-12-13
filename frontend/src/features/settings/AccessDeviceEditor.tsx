@@ -128,7 +128,7 @@ function ProviderBindingField({ disabled, label, options, icon: Icon, error, val
       </span>
       <span className="field-control access-binding-control">
         <Icon size={16} />
-        <input disabled={disabled} list={listId} value={value} onChange={(event) => onChange(event.target.value)} placeholder="Select or enter an external ID" />
+        <input disabled={disabled} list={listId} value={value} onChange={(event) => onChange(event.target.value)} placeholder="External ID" />
       </span>
       <datalist id={listId}>
         {options.map((option) => <option key={option.entity_id} value={option.entity_id}>{option.name || option.entity_id}</option>)}

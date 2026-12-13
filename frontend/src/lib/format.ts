@@ -43,7 +43,7 @@ function scheduleDefaultPolicyDisplay(value: unknown) {
 }
 export function useScheduleDefaultPolicyOptionLabel() {
   const accessSettings = useSettings("access");
-  return `Default Policy - ${scheduleDefaultPolicyDisplay(accessSettings.values.schedule_default_policy)}`;
+  return `${scheduleDefaultPolicyDisplay(accessSettings.values.schedule_default_policy)} (default)`;
 }
 export function levelTone(level: string | null | undefined): BadgeTone {
   const normalized = String(level || "").toLowerCase();
