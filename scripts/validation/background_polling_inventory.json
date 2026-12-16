@@ -17,7 +17,7 @@
     },
     {
       "path": "backend/app/modules/access_devices/esphome.py",
-      "timer_sites": 10,
+      "timer_sites": 9,
       "classification": "transport_authority",
       "purpose": "Native stream subscription, bounded connection/discovery/state deadlines and 0.5-to-5-second reconnect backoff."
     },
