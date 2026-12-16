@@ -88,7 +88,9 @@ def test_mixed_or_reversed_observations_never_select_an_identity(other):
 async def test_outside_quiet_period_never_opens_a_probe(age):
     read = replace(webhook(), captured_at=datetime.now(UTC) - timedelta(seconds=age))
     tracks = SimpleNamespace(plate_frames=AsyncMock())
-    assert await correction.correct_unmatched_plate(read, tracks, RUNTIME) is read
+    assert await correction.correct_unmatched_plate(
+        read, tracks, RUNTIME, received_at=datetime.now(UTC), wake=lambda: None, wait_if_idle=AsyncMock(),
+    ) == (read, None)
     tracks.plate_frames.assert_not_called()
 
 
@@ -106,7 +108,7 @@ async def test_incomplete_track_has_at_most_one_recheck_with_original_deadline(m
         (conflicting, correction.TrackMatch(None, 0)),
     ):
         tracks = SimpleNamespace(plate_frames=AsyncMock(side_effect=[original, snapshot]))
-        assert await correction._probe(tracks, REQUEST, read, deadline) == expected
+        assert await correction._probe(tracks, REQUEST, read, deadline, set()) == expected
         assert tracks.plate_frames.await_count == 2
         assert all(call.kwargs["deadline"] == deadline for call in tracks.plate_frames.await_args_list)
 
@@ -114,7 +116,7 @@ async def test_incomplete_track_has_at_most_one_recheck_with_original_deadline(m
 async def test_probe_timeout_and_cancellation_keep_distinct_meanings():
     tracks = SimpleNamespace(plate_frames=AsyncMock(side_effect=TimeoutError))
     deadline = asyncio.get_running_loop().time() + 1
-    assert await correction._probe(tracks, REQUEST, webhook(), deadline) is None
+    assert await correction._probe(tracks, REQUEST, webhook(), deadline, set()) is None
     tracks.plate_frames.side_effect = asyncio.CancelledError
     with pytest.raises(asyncio.CancelledError):
-        await correction._probe(tracks, REQUEST, webhook(), deadline)
+        await correction._probe(tracks, REQUEST, webhook(), deadline, set())

@@ -1,6 +1,7 @@
 """Full access persistence regressions, exclusively in the isolated harness."""
 from test_recovery_boundaries import isolated_resources as isolated_resources
 import asyncio
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 import os
@@ -34,6 +35,9 @@ from app.services.access.pipeline_contracts import TrustedGateObservation
 from app.services.access.recovery_queue import park_in_session
 from app.services.access.completion_store import AccessCompletionStore
 from app.services.access.activity import activity_detail
+from app.services.durable_work import WorkWake
+from app.services.lpr_timing import LprTimingRecorder
+from app.services.unifi_protect_contracts import PlateUpdate, ProtectEvidenceGeneration
 from app.services.access.completion_media import AccessCompletionStages
 from app.services.access.completion_worker import AccessCompletionOwner, CompletionStageOwners
 from app.services.access.publication import AccessPublicationStore
@@ -148,8 +152,8 @@ class Harness:
             assert presence and presence.last_event_id == event.id
         self.presence_effects.append(event.id)
 
-    def service(self, *, plate_tracks=None):
-        service = owner.AccessEventService(plate_tracks=plate_tracks)
+    def service(self, *, plate_tracks=None, wake=None):
+        service = owner.AccessEventService(plate_tracks=plate_tracks, wake=wake)
         service._runtime = self.runtime
         return service
 
@@ -256,11 +260,20 @@ class SyntheticPlateTrack:
         self.request = PlateTrackRequest(str(uuid.uuid4()), "ab" * 12)
         self.captured_ms = int(datetime.now(UTC).timestamp() * 1000) - 1000
         self.requests: list[PlateTrackRequest] = []
+        self.pending = None
 
         self.frames = (
             PlateFrame("SYN", self.captured_ms - 800), PlateFrame("SYNTH01", self.captured_ms - 400),
             PlateFrame("SYNTH01", self.captured_ms - 100),
         )
+
+    @contextmanager
+    def watch_plate(self, request, prefix, wake):
+        self.pending = PlateUpdate(request, prefix, ProtectEvidenceGeneration().stamp(), wake)
+        try:
+            yield self.pending
+        finally:
+            self.pending = None
 
     async def plate_frames(self, request: PlateTrackRequest, *, deadline: float) -> tuple[PlateFrame, ...]:
         self.requests.append(request)
@@ -275,6 +288,124 @@ class SyntheticPlateTrack:
         return replace(read(plate, gate=gate, source=observation.source, at=observation.captured_at),
                        confidence=observation.confidence, raw_payload=observation.raw_payload,
                        candidate_registration_numbers=observation.candidate_registration_numbers)
+
+
+@pytest.mark.parametrize("case", ["success", "incomplete", "one_frame", "different", "gap", "no_hint", "direct"])
+async def test_websocket_rechecks_only_the_pending_webhook_and_records_its_contribution(h, case):
+    await resident()
+    track = SyntheticPlateTrack()
+    first = track.webhook()
+    wake = WorkWake()
+    wake.connected = True
+    service = h.service(plate_tracks=track, wake=wake)
+    if case == "different":
+        async with AsyncSessionLocal() as session:
+            session.add(VisitorPass(visitor_name="Unassigned", expected_time=first.captured_at,
+                                    window_minutes=30, status=VisitorPassStatus.ACTIVE))
+            await session.commit()
+
+    def signal():
+        if case == "no_hint":
+            service._wake.set()  # Other work interrupts the optional wait.
+        else:
+            track.pending.observe("SYNTH02" if case == "different" else "SYNTH01", datetime.now(UTC))
+
+    async def frames(request, *, deadline):
+        track.requests.append(request)
+        if case == "incomplete" and len(track.requests) <= 2:
+            if len(track.requests) == 2:
+                asyncio.get_running_loop().call_soon(signal)
+            return track.frames[:2]
+        if len(track.requests) == 1:
+            if case == "direct":
+                signal()
+                return track.frames
+            asyncio.get_running_loop().call_soon(signal)
+            return ()
+        if case == "gap":
+            track.pending.stamp.cell.invalidate()
+        return track.frames[:2] if case == "one_frame" else track.frames
+
+    track.plate_frames = frames
+    await process(service, first)
+    assert track.pending is None
+    recheck = case not in ("no_hint", "direct")
+    assert track.requests == [track.request] * (1 + recheck + (case == "incomplete"))
+    event, = await rows(AccessEvent)
+    ingest, = await rows(LprIngestEvent)
+    member, = await rows(LprWindowMember)
+    assert ingest.registration_number == "SYN" and ingest.access_event_id == event.id
+    assert "plate_check" not in event.raw_payload["best"]
+    async with AsyncSessionLocal() as session:
+        story = await activity_detail(session, event.id, admin=False)
+        report = await LprTimingRecorder().diagnostics(session, limit=1)
+    assert not report.observations and "evidence" not in story
+    stats = report.corrections
+    assert stats.webhooks_sampled == stats.checked == 1
+    assert stats.websocket_rechecks == int(recheck)
+    assert stats.websocket_hints == int(case != "no_hint")
+    assert stats.ambiguous == int(case == "different")
+    assert stats.direct_corrections == int(case == "direct")
+    assisted = case in ("success", "incomplete")
+    assert stats.websocket_selected == stats.websocket_corrections == int(assisted)
+    if assisted:
+        assert 0 <= stats.median_websocket_hint_ms <= stats.median_websocket_confirmation_ms
+        assert stats.median_websocket_confirmation_ms == member.prepared_context["plate_check"]["confirmed_ms"]
+    else:
+        assert stats.median_websocket_confirmation_ms is None
+    if assisted or case == "direct":
+        assert event.registration_number == "SYNTH01" and event.decision == AccessDecision.GRANTED
+        assert len(h.gate_calls) == 1 and "Later frames" in story["activity"].steps[0].text
+        await process(service, track.webhook("SYNTH01", delay_ms=1000))
+        assert len(h.gate_calls) == len(await rows(AccessEvent)) == len(await rows(GateCommandRecord)) == 1
+    else:
+        assert event.registration_number == "SYN" and event.decision == AccessDecision.DENIED
+        assert not h.gate_calls and not await rows(GateCommandRecord)
+        assert all(row.status == VisitorPassStatus.ACTIVE for row in await rows(VisitorPass))
+
+
+async def test_real_stream_callback_and_a_subsequent_exact_webhook_share_one_decision(h):
+    from app.services.unifi_protect import UnifiProtectIntegrationService
+    from app.services.unifi_protect_runtime import UnifiProtectRuntime
+
+    await resident()
+    track = SyntheticPlateTrack()
+    protect = UnifiProtectIntegrationService()
+    protect._runtime = UnifiProtectRuntime(SimpleNamespace(), protect._evidence, protect._counters)
+    protect._websocket_states = dict.fromkeys(protect._websocket_states, "connected")
+    message = SimpleNamespace(
+        action="update", changed_data={"modelKey": "event"}, old_obj=None,
+        new_obj=SimpleNamespace(id=track.request.event_id, camera_id=track.request.camera_id,
+                                model="event", smart_detect_types=["licensePlate"], license_plate="SYNTH01"),
+    )
+
+    async def frames(request, *, deadline):
+        track.requests.append(request)
+        if len(track.requests) == 1:
+            protect._handle_websocket_message(message)
+            return ()
+        return track.frames
+
+    protect.plate_frames = frames
+    service = h.service(plate_tracks=protect)
+    coordinator = await service._pipeline.acquire_coordinator()
+    try:
+        for plate_read in (track.webhook(), track.webhook("SYNTH01", delay_ms=1000)):
+            await service.enqueue_plate_read(plate_read, observation=plate_read.observation)
+            assert await service._process_boundary(coordinator)
+            assert protect._runtime.plate_update is None
+        protect._handle_websocket_message(message)
+        assert not await service._process_boundary(coordinator)
+    finally:
+        await service._pipeline.release_coordinator(coordinator)
+    event, = await rows(AccessEvent)
+    assert event.raw_payload["best"][KNOWN_VEHICLE_PLATE_MATCH_PAYLOAD_KEY]["exact"]
+    assert len(h.gate_calls) == len(await rows(GateCommandRecord)) == 1
+    assert track.requests == [track.request, track.request]
+    async with AsyncSessionLocal() as session:
+        stats = (await LprTimingRecorder().diagnostics(session, 1)).corrections
+    assert stats.webhooks_sampled == 2 and stats.checked == stats.websocket_corrections == 1
+    assert stats.websocket_selected == 0
 
 
 @pytest.mark.parametrize("accepted,verified", [(True, True), (True, False), (False, False)])

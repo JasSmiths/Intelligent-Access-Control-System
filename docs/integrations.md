@@ -234,12 +234,21 @@ matching vehicles leave the identity ambiguous and ineligible for a generic pass
 Existing matches, plate-specific visitor passes and external admissions retain
 precedence.
 
-The worker releases its database session before the optional read. It budgets
-at most 650 ms within the remaining quiet period, with one recheck after 250 ms
-for incomplete observations. A track can contain at most 512 rows. Missing,
-invalid, late or unavailable evidence leaves the original read in place.
-Timing diagnostics remain independent. This check creates no second webhook,
-does not revisit completed decisions and does not run during historical backfill.
+The webhook is the only trigger. IACS checks the track immediately and can
+check again after 250 ms if it is incomplete. If that still leaves the plate
+unresolved, a longer WebSocket reading with the same prefix, camera and event
+can prompt **one** more track check. The full plate must agree with the hint.
+Repeated messages never count as camera frames. Each check must establish
+the complete sequence on its own. Conflicting extensions are ambiguous.
+
+All track reads share the original 650 ms budget. IACS listens only while
+handling that webhook, within the original quiet period and at most 2.5 seconds
+from capture. Only an idle worker with connected listeners can spend the
+remaining quiet time waiting. New work, an earlier deadline or a disconnect
+ends that wait. No database session stays open during the wait or provider
+calls. Each track is limited to 512 rows. Missing, invalid or late evidence
+leaves the original read in place. A stream message alone cannot start a
+visit, reopen a decision or trigger historical processing.
 
 Admins can compare sources at `GET /api/v1/diagnostics/lpr-timing`. The
 `limit` controls the detail rows. The comparison uses the current in-memory
@@ -255,6 +264,24 @@ a wrong reading and a later match. Agreement with a registered plate is a
 reference for timing, not proof of identity or permission to open the gate.
 Restarts clear the sample and stream gaps invalidate affected evidence. These
 figures cannot establish the number of missed webhooks.
+
+The same Admin response includes a durable `corrections` summary for the
+latest 500 Ubiquiti webhooks by capture time. `checked` counts saved
+correction checks on reads that entered a decision window. Older records
+without measurements, suppressed reads and reads that bypassed correction
+do not count as checks. Clearing the live sample leaves this history intact.
+
+- `direct_corrections` counts successful normal checks, even if a hint arrived
+  during the lookup.
+- `websocket_hints` counts checks with a matching update. `websocket_rechecks`
+  counts extra lookups. `websocket_corrections` counts those that confirmed a
+  unique registration. `websocket_selected` counts assisted reads selected as
+  the best read for a recorded access decision, including denials.
+- The median times in milliseconds start at webhook receipt and end at the
+  first matching update or successful confirmation, as indicated. A missing
+  median means no qualifying samples. These measurements describe plate
+  identification. They cannot establish gate opening time or how many visits
+  would otherwise have been missed.
 
 ## Commands, confirmation and evidence
 

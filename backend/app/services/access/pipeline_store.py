@@ -250,7 +250,7 @@ async def finalization_failed_in_session(
 
 class AccessPipelineStore:
     async def readiness(self, *, owned: bool, quiet_seconds: float, max_seconds: float,
-                        recover_parked: bool = False) -> WorkReadiness:
+                        recover_parked: bool = False, after_ordinal: int | None = None) -> WorkReadiness:
         if not owned:
             pending = await readiness(self.session_factory, (
                 "SELECT COALESCE(lease_until,t.now) FROM lpr_coordinator_state,t WHERE id=1",
@@ -259,13 +259,19 @@ class AccessPipelineStore:
             return pending if pending.delay_seconds is not None else WorkReadiness(True, 0)
         recoverable = ("EXISTS (SELECT 1 FROM lpr_recovery_windows)" if recover_parked else
                        "EXISTS (SELECT 1 FROM lpr_recovery_windows WHERE state='released')")
+        # When a webhook is already claimed, only time before the *next*
+        # work item or deadline is available for optional stream evidence.
+        boundary = "EXISTS (SELECT 1 FROM lpr_coordinator_state WHERE id=1 AND (boundary_phase IS NOT NULL OR boundary_ingest_id IS NOT NULL OR finalizing_window_id IS NOT NULL OR flush_clock IS NOT NULL OR flush_upper_ordinal IS NOT NULL OR flush_completed_ordinal IS NOT NULL))"
+        cursor = "(SELECT handled_ready_ordinal FROM lpr_coordinator_state WHERE id=1)"
+        if after_ordinal is not None:
+            boundary, cursor = "FALSE", ":after_ordinal"
         return await readiness(self.session_factory, (
-            "SELECT t.now FROM t WHERE EXISTS (SELECT 1 FROM lpr_coordinator_state WHERE id=1 AND (boundary_phase IS NOT NULL OR boundary_ingest_id IS NOT NULL OR finalizing_window_id IS NOT NULL OR flush_clock IS NOT NULL OR flush_upper_ordinal IS NOT NULL OR flush_completed_ordinal IS NOT NULL)) OR " + recoverable,
-            "SELECT t.now FROM lpr_ingest_events,t WHERE observation_state='ready' AND ready_ordinal > (SELECT handled_ready_ordinal FROM lpr_coordinator_state WHERE id=1) ORDER BY ready_ordinal LIMIT 1",
+            "SELECT t.now FROM t WHERE " + boundary + " OR " + recoverable,
+            "SELECT t.now FROM lpr_ingest_events,t WHERE observation_state='ready' AND ready_ordinal > " + cursor + " ORDER BY ready_ordinal LIMIT 1",
             "SELECT capture_until FROM lpr_ingest_events WHERE observation_state='observing' ORDER BY capture_until,id LIMIT 1",
             "SELECT updated_at + :quiet * INTERVAL '1 second' FROM lpr_debounce_windows WHERE state='open' AND wait_for_recovery IS NULL ORDER BY updated_at,open_ordinal LIMIT 1",
             "SELECT first_seen + :maximum * INTERVAL '1 second' FROM lpr_debounce_windows WHERE state='open' AND wait_for_recovery IS NULL ORDER BY first_seen,open_ordinal LIMIT 1",
-        ), parameters={"quiet": quiet_seconds, "maximum": max_seconds})
+        ), parameters={"quiet": quiet_seconds, "maximum": max_seconds, "after_ordinal": after_ordinal})
 
     def __init__(self, session_factory: Callable[[], AsyncSession] = AsyncSessionLocal) -> None:
         self.session_factory = session_factory

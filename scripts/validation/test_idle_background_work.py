@@ -13,7 +13,7 @@ import pytest
 from sqlalchemy import event, select, text
 from sqlalchemy.exc import IntegrityError
 
-from app.services.durable_work import WorkReadiness
+from app.services.durable_work import WorkReadiness, WorkWake
 from app.db.session import AsyncSessionLocal, engine
 from app.models import AuditLog, AutomationRule, AutomationRun, LprCoordinatorState, LprIngestEvent
 from app.services import access_events, automations
@@ -261,6 +261,32 @@ async def test_cancellation_during_probe_drains_operation_and_releases_lease(mon
     assert drained.is_set()
     async with AsyncSessionLocal() as session:
         assert (await session.get(LprCoordinatorState, 1)).lease_token is None
+
+
+async def test_pending_plate_wait_yields_to_other_work_and_shutdown():
+    wake = WorkWake()
+    wake.connected = True
+    service = access_events.AccessEventService(wake=wake)
+    runtime = SimpleNamespace(lpr_debounce_quiet_seconds=2.5, lpr_debounce_max_seconds=6)
+    owner = await service._pipeline.acquire_coordinator()
+    first = await ready(value())
+    assert (await service._pipeline.claim_next_read(owner)).ingest_id == first
+    async with AsyncSessionLocal() as session:
+        ordinal = (await session.get(LprIngestEvent, first)).ready_ordinal
+    until = asyncio.get_running_loop().time() + 10
+    wake.wait = AsyncMock()
+    await service._wait_for_plate_update(ordinal, runtime, until)
+    wake.wait.assert_awaited_once()
+    wake.wait.reset_mock()
+    await ready(value("XY12345"))
+    with statements() as queries:
+        await service._wait_for_plate_update(ordinal, runtime, until)
+    assert len(queries) == 1 and "normalized_payload" not in queries[0][0]
+    wake.wait.assert_not_awaited()
+    service._stop_event.set()
+    with statements() as queries:
+        await service._wait_for_plate_update(ordinal, runtime, until)
+    assert queries == []
 
 
 async def test_ready_terminal_prefix_advances_before_returning_to_idle(monkeypatch):

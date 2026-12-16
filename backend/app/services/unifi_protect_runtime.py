@@ -18,6 +18,7 @@ from app.services.lpr_timing import (
     get_lpr_timing_recorder,
 )
 from app.services.unifi_protect_contracts import (
+    PlateUpdate,
     ProtectEvidenceGeneration,
     ProtectProbeContext,
     ProtectWorkValidity,
@@ -145,6 +146,7 @@ class UnifiProtectRuntime:
         self._finished = ProtectRetention()
         self._tasks: tuple[asyncio.Task[None], ...] = ()
         self._admitting = True
+        self.plate_update: PlateUpdate | None = None
 
     def start(self) -> None:
         if self._tasks:
@@ -163,9 +165,13 @@ class UnifiProtectRuntime:
     def close_admission(self) -> None:
         self._admitting = False
         self.evidence.invalidate()
+        if self.plate_update:
+            self.plate_update.wake()
 
     def gap(self, reason: str) -> None:
         self.evidence.invalidate()
+        if self.plate_update:
+            self.plate_update.wake()
         self.counters.stream_gaps += 1
         self.counters.last_gap_reason = reason
         self.counters.last_gap_at = datetime.now(UTC).isoformat()
@@ -188,6 +194,14 @@ class UnifiProtectRuntime:
         self._callback_bytes += charge
         self.counters.accepted += 1
         self._callback_wake.set()
+        # Signal only from a live callback. Queued diagnostics and background
+        # track probes never feed back into a webhook.
+        update = self.plate_update
+        if update is not None and work.validity.current():
+            for row in work.timing:
+                if (row.source == "uiprotect" and row.event_id == update.request.event_id
+                        and row.camera_id == update.request.camera_id):
+                    update.observe(row.registration_number, datetime.fromisoformat(row.received_at))
         return True
 
     def connection_changed(self, payload: dict[str, Any]) -> None:

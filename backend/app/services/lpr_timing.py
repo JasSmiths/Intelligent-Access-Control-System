@@ -12,8 +12,9 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.models import LprDebounceWindow, LprIngestEvent, LprWindowMember
 from app.modules.lpr.base import PlateRead
-from app.modules.lpr.ubiquiti import single_plate_event
+from app.modules.lpr.ubiquiti import UbiquitiLprAdapter, single_plate_event
 from app.services.access.plate_matching import normalized_vehicle_plate
 from app.services.event_bus import event_bus
 from app.services.unifi_protect_contracts import (
@@ -131,9 +132,56 @@ class TimingComparison:
 
 
 @dataclass(frozen=True)
+class CorrectionStats:
+    webhooks_sampled: int
+    checked: int
+    direct_corrections: int
+    websocket_hints: int
+    websocket_rechecks: int
+    websocket_corrections: int
+    websocket_selected: int
+    ambiguous: int
+    median_direct_confirmation_ms: float | None
+    median_websocket_hint_ms: float | None
+    median_websocket_confirmation_ms: float | None
+
+
+@dataclass(frozen=True)
 class TimingReport:
     observations: list[LprTimingObservation]
     comparison: TimingComparison
+    corrections: CorrectionStats
+
+
+async def correction_stats(session: AsyncSession) -> CorrectionStats:
+    """Bound by the source/capture index before joining to immutable classifications."""
+    recent = (
+        select(LprIngestEvent.id, LprIngestEvent.access_event_id)
+        .where(LprIngestEvent.source == UbiquitiLprAdapter.source_name)
+        .order_by(LprIngestEvent.captured_at.desc()).limit(500).subquery()
+    )
+    rows = (await session.execute(
+        select(LprWindowMember.prepared_context["plate_check"],
+               (LprDebounceWindow.best_ingest_id == recent.c.id) & recent.c.access_event_id.is_not(None))
+        .select_from(recent)
+        .outerjoin(LprWindowMember, LprWindowMember.ingest_id == recent.c.id)
+        .outerjoin(LprDebounceWindow, LprDebounceWindow.id == LprWindowMember.window_id)
+    )).all()
+    checks = [check for check, _ in rows if check]
+    direct = [c["confirmed_ms"] for c in checks if c["outcome"] == "corrected" and not c["websocket_recheck"]]
+    assisted = [c["confirmed_ms"] for c in checks if c["outcome"] == "corrected" and c["websocket_recheck"]]
+    hints = [c["hint_ms"] for c in checks if c["hint_ms"] is not None]
+    return CorrectionStats(
+        webhooks_sampled=len(rows), checked=len(checks), direct_corrections=len(direct),
+        websocket_hints=len(hints), websocket_rechecks=sum(c["websocket_recheck"] for c in checks),
+        websocket_corrections=len(assisted),
+        websocket_selected=sum(1 for c, selected in rows if selected and c
+                               and c["outcome"] == "corrected" and c["websocket_recheck"]),
+        ambiguous=sum(c["outcome"] == "ambiguous" for c in checks),
+        median_direct_confirmation_ms=median(direct) if direct else None,
+        median_websocket_hint_ms=median(hints) if hints else None,
+        median_websocket_confirmation_ms=median(assisted) if assisted else None,
+    )
 
 
 async def compare_sources(rows: list[LprTimingObservation], session: AsyncSession) -> TimingComparison:
@@ -202,7 +250,7 @@ class LprTimingRecorder:
 
     async def diagnostics(self, session: AsyncSession, limit: int) -> TimingReport:
         rows = await self._snapshot()
-        return TimingReport(rows[:limit], await compare_sources(rows, session))
+        return TimingReport(rows[:limit], await compare_sources(rows, session), await correction_stats(session))
 
     async def clear(self) -> None:
         async with self._lock:

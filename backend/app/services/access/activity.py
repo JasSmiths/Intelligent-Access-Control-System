@@ -91,6 +91,8 @@ def _recognition(event: PublicAccessEvent, row: Mapping[str, Any]) -> ActivitySt
     match = _object(row["match"])
     outcome = match.get("outcome")
     if outcome == "ambiguous":
+        if _object(match.get("protect_track")).get("frame_count") == 0:
+            return ActivityStep(kind="recognition", text="The camera gave conflicting plate readings.")
         return ActivityStep(kind="recognition", text="More than one vehicle matched the camera reading.")
     if row["pass_conflict"]:
         return ActivityStep(kind="recognition", text="The visitor pass could not be reserved.")
@@ -99,6 +101,9 @@ def _recognition(event: PublicAccessEvent, row: Mapping[str, Any]) -> ActivitySt
     if event["visitor_pass_id"]:
         return ActivityStep(kind="recognition", text="A visitor pass matched.", tone="confirmed")
     if row["vehicle_id"]:
+        if outcome == "corrected" and match.get("protect_track"):
+            return ActivityStep(kind="recognition", tone="confirmed",
+                text="The camera read part of the plate. Later frames confirmed the full registration.")
         corrected = outcome == "corrected" or match.get("exact") is False
         return ActivityStep(kind="recognition", tone="confirmed",
             text="The camera reading was corrected to a registered vehicle." if corrected

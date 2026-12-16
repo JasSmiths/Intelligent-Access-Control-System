@@ -1,6 +1,8 @@
 """Corroborate an unmatched, live Alarm Manager prefix before window classification."""
 
 import asyncio
+from collections.abc import Awaitable, Callable
+from contextlib import AbstractContextManager
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Protocol
@@ -10,19 +12,25 @@ from app.modules.lpr.base import PlateRead
 from app.modules.lpr.ubiquiti import single_plate_event
 from app.modules.unifi_protect.plate_track import PlateFrame, PlateTrackRequest
 from app.services.access.completion_database import access_session
+from app.services.access.pipeline_contracts import PlateCheck
 from app.services.access.plate_matching import PlateMatch, exact_plate_match
 from app.services.access.reads import KNOWN_VEHICLE_PLATE_MATCH_PAYLOAD_KEY
 from app.services.settings import RuntimeConfig
+from app.services.unifi_protect_contracts import PlateUpdate
 from app.services.visitor_passes import get_visitor_pass_service
 
-# This runs on the serial intake worker. Never wait out a debounce window or
-# give a retry its own budget. Slow/offline Protect leaves normal intake intact.
+# All provider work shares one budget. Only idle, interruptible time in
+# the original quiet period can be used to listen for a better reading.
 PROBE_BUDGET_SECONDS = 0.65
 RECHECK_SECONDS = 0.25
 MAX_FRAME_AGE_MS = 2500
 
 
 class PlateTracks(Protocol):
+    def watch_plate(
+        self, request: PlateTrackRequest, prefix: str, wake: Callable[[], None],
+    ) -> AbstractContextManager[PlateUpdate | None]: ...
+
     async def plate_frames(
         self, request: PlateTrackRequest, *, deadline: float
     ) -> tuple[PlateFrame, ...]: ...
@@ -61,13 +69,13 @@ def track_match(
 
 async def _probe(
     tracks: PlateTracks, request: PlateTrackRequest, read: PlateRead, deadline: float,
+    previous: set[str], *, attempts: int = 2,
 ) -> TrackMatch | None:
     loop = asyncio.get_running_loop()
     captured_ms = int(read.captured_at.timestamp() * 1000)
-    previous: frozenset[str] = frozenset()
     try:
         async with asyncio.timeout_at(deadline):
-            for attempt in range(2):
+            for attempt in range(attempts):
                 if loop.time() >= deadline:
                     return None
                 frames = await tracks.plate_frames(request, deadline=deadline)
@@ -75,13 +83,13 @@ async def _probe(
                     return None
                 match = track_match(
                     read.registration_number, frames, captured_ms=captured_ms,
-                    now_ms=int(datetime.now(UTC).timestamp() * 1000), previous=previous,
+                    now_ms=int(datetime.now(UTC).timestamp() * 1000), previous=frozenset(previous),
                 )
-                if match or attempt or loop.time() + RECHECK_SECONDS >= deadline:
-                    return match
                 # Earlier readings can veto a contradiction, never supply
                 # extra votes for a plate in the next snapshot.
-                previous = frozenset(f.plate for f in frames if f.plate != read.registration_number)
+                previous.update(f.plate for f in frames if f.plate != read.registration_number)
+                if match or attempt + 1 == attempts or loop.time() + RECHECK_SECONDS >= deadline:
+                    return match
                 await asyncio.sleep(RECHECK_SECONDS)
     except TimeoutError:
         return None
@@ -90,24 +98,49 @@ async def _probe(
 
 async def correct_unmatched_plate(
     read: PlateRead, tracks: PlateTracks, runtime: RuntimeConfig,
-) -> PlateRead:
+    *, received_at: datetime, wake: Callable[[], None],
+    wait_if_idle: Callable[[float], Awaitable[None]],
+) -> tuple[PlateRead, PlateCheck | None]:
     identity = single_plate_event(read)
     if not identity or not 3 <= len(read.registration_number) < 12:
-        return read
+        return read, None
     age = (datetime.now(UTC) - read.captured_at).total_seconds()
     quiet = min(runtime.lpr_debounce_quiet_seconds, runtime.lpr_debounce_max_seconds)
     if not 0 <= age < quiet:
-        return read
-    deadline = asyncio.get_running_loop().time() + min(PROBE_BUDGET_SECONDS, quiet - age)
+        return read, None
+    loop = asyncio.get_running_loop()
+    now = loop.time()
+    quiet_end = now + min(quiet, MAX_FRAME_AGE_MS / 1000) - age
+    deadline = now + min(PROBE_BUDGET_SECONDS, quiet - age)
     async with access_session(AsyncSessionLocal) as session:
         if await get_visitor_pass_service().has_specific_match(
             session, occurred_at=read.captured_at, registration_number=read.registration_number,
         ):
-            return read
+            return read, None
     request = PlateTrackRequest(*identity)
-    evidence = await _probe(tracks, request, read, deadline)
+    check = PlateCheck()
+    previous: set[str] = set()
+    with tracks.watch_plate(request, read.registration_number, wake) as update:
+        evidence = await _probe(tracks, request, read, deadline, previous)
+        deadline = min(deadline, quiet_end)
+        if (evidence is None and update and not update.plate and update.stamp.current()
+                and loop.time() < deadline):
+            remaining = deadline - loop.time()
+            await wait_if_idle(quiet_end)
+            deadline = min(quiet_end, loop.time() + remaining)
+        if (update and update.plate and update.received_at and update.stamp.current()
+                and loop.time() < quiet_end):
+            check.hint_ms = round((update.received_at - received_at).total_seconds() * 1000, 3)
+            previous.add(update.plate)
+            if evidence is None and len(previous) == 1 and not update.conflicting and loop.time() < deadline:
+                check.websocket_recheck = True
+                evidence = await _probe(tracks, request, read, deadline, previous, attempts=1)
+                if not update.stamp.current():
+                    return read, check
+            if update.conflicting or len(previous) > 1:
+                evidence = TrackMatch(None, 0)
     if evidence is None:
-        return read
+        return read, check
 
     threshold = runtime.lpr_similarity_threshold
     match: PlateMatch
@@ -119,9 +152,14 @@ async def correct_unmatched_plate(
         }
     else:
         async with access_session(AsyncSessionLocal) as session:
+            if check.websocket_recheck and await get_visitor_pass_service().has_specific_match(
+                session, occurred_at=read.captured_at, registration_number=read.registration_number,
+            ):
+                return read, check
             exact = await exact_plate_match(session, (evidence.plate,), threshold)
         if not exact:
-            return read  # Never apply fuzzy matching to an inferred extension.
+            check.outcome = "unregistered"
+            return read, check  # Never apply fuzzy matching to an inferred extension.
         match = exact
         match["detected_registration_number"] = read.registration_number
         # The full track plate matched exactly, but the original webhook did
@@ -130,6 +168,11 @@ async def correct_unmatched_plate(
         if match["outcome"] != "ambiguous":
             match["outcome"] = "corrected"
 
+    if match["outcome"] == "corrected":
+        check.outcome = "corrected"
+        check.confirmed_ms = round((datetime.now(UTC) - received_at).total_seconds() * 1000, 3)
+    else:
+        check.outcome = "ambiguous"
     annotation = {
         **match,
         "protect_track": {
@@ -141,4 +184,4 @@ async def correct_unmatched_plate(
     return replace(
         read, registration_number=match["registration_number"] or read.registration_number,
         raw_payload={**read.raw_payload, KNOWN_VEHICLE_PLATE_MATCH_PAYLOAD_KEY: annotation},
-    )
+    ), check

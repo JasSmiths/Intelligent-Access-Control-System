@@ -32,6 +32,14 @@ class IngestClaim:
     coordinator: CoordinatorClaim
 
 
+@dataclass(slots=True)
+class PlateCheck:
+    outcome: Literal["unconfirmed", "ambiguous", "unregistered", "corrected"] = "unconfirmed"
+    hint_ms: float | None = None
+    websocket_recheck: bool = False
+    confirmed_ms: float | None = None
+
+
 @dataclass(frozen=True)
 class WindowClaim:
     window_id: uuid.UUID

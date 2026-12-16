@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from typing import Any
 
 from sqlalchemy import or_, select
@@ -675,10 +676,28 @@ class AccessEventService:
             detail = f"{detail[:237]}..."
         return f"{exc.__class__.__name__}: {detail}" if detail else exc.__class__.__name__
 
+    async def _wait_for_plate_update(self, ordinal: int | None, runtime: RuntimeConfig, until: float) -> None:
+        """Yield the remaining quiet time to any new arrival or earlier deadline."""
+        if (ordinal is None or not self._wake.connected or self._stop_event.is_set()
+                or self._recovery_evidence.pending):
+            return
+        generation = self._wake.generation
+        try:
+            async with asyncio.timeout_at(until):
+                pending = await self._pipeline.readiness(
+                    owned=True, after_ordinal=ordinal, quiet_seconds=runtime.lpr_debounce_quiet_seconds,
+                    max_seconds=runtime.lpr_debounce_max_seconds,
+                )
+                if not pending.ready:
+                    await self._wake.wait(generation, pending, fallback_seconds=0)
+        except TimeoutError:
+            pass
+
     async def _handle_queued_read(self, claim: IngestClaim) -> WindowClaim | None:
         async with access_session(AsyncSessionLocal) as session:
             row = await assert_ingest_in_session(session, claim)
             read = read_from_ingest(row)
+            received_at, ordinal = row.received_at, row.ready_ordinal
             exhausted = row.attempt_count > MAX_PLATE_READ_PROCESSING_ATTEMPTS
         if exhausted or await is_maintenance_mode_active():
             async with access_session(AsyncSessionLocal) as session:
@@ -708,9 +727,16 @@ class AccessEventService:
             if reason is None and not known:
                 read = await self._read_with_external_admission_match(read)
         external = _external_admission_from_read(read)
+        plate_check = None
         if reason is None and not malfunction and not external:
             if not known and self._plate_tracks is not None:
-                read = await correct_unmatched_plate(read, self._plate_tracks, runtime)
+                metadata = read.raw_payload.get(INGEST_METADATA_PAYLOAD_KEY)
+                if isinstance(metadata, dict):
+                    received_at = datetime_from_payload(metadata.get("webhook_received_at")) or received_at
+                read, plate_check = await correct_unmatched_plate(
+                    read, self._plate_tracks, runtime, received_at=received_at,
+                    wake=self._wake.set, wait_if_idle=partial(self._wait_for_plate_update, ordinal, runtime),
+                )
                 if _known_vehicle_plate_match_from_read(read):
                     # Persist a correction before waiting for related recovery.
                     # Deferring the original ingest would lose the correction.
@@ -757,7 +783,7 @@ class AccessEventService:
                 })
                 return None
             summary = await self._windows.append_in_session(
-                session, claim, read, threshold=runtime.lpr_similarity_threshold
+                session, claim, read, threshold=runtime.lpr_similarity_threshold, plate_check=plate_check,
             )
             immediate_reason = (
                 "exact_known_vehicle_plate"

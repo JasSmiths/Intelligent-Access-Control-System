@@ -85,10 +85,13 @@ owner explicitly; vendor modules never construct business services.
    similarity threshold. Equal best identities across any batches are unresolved.
    For an otherwise unmatched live Alarm Manager read, [plate correction](../backend/app/services/access/plate_correction.py)
    can corroborate a partial registration against the same Protect event before
-   window membership freezes. Only repeated full readings and an exact, unique
+   window membership freezes. A live WebSocket update can prompt one more
+   track check for that pending webhook. Only repeated full readings and an exact, unique
    directory lookup can change the selected registration. The original webhook,
    timestamp and gate observation remain intact. The server-owned match records
    the original plate, the event and camera IDs and the count of distinct frames.
+   The member's classification stores the check outcome and elapsed times
+   separately from decision evidence for [Admin diagnostics](integrations.md).
    A correction keeps the quiet wait and cannot satisfy exact-only recovery.
    Suppression, fresh authorization and verification still govern the outcome.
 2. [Evidence resolution](../backend/app/services/access/evidence.py) loads
@@ -927,6 +930,12 @@ visual/presence extractors still own observation interpretation; concrete scalar
 extractor's camera/event precedence without retaining SDK objects. Cached stream
 observations reference only a tiny generation cell, so invalidated evidence cannot
 retain old clients or runtimes. Contracts import no integration, recorder or bus.
+
+The serial webhook worker can watch one camera and event while resolving a
+partial registration. An admitted callback signals the existing worker wake.
+The watch expires on exit or a stream gap. No provider object, message history,
+timer job or second intake queue is needed. The worker checks for other work
+using the same indexed readiness query with its current read as the cursor.
 
 [Operation scopes](../backend/app/services/unifi_protect_operations.py) own actual
 operation admission/completion, independently of the calling request's remaining

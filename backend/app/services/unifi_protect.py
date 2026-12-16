@@ -1,7 +1,7 @@
 import asyncio
 import json
-from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import asdict
 from datetime import UTC, datetime
@@ -47,6 +47,7 @@ from app.services.lpr_timing import (
 )
 from app.services.settings import get_runtime_config
 from app.services.unifi_protect_contracts import (
+    PlateUpdate,
     ProtectEvidenceGeneration,
     ProtectProbeContext,
     ProtectWorkValidity,
@@ -364,6 +365,22 @@ class UnifiProtectIntegrationService:
 
     async def event_lpr_track(self, event_id: str) -> dict[str, Any]:
         return await self._run_current(lambda api: self._event_lpr_track(api, event_id))
+
+    @contextmanager
+    def watch_plate(
+        self, request: PlateTrackRequest, prefix: str, wake: Callable[[], None],
+    ) -> Iterator[PlateUpdate | None]:
+        runtime = self._runtime
+        if (not runtime or self._stopping or self._stopped or not self._realtime_connected()
+                or runtime.plate_update is not None):
+            yield None
+            return
+        update = PlateUpdate(request, prefix, self._evidence.stamp(), wake)
+        runtime.plate_update = update
+        try:
+            yield update
+        finally:
+            runtime.plate_update = None
 
     async def plate_frames(
         self, request: PlateTrackRequest, *, deadline: float

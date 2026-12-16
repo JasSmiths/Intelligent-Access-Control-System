@@ -15,6 +15,7 @@ import app.services.unifi_protect as service_module
 import app.services.unifi_protect_operations as operations_module
 import app.services.unifi_protect_runtime as runtime_module
 from app.modules.unifi_protect.client import UnifiProtectError
+from app.modules.unifi_protect.plate_track import PlateTrackRequest
 from app.services.lpr_timing import (
     LprTimingRecorder,
     extract_unifi_protect_lpr_observations,
@@ -180,6 +181,43 @@ def test_complete_track_context_parity(
             track, context=unifi_protect_visual_fields(event, NOW), **kwargs
         )
     )
+
+
+def test_only_live_same_event_extension_wakes_one_pending_webhook():
+    service = UnifiProtectIntegrationService()
+    runtime = service._runtime = make_runtime()
+    service._evidence = runtime.evidence
+    request = PlateTrackRequest("event", "gate")
+    wakes = []
+
+    def send(plate, camera="gate", event="event"):
+        service._handle_websocket_message(SimpleNamespace(
+            action="update", changed_data={"modelKey": "event"}, old_obj=None,
+            new_obj=SimpleNamespace(id=event, camera_id=camera, model="event",
+                                    smart_detect_types=["licensePlate"], license_plate=plate),
+        ))
+
+    with service.watch_plate(request, "ABC", lambda: None) as offline:
+        assert offline is None
+    service._websocket_states = dict.fromkeys(service._websocket_states, "connected")
+    send("ABC999")
+    with service.watch_plate(request, "ABC", lambda: wakes.append(True)) as update:
+        with service.watch_plate(request, "ABC", lambda: None) as duplicate:
+            assert duplicate is None
+        send("ABC123", camera="other")
+        send("ABC123", event="other")
+        send("XYZ789")
+        send("ABC")
+        assert update.plate is None and not wakes
+        send("ABC 123")
+        send("ABC123")
+        assert update.plate == "ABC123" and update.received_at and not update.conflicting
+        send("ABC124")
+        assert update.conflicting and len(wakes) == 1
+        runtime.gap("test")
+        assert not update.stamp.current() and len(wakes) == 2
+    send("ABC555")
+    assert runtime.plate_update is None and len(wakes) == 2
 
 
 def test_callback_extracts_original_sdk_before_queue_and_retains_no_sdk():

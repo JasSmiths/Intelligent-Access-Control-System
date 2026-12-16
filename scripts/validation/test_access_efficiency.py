@@ -92,7 +92,7 @@ async def plans(statements):
     retained = []
     async with engine.connect() as connection:
         for index, (sql, parameters) in enumerate(statements):
-            if not sql.lstrip().lstrip("(").lstrip().upper().startswith("SELECT"):
+            if not sql.lstrip().lstrip("(").lstrip().upper().startswith(("SELECT", "WITH T AS MATERIALIZED")):
                 continue
             actual = await connection.exec_driver_sql("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + sql, parameters)
             name = f"iacs_efficiency_{uuid.uuid4().hex}"
@@ -112,6 +112,50 @@ async def plans(statements):
                 await connection.exec_driver_sql(f"DEALLOCATE {name}")
         await connection.rollback()
     return retained
+
+
+@pytest.mark.parametrize("size", [16, 2000])
+async def test_same_plate_confirmed_directly_and_after_stream_update(isolated_resources, tmp_path, size):
+    from functools import partial
+    from test_access_pipeline import SyntheticPlateTrack
+    from app.services.access.plate_correction import correct_unmatched_plate
+    from app.services.access.reads import KNOWN_VEHICLE_PLATE_MATCH_PAYLOAD_KEY
+    from app.services.durable_work import WorkWake
+
+    async with AsyncSessionLocal() as session:
+        session.add_all([Vehicle(registration_number="SYNTH01" if not i else f"ZZ{i:05}") for i in range(size)])
+        await session.commit()
+    runtime = runtime_config_from_values({key: default for key, (_, default, _) in DEFAULT_DYNAMIC_SETTINGS.items()})
+    wake = WorkWake()
+    wake.connected = True
+    worker = AccessEventService(wake=wake)
+    request = SyntheticPlateTrack().request
+    samples = {}
+    for assisted in (False, True):
+        async def operation():
+            track = SyntheticPlateTrack()
+            track.request = request
+            async def frames(request, *, deadline):
+                track.requests.append(request)
+                if assisted and len(track.requests) == 1:
+                    asyncio.get_running_loop().call_soon(track.pending.observe, "SYNTH01", datetime.now(UTC))
+                    return ()
+                return track.frames
+            track.plate_frames = frames
+            result, check = await correct_unmatched_plate(
+                track.webhook(), track, runtime, received_at=datetime.now(UTC), wake=wake.set,
+                wait_if_idle=partial(worker._wait_for_plate_update, 1, runtime),
+            )
+            assert check.outcome == "corrected" and check.websocket_recheck == assisted
+            assert track.requests == [track.request] * (1 + assisted)
+            return result.raw_payload[KNOWN_VEHICLE_PLATE_MATCH_PAYLOAD_KEY]
+
+        measurements, queries = await measure(operation)
+        samples["assisted" if assisted else "direct"] = {
+            "measurements": measurements, "track_requests": 1 + assisted, "query_plans": await plans(queries),
+        }
+    assert samples["direct"]["measurements"]["output"] == samples["assisted"]["measurements"]["output"]
+    write_evidence(tmp_path / f"plate-assist-{size}.json", {"vehicles": size, **samples})
 
 
 @pytest.mark.parametrize("size", [16, 2000])

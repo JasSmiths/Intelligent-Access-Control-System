@@ -26,19 +26,24 @@ async def test_admin_plate_timings_compare_first_exact_same_event_including_prob
     from fastapi import FastAPI
     from app.api.dependencies import current_user
     from app.api.v1 import diagnostics
-    from app.models import Vehicle
+    from app.models import LprIngestEvent, Vehicle
     from app.modules.lpr.ubiquiti import UbiquitiLprAdapter
     from app.services.lpr_timing import (
         LprTimingRecorder, extract_unifi_protect_track_observations, unifi_protect_timing_fields,
     )
     from app.services.unifi_protect_contracts import ProtectEvidenceGeneration, ProtectWorkValidity
 
+    start = datetime(2026, 12, 1, tzinfo=UTC)
     async with AsyncSessionLocal() as session:
         session.add(Vehicle(registration_number="ab12 cde"))
+        session.add_all([
+            LprIngestEvent(idempotency_key=f"older-{i}", source="ubiquiti", registration_number="ABC",
+                           captured_at=start - timedelta(minutes=i), received_at=start)
+            for i in range(501)
+        ])
         await session.commit()
     recorder = LprTimingRecorder()
     monkeypatch.setattr(diagnostics, "get_lpr_timing_recorder", lambda: recorder)
-    start = datetime(2026, 12, 1, tzinfo=UTC)
 
     async def webhook(identity, plate="AB12CDE", seconds=3):
         read = UbiquitiLprAdapter().to_plate_read({"alarm": {"triggers": [{
@@ -78,6 +83,9 @@ async def test_admin_plate_timings_compare_first_exact_same_event_including_prob
         user.role = "admin"
         response = (await client.get("/lpr-timing?limit=1")).raise_for_status().json()
         assert len(response["observations"]) == 1
+        assert response["corrections"]["webhooks_sampled"] == 500
+        assert response["corrections"]["checked"] == 0
+        assert response["corrections"]["median_websocket_confirmation_ms"] is None
         result = response["comparison"]
         assert (result["webhook_events"], result["conflicting_webhooks"], result["registered_events"]) == (4, 1, 2)
         assert result["websocket"] == {"matches": 1, "missing": 1, "conflicting": 1, "earlier": 1,
@@ -86,7 +94,9 @@ async def test_admin_plate_timings_compare_first_exact_same_event_including_prob
         generation.invalidate()
         assert (await client.get("/lpr-timing")).json()["comparison"]["track_lookup"]["matches"] == 0
         assert (await client.delete("/lpr-timing")).status_code == 204
-        assert (await client.get("/lpr-timing")).json()["comparison"]["registered_events"] == 0
+        cleared = (await client.get("/lpr-timing")).json()
+        assert cleared["comparison"]["registered_events"] == 0
+        assert cleared["corrections"] == response["corrections"]
 
 
 async def test_actual_writer_batches_fifo_rows_and_audit_is_independent(isolated_resources):

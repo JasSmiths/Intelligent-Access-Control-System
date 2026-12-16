@@ -696,6 +696,14 @@ including execution/buffer details. These artifacts include the exact harness
 source fingerprint, backend image, dependency lock hashes and Python/package
 identities through [the evidence writer](../scripts/benchmarks/evidence.py).
 
+At both directory sizes the [access workload](../scripts/validation/test_access_efficiency.py)
+also compares the same registration confirmed immediately and after a synthetic
+WebSocket update. The `plate-assist-*.json` files retain matching outputs,
+track request counts, SQL plans, timing samples and peak Python allocations.
+The assisted case includes the worker readiness check and a fresh check for
+a plate-specific pass. The fixture measures local work only. Use the Admin
+timing report for actual camera and network delays.
+
 Run these benchmarks only in disposable, network-isolated PostgreSQL namespaces
 with synthetic credentials and locked tools. The Python scripts fail closed on
 non-synthetic environments; inspect their CLI and guards before running. Retain

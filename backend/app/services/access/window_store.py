@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -23,6 +23,7 @@ from app.services.access.pipeline_contracts import (
     EvidenceReference,
     IngestClaim,
     PipelineLeaseLost,
+    PlateCheck,
     WindowClaim,
     WindowSummary,
 )
@@ -154,9 +155,12 @@ class AccessWindowStore:
         read: PlateRead,
         *,
         threshold: float,
+        plate_check: PlateCheck | None = None,
     ) -> WindowSummary:
         ingest = await _assert_preparing_read(session, claim, read)
         context = classification_context(read)
+        if plate_check is not None:
+            context["plate_check"] = asdict(plate_check)
         existing = await session.get(LprWindowMember, ingest.id)
         if existing is not None:
             if existing.prepared_context != context:

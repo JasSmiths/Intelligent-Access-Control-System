@@ -1,9 +1,13 @@
 """Inert values shared by UniFi extraction, queues and current-evidence caches."""
 
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from time import monotonic
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from app.modules.unifi_protect.plate_track import PlateTrackRequest
 
 
 @dataclass(slots=True)
@@ -24,6 +28,29 @@ class ProtectEvidenceStamp:
 
     def current(self) -> bool:
         return self.cell.value == self.generation
+
+
+@dataclass(slots=True)
+class PlateUpdate:
+    """One in-flight webhook can request a fresh look at its own track."""
+
+    request: "PlateTrackRequest"
+    prefix: str
+    stamp: ProtectEvidenceStamp
+    wake: Callable[[], None]
+    plate: str | None = None
+    received_at: datetime | None = None
+    conflicting: bool = False
+
+    def observe(self, plate: str, received_at: datetime) -> None:
+        if not self.stamp.current() or plate == self.prefix or not plate.startswith(self.prefix):
+            return
+        if self.plate is None:
+            self.plate = plate
+            self.received_at = received_at
+            self.wake()
+        elif self.plate != plate:
+            self.conflicting = True
 
 
 @dataclass(frozen=True, slots=True)
