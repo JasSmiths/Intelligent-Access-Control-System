@@ -234,8 +234,8 @@ def automatic_garages(event_id: uuid.UUID) -> Select[Any]:
     command = AccessDeviceCommandRecord
     return (
         select(command.id, command.origin_context["target_label"].astext.label("label"),
-               command.state, command.accepted, command.reason_code, command.gate_state, command.completed_at,
-               command.verification_observation_id, command.attempted_at)
+               command.state, command.accepted, command.reason_code,
+               command.provider_receipts[-1]["state"].astext.label("initial_state"))
         .where(command.origin_context.is_not(None),
                literal_column("(origin_context ->> 'access_event_id')") == str(event_id),
                command.origin_context["kind"].astext == "automatic_access_garage",

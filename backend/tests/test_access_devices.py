@@ -608,13 +608,18 @@ async def test_provider_state_event_updates_matching_access_device(monkeypatch) 
     monkeypatch.setattr(service, "list_devices", fake_list_devices)
     monkeypatch.setattr(service, "_remember_state", fake_remember_state)
 
+    # Neither a reused numeric key nor another controller's same-named cover is this gate.
+    for controller, cover in [("top_gate", "other"), ("other", "gate")]:
+        await service.handle_provider_state_event(
+            "esphome", {"device_id": controller, "external_id": cover, "key": 7, "state": "open"}
+        )
     await service.handle_provider_state_event(
         "esphome",
         {
             "type": "state",
             "device_id": "top_gate",
             "external_id": "gate",
-            "key": 7,
+            "key": 42,
             "state": "open",
             "raw_state": "position=1.0",
         },
@@ -685,9 +690,10 @@ async def test_esphome_provider_rejects_ambiguous_binding_when_multiple_devices(
 
 
 @pytest.mark.asyncio
-async def test_esphome_provider_commands_with_configured_key_without_discovery(monkeypatch) -> None:
+async def test_esphome_cold_command_discovers_current_key_once(monkeypatch) -> None:
     provider = ESPHomeAccessDeviceProvider()
     client = FakeESPHomeClient()
+    client.covers = [FakeCoverInfo(42, "other", "Other"), FakeCoverInfo(9, "garage_door", "Gate")]
     device = {
         "id": "top_gate",
         "name": "Top Gate",
@@ -712,7 +718,7 @@ async def test_esphome_provider_commands_with_configured_key_without_discovery(m
 
     async def fake_sample_cover_state(aio, connected_client, key, *, timeout=3.0):
         assert connected_client == client
-        assert key == 42
+        assert key == 9
         return GateState.OPEN
 
     monkeypatch.setattr(provider, "_device_for_binding", fake_device_for_binding)
@@ -732,9 +738,9 @@ async def test_esphome_provider_commands_with_configured_key_without_discovery(m
 
     assert result.accepted is True
     assert result.state is GateState.OPEN
-    assert client.commands == [(42, 1.0)]
-    assert client.list_calls == 0
-    assert result.metadata["cover_resolution"] == "binding_config"
+    assert client.commands == [(9, 1.0)]
+    assert client.list_calls == 1
+    assert result.metadata["cover_resolution"] == "discovery"
     assert result.metadata["command_transport"] == "cold_connect"
     assert result.metadata["live_stream_connected"] is False
     assert result.metadata["timing_ms"]["total"] >= 0.0
@@ -794,6 +800,73 @@ async def test_esphome_provider_live_stream_command_reuses_connected_client(monk
     assert result.metadata["live_stream_connected"] is True
     assert client.commands == [(7, 1.0)]
     assert connected_calls == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("controller", "cover", "action"), [
+    ("top_gate", "garage_door", "open"),
+    ("main_garage", "main_door", "open"),
+    ("second_garage", "garage_door", "close"),
+])
+async def test_firmware_reconnect_replaces_cover_keys_before_reads_and_dispatch(
+    monkeypatch, controller, cover, action,
+) -> None:
+    provider = ESPHomeAccessDeviceProvider()
+    device = {"id": controller, "name": controller, "host": "synthetic.invalid"}
+    binding = AccessDeviceBinding("esphome", cover, config={"device_id": controller, "key": 7})
+    old, new = FakeESPHomeClient(), FakeESPHomeClient()
+    old.covers = [FakeCoverInfo(7, cover, "Door"), FakeCoverInfo(9, "other", "Other")]
+    new.covers = [FakeCoverInfo(7, "other", "Other"), FakeCoverInfo(9, cover, "Door")]
+    clients = iter([old, new])
+
+    async def devices():
+        return [device]
+
+    async def connect(device, on_stop=None):
+        client = next(clients)
+        client.on_stop = on_stop
+        return FakeESPHomeAio, client
+
+    monkeypatch.setattr(provider, "_configured_devices", devices)
+    monkeypatch.setattr(provider, "_connected_client", connect)
+    monkeypatch.setattr(esphome_module, "STATE_STREAM_INITIAL_RECONNECT_SECONDS", 0.001)
+    stream = provider.subscribe_state_changes()
+
+    async def next_event():
+        return await asyncio.wait_for(anext(stream), timeout=1)
+
+    try:
+        assert (await next_event())["type"] == "connected"
+        old.emit(FakeCoverState(9, 1.0))
+        assert (await next_event())["external_id"] == "other"
+        async with provider._sessions[controller].command_lock:
+            command = asyncio.create_task(provider.command_cover(binding, action, "test"))
+            await asyncio.sleep(0)
+            await old.disconnect()
+            assert (await next_event())["type"] == "disconnected"
+            assert (await next_event())["type"] == "connected"
+            old.emit(FakeCoverState(9, 1.0))
+            assert await provider.current_state(binding) == GateState.UNKNOWN
+            with pytest.raises(AccessDeviceProviderUnavailable):
+                await provider.observe_state(binding)
+        await _wait_for_command(new)
+        position = 1.0 if action == "open" else 0.0
+        new.emit(FakeCoverState(9, position))
+        result = await asyncio.wait_for(command, timeout=1)
+        assert (await next_event())["external_id"] == cover
+        assert result.state == (GateState.OPEN if position else GateState.CLOSED)
+        assert (await provider.observe_state(binding)).state == result.state
+        assert await provider.current_state(binding) == result.state
+        assert old.commands == [] and new.commands == [(9, position)]
+        assert old.list_calls == new.list_calls == 1
+        assert binding.config["key"] == 7
+        with pytest.raises(AccessDeviceProviderUnavailable):
+            await provider.command_cover(
+                AccessDeviceBinding("esphome", "missing", config={"key": 9}), "open", "test"
+            )
+        assert new.commands == [(9, position)]
+    finally:
+        await stream.aclose()
 
 
 @pytest.mark.asyncio
@@ -998,17 +1071,27 @@ async def test_esphome_provider_does_not_reuse_stale_disconnected_client(monkeyp
 
 
 @pytest.mark.asyncio
-async def test_esphome_provider_strips_composite_external_id_when_resolving_cover() -> None:
+@pytest.mark.parametrize("case", ["missing", "duplicate_id", "duplicate_key"])
+async def test_esphome_never_dispatches_to_a_missing_or_ambiguous_cover(monkeypatch, case) -> None:
     provider = ESPHomeAccessDeviceProvider()
     client = FakeESPHomeClient()
+    client.covers = [FakeCoverInfo(7, "other", "gate")]
+    if case == "duplicate_id":
+        client.covers.extend([FakeCoverInfo(8, "gate", "One"), FakeCoverInfo(9, "gate", "Two")])
+    if case == "duplicate_key":
+        client.covers.append(FakeCoverInfo(7, "gate", "One"))
+    device = {"id": "top_gate", "name": "Gate", "host": "synthetic.invalid"}
 
-    cover = await provider._resolve_cover(
-        FakeESPHomeAio,
-        client,
-        AccessDeviceBinding("esphome", "top_gate:gate"),
-    )
+    async def connect(*args, **kwargs):
+        return FakeESPHomeAio, client
 
-    assert cover.key == 7
+    monkeypatch.setattr(provider, "_connected_client", connect)
+    with pytest.raises(AccessDeviceProviderUnavailable, match="duplicate|not available"):
+        await provider._command_cover_cold(
+            device, AccessDeviceBinding("esphome", "top_gate:gate", config={"key": 7}),
+            "open", "test", started_at=0, device_resolved_at=0,
+        )
+    assert client.commands == [] and client.disconnected
 
 
 class FakeCoverInfo:
@@ -1048,13 +1131,14 @@ class FakeESPHomeClient:
         self.on_stop = None
         self.disconnected = False
         self.list_calls = 0
+        self.covers = [FakeCoverInfo(7, "gate", "Top Gate")]
         self.commands: list[tuple[int, float]] = []
         self.log_callbacks = []
         self.log_subscriptions: list[tuple[int | None, bool | None]] = []
 
     async def list_entities_services(self):
         self.list_calls += 1
-        return [FakeCoverInfo(7, "gate", "Top Gate")], []
+        return self.covers, []
 
     def cover_command(self, *, key: int, position: float) -> None:
         self.commands.append((key, position))
@@ -1181,7 +1265,7 @@ def test_esphome_device_log_message_is_single_line_and_bounded() -> None:
 
 
 def test_esphome_device_named_gate_captures_logs_when_cover_reports_garage_class() -> None:
-    metadata = {7: {"kind": "garage_door", "device_class": "garage", "object_id": "garage_door"}}
+    metadata = {"garage_door": {"kind": "garage_door", "device_class": "garage", "object_id": "garage_door"}}
 
     assert esphome_module._should_capture_device_logs(
         {"id": "top_gate", "name": "Top Gate"},

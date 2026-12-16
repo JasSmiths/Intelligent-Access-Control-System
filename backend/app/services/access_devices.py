@@ -39,7 +39,7 @@ from app.modules.access_devices.base import (
     AccessDeviceProviderUnavailable,
     admission_target,
 )
-from app.modules.access_devices.binding_policies import require_binding_policy
+from app.modules.access_devices.binding_policies import binding_target, require_binding_policy
 from app.modules.access_devices.registry import (
     access_device_provider_keys,
     get_access_device_provider,
@@ -1494,32 +1494,10 @@ class AccessDeviceService:
     def _binding_matches_provider_event(
         self, binding: AccessDeviceBinding, event: dict[str, Any]
     ) -> bool:
-        event_device_id = str(event.get("device_id") or "").strip()
-        binding_device_id = str(binding.config.get("device_id") or "").strip()
-        external_id = binding.external_id.strip()
-        if ":" in external_id:
-            prefix, suffix = external_id.split(":", 1)
-            if prefix and suffix:
-                if event_device_id and prefix != event_device_id:
-                    return False
-                external_id = suffix
-        if binding_device_id and event_device_id and binding_device_id != event_device_id:
+        device_id, cover = binding_target(binding.external_id, binding.config)
+        if device_id and device_id != event.get("device_id"):
             return False
-        configured_key = binding.config.get("key")
-        event_key = event.get("key")
-        if (
-            configured_key is not None
-            and event_key is not None
-            and str(configured_key) == str(event_key)
-        ):
-            return True
-        candidates = {
-            str(event.get("external_id") or "").strip(),
-            str(event.get("object_id") or "").strip(),
-            str(event.get("name") or "").strip(),
-            str(event_key or "").strip(),
-        }
-        return external_id in {candidate for candidate in candidates if candidate}
+        return bool(cover) and cover == (event.get("external_id") or event.get("object_id"))
 
     def _gate_state_from_event(self, value: Any) -> GateState | None:
         if isinstance(value, GateState):

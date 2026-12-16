@@ -27,9 +27,15 @@ Preserve existing recovery assets and explain any recovery limits.
 | DVSA | Optional MOT history and model enrichment through the same owner. Disabled by default; uses OAuth and an API key. [Adapter](../backend/app/modules/dvsa/client.py), [configuration and behavior](#vehicle-information-and-mot-history). |
 
 ESPHome uses the encrypted native handshake with `noise_psk` and
-`finish_connection(login=False)`. Keep vendor calls inside the adapter; adding a
-legacy password login is not part of this contract. Both access-device providers
-keep command delivery separate from fresh physical state evidence.
+`finish_connection(login=False)`. Keep vendor calls inside the adapter and avoid
+legacy password login. Both access-device providers keep command delivery
+separate from fresh physical state evidence.
+
+The controller and cover ID identify a gate or garage. On each ESPHome
+connection the adapter discovers the current numeric keys once.
+Firmware can reassign a key to a different cover. Saved keys never select a
+command or a state update. If the cover disappears or its identity becomes
+ambiguous, the adapter sends nothing.
 
 ## Configuration and secrets
 
@@ -308,6 +314,11 @@ Provider rejection is failure; accepted-but-unverified or uncertain outcomes
 remain reconcilable. Realtime state and logs are context, not audit history.
 Never repeat an accepted, pending or ambiguous command, bypass IACS through a
 vendor API, delete command/audit rows, or mark success without current evidence.
+
+Activity uses the original command receipt to distinguish immediate confirmation
+from a later observation. Seeing the gate open later can establish admission
+without establishing what opened it. Recovery never replays a gate command or
+starts automatic garage opening.
 
 ### Needs attention
 

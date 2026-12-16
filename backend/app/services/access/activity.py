@@ -41,6 +41,7 @@ from app.services.attention import Problem, attention_notice_id
 from app.services.notification_runs import notification_reviews, review_filter
 
 Tone = Literal["confirmed", "information", "pending", "failure"]
+Opening = Literal["unverified", "verified", "observed later", "observed"]
 
 
 class ActivityStep(BaseModel):
@@ -69,6 +70,7 @@ class _Evidence:
     notices: set[uuid.UUID] = field(default_factory=set)
     audits: set[uuid.UUID] = field(default_factory=set)
     incidents: set[uuid.UUID] = field(default_factory=set)
+    late_gate_confirmation: bool = False
 
 
 class ActivityDetail(PublicAccessEvent):
@@ -124,14 +126,33 @@ def _presence(direction: str, status: str | None, result: str | None, applicable
     return ActivityStep(kind="presence", text="The presence outcome was not recorded.", tone="pending")
 
 
+def _opening(verified: bool, delivery: str, initial_state: str | None) -> Opening:
+    # Reconciliation updates the final state, never the original provider receipt.
+    if not verified:
+        return "unverified"
+    if delivery == "not_sent" or (delivery == "accepted" and initial_state in {"open", "opening"}):
+        return "verified"
+    return "observed later" if initial_state else "observed"
+
+
+def _target_opening(target: Mapping[str, Any]) -> Opening:
+    attempts = target.get("provider_receipts") or []
+    initial = _object(attempts[-1]) if attempts else {}
+    return _opening(bool(target.get("verified")), target.get("delivery", "unknown"), initial.get("state"))
+
+
 def device_step(
-    kind: Literal["gate", "garage"], label: str, *, verified: bool,
+    kind: Literal["gate", "garage"], label: str, *, opening: Opening = "unverified",
     delivery: str, reason: str | None = None, pending: bool = False, flagged: bool = False,
 ) -> ActivityStep:
-    outcome = device_outcome(delivery, verified=verified, reason_code=reason, pending=pending, overdue=flagged)
+    outcome = device_outcome(delivery, verified=opening != "unverified", reason_code=reason, pending=pending, overdue=flagged)
     tone: Tone = "information"
     if outcome == DeviceOutcome.VERIFIED:
-        message, tone = "was confirmed open or opening.", "confirmed"
+        if opening == "verified":
+            message, tone = "was confirmed open or opening.", "confirmed"
+        else:
+            when = " later" if opening == "observed later" else ""
+            message = f"was seen open{when}. IACS couldn’t confirm what opened it."
     elif outcome == DeviceOutcome.ALREADY_SATISFIED:
         message, tone = "was already open or opening. No command was needed.", "confirmed"
     elif outcome == DeviceOutcome.SCHEDULED_SKIP:
@@ -164,9 +185,8 @@ async def _gate(
     if visit["gate_command_id"]:
         query = query.where(GateCommandRecord.id == _identity(visit["gate_command_id"]))
     parents = (await session.scalars(query.limit(2))).all()
-    verified = visit["outcome"] == VisitOutcome.CONFIRMED
     if len(parents) != 1:
-        return device_step("gate", "Main gate", verified=verified, delivery="unknown",
+        return device_step("gate", "Main gate", delivery="unknown",
                            pending=not parents and visit["outcome"] == VisitOutcome.PENDING and Problem.GATE.identity(movement_id) not in links.incidents)
     parent = parents[0]
     metadata = _object(parent.command_metadata)
@@ -179,16 +199,21 @@ async def _gate(
     delivery = target.get("delivery") or (projection or {}).get("delivery") or metadata.get("delivery") or (
         "accepted" if parent.accepted else "rejected" if parent.state.value == "rejected" else "unknown"
     )
-    verified = verified or bool((projection or {}).get("admission_verified"))
+    opening = _target_opening(target)
+    links.late_gate_confirmation = (
+        opening == "observed later" and visit["person_id"] is not None
+        and _object(metadata.get("automatic_entry_precondition")).get("mode") == "fanout"
+    )
     links.records.append(ActivityRecord(kind="gate", id=parent.id, label="Gate command",
-                                  value=f"{delivery} · {'verified' if verified else 'unverified'}"))
+                                  value=f"{delivery} · {opening}"))
     for item in (projection or {}).get("target_receipts", []):
         if command_id := _identity(item.get("command_id")):
+            status = _target_opening(item) if item["verified"] else item["status"]
             links.records.append(ActivityRecord(kind="target", id=command_id, label=item["device_key"],
-                                          value=f"{item['delivery']} · {item['status']}"))
+                                          value=f"{item['delivery']} · {status}"))
     links.notices.add(device_notice_id(parent.id, "gate"))
     links.audits.add(device_audit_id(parent.id, "gate"))
-    return device_step("gate", "Main gate", verified=verified, delivery=delivery,
+    return device_step("gate", "Main gate", opening=opening, delivery=delivery,
                        reason=target.get("reason_code"), pending=parent.state.value == "leased",
                        flagged=Problem.GATE.identity(parent.id) in links.incidents)
 
@@ -361,11 +386,12 @@ async def activity_detail(
     for garage in garages[:32]:
         delivery = recorded_delivery(garage.state, garage.accepted)
         label = garage.label or "Garage"
-        steps.append(device_step("garage", label, verified=garage.state == "verified",
+        opening = _opening(garage.state == "verified", delivery, garage.initial_state)
+        steps.append(device_step("garage", label, opening=opening,
             reason=garage.reason_code, delivery=delivery, flagged=Problem.GARAGE.identity(garage.id) in links.incidents,
             pending=garage.state in {"prepared", "attempting"}))
         links.records.append(ActivityRecord(kind="garage", id=garage.id, label=label,
-            value=(garage.reason_code or garage.state).replace("_", " ")))
+            value=(garage.reason_code or (opening if garage.state == "verified" else garage.state)).replace("_", " ")))
         links.notices.add(device_notice_id(garage.id, "garage"))
         links.audits.add(device_audit_id(garage.id, "garage"))
     if len(garages) > 32:
@@ -377,7 +403,9 @@ async def activity_detail(
     for interruption in interrupted:
         links.audits.add(interruption.id)
         steps.append(device_step("garage", interruption.target_label or "Garage",
-                                 verified=False, delivery=interruption.outcome, reason="interrupted"))
+                                 delivery=interruption.outcome, reason="interrupted"))
+    if links.late_gate_confirmation and not any(step.kind == "garage" for step in steps):
+        steps.append(ActivityStep(kind="garage", text="No automatic garage command was sent because gate confirmation came too late."))
 
     result = None
     if movement_id:

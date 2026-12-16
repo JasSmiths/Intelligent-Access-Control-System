@@ -9,9 +9,9 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import Enum
+from functools import partial
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 from pythonjsonlogger.json import JsonFormatter
@@ -29,6 +29,7 @@ from app.modules.access_devices.base import (
     AccessDeviceProviderUnavailable,
     AccessDeviceStateObservation,
 )
+from app.modules.access_devices.binding_policies import binding_target
 from app.modules.gate.base import CommandDelivery, GateState
 from app.services.settings import RuntimeConfig, get_runtime_config
 
@@ -188,12 +189,7 @@ class ESPHomeAccessDeviceProvider:
     async def current_state(self, binding: AccessDeviceBinding) -> GateState:
         device = await self._device_for_binding(binding)
         session = await self._session_for_device(device)
-        cover = self._cover_from_binding_config(binding) or session.resolve_cover(binding)
-        if cover is None:
-            raise AccessDeviceProviderUnavailable(
-                f"ESPHome cover is not available: {binding.external_id}"
-            )
-        return session.current_state(int(cover.key))
+        return session.current_state(_resolve_cover(binding, session.cover_metadata)["key"])
 
     async def observe_state(
         self, binding: AccessDeviceBinding, *, runtime_config: RuntimeConfig | None = None
@@ -204,10 +200,8 @@ class ESPHomeAccessDeviceProvider:
             else await self._device_for_binding(binding)
         )
         session = await self._session_for_device(device)
-        cover = self._cover_from_binding_config(binding) or session.resolve_cover(binding)
-        record = (
-            session.states.get(int(cover.key)) if cover is not None and session.connected else None
-        )
+        cover = _resolve_cover(binding, session.cover_metadata)
+        record = session.states.get(cover["key"]) if session.connected else None
         if record is None:
             raise AccessDeviceProviderUnavailable(
                 "No connected ESPHome state observation is available."
@@ -240,33 +234,12 @@ class ESPHomeAccessDeviceProvider:
         )
         device_resolved_at = loop.time()
         session = await self._session_for_device(device)
-        configured_cover = self._cover_from_binding_config(binding)
-        cover = configured_cover or session.resolve_cover(binding)
-        cover_resolution = "binding_config" if configured_cover is not None else "live_metadata"
-        if session.connected and cover is not None:
+        if session.connected:
             return await session.command_cover(
-                binding,
-                action,
-                reason,
-                cover=cover,
-                started_at=started_at,
-                device_resolved_at=device_resolved_at,
-                cover_resolution=cover_resolution,
+                binding, action, reason, started_at=started_at, device_resolved_at=device_resolved_at,
             )
-        fallback_reason = (
-            "live stream is not connected"
-            if not session.connected
-            else f"cover metadata is not available for {binding.external_id}"
-        )
         return await self._command_cover_cold(
-            device,
-            binding,
-            action,
-            reason,
-            started_at=started_at,
-            device_resolved_at=device_resolved_at,
-            fallback_reason=fallback_reason,
-            configured_cover=configured_cover,
+            device, binding, action, reason, started_at=started_at, device_resolved_at=device_resolved_at,
         )
 
     async def subscribe_state_changes(self) -> AsyncIterator[dict[str, Any]]:
@@ -347,9 +320,9 @@ class ESPHomeAccessDeviceProvider:
             if runtime_config is not None
             else await self._configured_devices()
         )
-        device_id = str(binding.config.get("device_id") or "").strip()
-        if not device_id:
-            device_id, _external_id = _split_device_external_id(binding.external_id)
+        device_id, cover = binding_target(binding.external_id, binding.config)
+        if not cover:
+            raise AccessDeviceProviderUnavailable("ESPHome cover binding is inconsistent.")
         if device_id:
             for device in devices:
                 if str(device["id"]) == device_id:
@@ -416,11 +389,10 @@ class ESPHomeAccessDeviceProvider:
         *,
         started_at: float,
         device_resolved_at: float,
-        fallback_reason: str,
-        configured_cover: Any | None,
     ) -> AccessDeviceCommandResult:
         loop = asyncio.get_running_loop()
         cold_started_at = loop.time()
+        fallback_reason = "live stream is not connected"
         try:
             aio, client = await self._connected_client(
                 device,
@@ -433,26 +405,23 @@ class ESPHomeAccessDeviceProvider:
         dispatch_started = False
         command_sent = False
         try:
-            if configured_cover is not None:
-                cover = configured_cover
-            else:
-                remaining = COLD_COMMAND_CONNECT_BUDGET_SECONDS - (loop.time() - cold_started_at)
-                if remaining <= 0:
-                    raise AccessDeviceProviderUnavailable(
-                        f"{fallback_reason}; cold reconnect did not leave time to resolve cover metadata"
-                    )
-                cover = await asyncio.wait_for(
-                    self._resolve_cover(aio, client, binding), timeout=remaining
-                )
+            remaining = COLD_COMMAND_CONNECT_BUDGET_SECONDS - (loop.time() - cold_started_at)
+            if remaining <= 0:
+                raise AccessDeviceProviderUnavailable("No time left to discover ESPHome covers.")
+            covers, _ = await asyncio.wait_for(
+                self._discover_entities(aio, client, device), timeout=remaining
+            )
+            cover = _resolve_cover(binding, covers)
+            key = cover["key"]
             cover_resolved_at = loop.time()
             dispatch_started = True
-            client.cover_command(key=int(cover.key), position=1.0 if action == "open" else 0.0)
+            client.cover_command(key=key, position=1.0 if action == "open" else 0.0)
             command_sent = True
             command_sent_at = loop.time()
             state = await self._sample_cover_state(
                 aio,
                 client,
-                int(cover.key),
+                key,
                 timeout=COMMAND_LIVE_STATE_WAIT_SECONDS,
             )
             sampled_at = loop.time()
@@ -469,11 +438,9 @@ class ESPHomeAccessDeviceProvider:
                 "device_id": str(device["id"]),
                 "device_name": str(device["name"]),
                 "host": str(device["host"]),
-                "key": int(cover.key),
-                "object_id": str(getattr(cover, "object_id", "") or ""),
-                "cover_resolution": "binding_config"
-                if configured_cover is not None
-                else "discovery",
+                "key": key,
+                "object_id": cover["object_id"],
+                "cover_resolution": "discovery",
                 "command_transport": "cold_connect",
                 "acceptance_basis": "native_api_write",
                 "live_stream_connected": False,
@@ -489,7 +456,7 @@ class ESPHomeAccessDeviceProvider:
                     "external_id": binding.external_id,
                     "action": action,
                     "state": state.value,
-                    "key": int(cover.key),
+                    "key": key,
                     "command_transport": "cold_connect",
                     "fallback_reason": fallback_reason,
                     "timing_ms": timing_ms,
@@ -528,17 +495,18 @@ class ESPHomeAccessDeviceProvider:
         finally:
             await _disconnect(client)
 
-    async def _entity_metadata_by_key(
+    async def _discover_entities(
         self,
         aio: Any,
         client: Any,
         device: dict[str, Any],
-    ) -> tuple[dict[int, dict[str, Any]], dict[int, dict[str, Any]]]:
+    ) -> tuple[dict[str, dict[str, Any]], dict[int, dict[str, Any]]]:
         entities, _services = await asyncio.wait_for(
             client.list_entities_services(),
             timeout=DISCOVERY_TIMEOUT_SECONDS,
         )
-        cover_metadata: dict[int, dict[str, Any]] = {}
+        cover_metadata: dict[str, dict[str, Any]] = {}
+        cover_keys: set[int] = set()
         entity_metadata: dict[int, dict[str, Any]] = {}
         for entity in entities:
             key = getattr(entity, "key", None)
@@ -549,43 +517,15 @@ class ESPHomeAccessDeviceProvider:
             if not _is_cover_info(aio, entity):
                 continue
             cover_record = _cover_metadata_from_entity(entity, device)
-            cover_metadata[int(cover_record["key"])] = cover_record
+            external_id = cover_record["external_id"]
+            if not external_id:
+                continue
+            if external_id in cover_metadata or int(key) in cover_keys:
+                raise AccessDeviceProviderUnavailable("ESPHome reported duplicate cover identifiers.")
+            cover_metadata[external_id] = cover_record
+            cover_keys.add(int(key))
             entity_metadata[int(key)] = {**record, **cover_record}
         return cover_metadata, entity_metadata
-
-    async def _resolve_cover(self, aio: Any, client: Any, binding: AccessDeviceBinding) -> Any:
-        entities, _services = await asyncio.wait_for(
-            client.list_entities_services(),
-            timeout=DISCOVERY_TIMEOUT_SECONDS,
-        )
-        _device_id, external_id = _split_device_external_id(binding.external_id)
-        configured_key = binding.config.get("key")
-        for entity in entities:
-            if not _is_cover_info(aio, entity):
-                continue
-            object_id = str(getattr(entity, "object_id", "") or "")
-            name = str(getattr(entity, "name", "") or "")
-            if external_id in {object_id, name, str(getattr(entity, "key", ""))} or (
-                configured_key is not None
-                and str(configured_key) == str(getattr(entity, "key", ""))
-            ):
-                return entity
-        raise AccessDeviceProviderUnavailable(f"ESPHome cover is not available: {external_id}")
-
-    def _cover_from_binding_config(self, binding: AccessDeviceBinding) -> Any | None:
-        configured_key = binding.config.get("key")
-        if configured_key is None:
-            return None
-        try:
-            key = int(configured_key)
-        except (TypeError, ValueError) as exc:
-            raise AccessDeviceProviderUnavailable(
-                "ESPHome cover binding has an invalid key."
-            ) from exc
-        _device_id, external_id = _split_device_external_id(binding.external_id)
-        object_id = str(binding.config.get("object_id") or external_id or "")
-        name = str(binding.config.get("name") or object_id or key)
-        return SimpleNamespace(key=key, object_id=object_id, name=name)
 
     async def _sample_cover_state(
         self,
@@ -634,7 +574,7 @@ class _ESPHomeDeviceSession:
         self.aio: Any | None = None
         self.connected = False
         self.last_error: str | None = None
-        self.cover_metadata: dict[int, dict[str, Any]] = {}
+        self.cover_metadata: dict[str, dict[str, Any]] = {}
         self.entity_metadata: dict[int, dict[str, Any]] = {}
         self.states: dict[int, _ESPHomeStateRecord] = {}
         self.state_events: dict[int, asyncio.Event] = {}
@@ -680,30 +620,6 @@ class _ESPHomeDeviceSession:
         self.aio = None
         self.connected = False
 
-    def resolve_cover(self, binding: AccessDeviceBinding) -> Any | None:
-        _device_id, external_id = _split_device_external_id(binding.external_id)
-        configured_key = binding.config.get("key")
-        for key, metadata in self.cover_metadata.items():
-            if configured_key is not None and str(configured_key) == str(key):
-                return SimpleNamespace(
-                    key=key,
-                    object_id=str(metadata.get("object_id") or ""),
-                    name=str(metadata.get("name") or key),
-                )
-            candidates = {
-                str(metadata.get("external_id") or "").strip(),
-                str(metadata.get("object_id") or "").strip(),
-                str(metadata.get("name") or "").strip(),
-                str(key),
-            }
-            if external_id in {candidate for candidate in candidates if candidate}:
-                return SimpleNamespace(
-                    key=key,
-                    object_id=str(metadata.get("object_id") or ""),
-                    name=str(metadata.get("name") or key),
-                )
-        return None
-
     def current_state(self, key: int) -> GateState:
         if not self.connected:
             raise AccessDeviceProviderUnavailable(
@@ -734,9 +650,8 @@ class _ESPHomeDeviceSession:
                 or f"ESPHome live stream has not discovered covers for {self.device.get('name') or self.device_id}."
             )
         items: list[AccessDeviceDiscoveryItem] = []
-        for key, metadata in sorted(
-            self.cover_metadata.items(), key=lambda item: str(item[1].get("name") or item[0])
-        ):
+        for metadata in sorted(self.cover_metadata.values(), key=lambda item: item["name"]):
+            key = metadata["key"]
             record = self.states.get(key)
             item_metadata = {
                 **metadata,
@@ -748,8 +663,8 @@ class _ESPHomeDeviceSession:
                 item_metadata["state_updated_at"] = record.updated_at.isoformat()
             items.append(
                 AccessDeviceDiscoveryItem(
-                    external_id=str(metadata.get("external_id") or key),
-                    name=str(metadata.get("name") or metadata.get("object_id") or key),
+                    external_id=metadata["external_id"],
+                    name=metadata["name"],
                     kind=str(metadata.get("kind") or ACCESS_DEVICE_KIND_GATE),
                     state=record.state.value if record is not None else GateState.UNKNOWN.value,
                     metadata=item_metadata,
@@ -763,10 +678,8 @@ class _ESPHomeDeviceSession:
         action: str,
         reason: str,
         *,
-        cover: Any,
         started_at: float,
         device_resolved_at: float,
-        cover_resolution: str,
     ) -> AccessDeviceCommandResult:
         async with self.command_lock:
             if not self.connected or self.client is None:
@@ -775,7 +688,9 @@ class _ESPHomeDeviceSession:
                 )
             loop = asyncio.get_running_loop()
             live_ready_at = loop.time()
-            key = int(cover.key)
+            # The session can reconnect while this command waits for the lock.
+            cover = _resolve_cover(binding, self.cover_metadata)
+            key = cover["key"]
             try:
                 self.client.cover_command(key=key, position=1.0 if action == "open" else 0.0)
             except Exception as exc:
@@ -799,8 +714,8 @@ class _ESPHomeDeviceSession:
                     "external_id": binding.external_id,
                     "action": action,
                     "key": key,
-                    "object_id": str(getattr(cover, "object_id", "") or ""),
-                    "cover_resolution": cover_resolution,
+                    "object_id": cover["object_id"],
+                    "cover_resolution": "live_metadata",
                     "command_transport": "live_stream",
                     "timing_ms": timing_ms,
                 },
@@ -824,8 +739,8 @@ class _ESPHomeDeviceSession:
                 "device_name": str(self.device["name"]),
                 "host": str(self.device["host"]),
                 "key": key,
-                "object_id": str(getattr(cover, "object_id", "") or ""),
-                "cover_resolution": cover_resolution,
+                "object_id": cover["object_id"],
+                "cover_resolution": "live_metadata",
                 "command_transport": "live_stream",
                 "acceptance_basis": "native_api_write",
                 "live_stream_connected": True,
@@ -860,18 +775,18 @@ class _ESPHomeDeviceSession:
             )
 
     async def wait_state_after(self, key: int, *, after: float, timeout: float) -> GateState:
+        client = self.client
         record = self.states.get(key)
         if record and record.updated_monotonic >= after:
             return record.state
         event = self.state_events.setdefault(key, asyncio.Event())
         event.clear()
-        record = self.states.get(key)
-        if record and record.updated_monotonic >= after:
-            return record.state
         try:
             await asyncio.wait_for(event.wait(), timeout=timeout)
         except TimeoutError:
             pass
+        if self.client is not client:
+            return GateState.UNKNOWN
         record = self.states.get(key)
         return record.state if record and record.updated_monotonic >= after else GateState.UNKNOWN
 
@@ -894,11 +809,14 @@ class _ESPHomeDeviceSession:
                 (
                     self.cover_metadata,
                     self.entity_metadata,
-                ) = await self.provider._entity_metadata_by_key(
+                ) = await self.provider._discover_entities(
                     aio,
                     client,
                     self.device,
                 )
+                self.states.clear()
+                self.state_events.clear()
+                self.last_seen_at = None
                 self.metadata_loaded.set()
                 self.aio = aio
                 self.client = client
@@ -924,7 +842,7 @@ class _ESPHomeDeviceSession:
                     port=int(self.device.get("port") or 6053),
                     cover_count=len(self.cover_metadata),
                 )
-                client.subscribe_states(self._on_state)
+                client.subscribe_states(partial(self._on_state, client))
                 reconnect_delay = STATE_STREAM_INITIAL_RECONNECT_SECONDS
                 await stopped.wait()
                 if self.stop_event.is_set():
@@ -955,9 +873,9 @@ class _ESPHomeDeviceSession:
                     self.aio = None
                     self.connected = False
 
-    def _on_state(self, state: Any) -> None:
+    def _on_state(self, client: Any, state: Any) -> None:
         aio = self.aio
-        if aio is None:
+        if client is not self.client or not self.connected or aio is None:
             return
         key = int(getattr(state, "key", -1))
         entity_metadata = self.entity_metadata.get(key)
@@ -975,9 +893,9 @@ class _ESPHomeDeviceSession:
                 redacted=redacted,
                 state_payload=state_payload,
             )
-        if not _is_cover_state(aio, state):
+        if not entity_metadata or not _is_cover_state(aio, state):
             return
-        metadata = self.cover_metadata.get(key)
+        metadata = self.cover_metadata.get(entity_metadata.get("external_id", ""))
         if not metadata:
             return
         now = datetime.now(tz=UTC)
@@ -1143,8 +1061,8 @@ def _is_cover_state(aio: Any, state: Any) -> bool:
 def _cover_metadata_from_entity(entity: Any, device: dict[str, Any]) -> dict[str, Any]:
     key = int(entity.key)
     object_id = str(getattr(entity, "object_id", "") or "")
-    name = str(getattr(entity, "name", "") or object_id or key)
-    external_id = object_id or name or str(key)
+    name = str(getattr(entity, "name", "") or object_id)
+    external_id = object_id or name
     device_class = str(getattr(entity, "device_class", "") or "").lower()
     label = f"{name} {object_id}".lower()
     kind = (
@@ -1295,7 +1213,7 @@ def _device_log_relative_path(device_id: str) -> Path:
 
 
 def _should_capture_device_logs(
-    device: dict[str, Any], cover_metadata: dict[int, dict[str, Any]]
+    device: dict[str, Any], cover_metadata: dict[str, dict[str, Any]]
 ) -> bool:
     device_label = f"{device.get('id') or ''} {device.get('name') or ''}".lower()
     return "gate" in device_label or any(
@@ -1343,14 +1261,14 @@ def _elapsed_ms(start: float, end: float) -> float:
     return round(max(0.0, end - start) * 1000.0, 3)
 
 
-def _split_device_external_id(value: str) -> tuple[str, str]:
-    text = str(value or "").strip()
-    if ":" not in text:
-        return "", text
-    device_id, external_id = text.split(":", 1)
-    if not device_id or not external_id:
-        return "", text
-    return device_id.strip(), external_id.strip()
+def _resolve_cover(
+    binding: AccessDeviceBinding, covers: dict[str, dict[str, Any]]
+) -> dict[str, Any]:
+    device_id, external_id = binding_target(binding.external_id, binding.config)
+    cover = covers.get(external_id)
+    if cover is None or (device_id and device_id != cover["device_id"]):
+        raise AccessDeviceProviderUnavailable(f"ESPHome cover is not available: {binding.external_id}")
+    return cover
 
 
 def _safe_device_metadata(device: dict[str, Any]) -> dict[str, Any]:

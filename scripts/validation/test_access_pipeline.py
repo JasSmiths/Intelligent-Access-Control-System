@@ -605,6 +605,10 @@ async def test_gate_already_open_arrival_records_verified_no_send_receipt_and_pr
     assert child.state == "verified" and child.attempted_at is None and child.provider_receipts == []
     assert child.verification_evidence["state"] == "open"
     assert any(a.action=='gate.open.automatic' for a in await rows(AuditLog))
+    async with AsyncSessionLocal() as session:
+        detail = await activity_detail(session, event.id, admin=False)
+    gate = next(step for step in detail["activity"].steps if step.kind == "gate")
+    assert gate.tone == "confirmed" and "already open" in gate.text
 
 
 async def test_denied_schedule_never_changes_presence_or_commands(h):
@@ -663,6 +667,20 @@ async def test_unverified_arrival_reconciles_presence_without_repeating_command(
     presence, = await rows(Presence); saga, = await rows(MovementSagaRecord)
     assert presence.state==PresenceState.PRESENT and saga.presence_committed and not saga.reconciliation_required
     assert len(h.gate_calls)==1
+    child, = await rows(AccessDeviceCommandRecord)
+    assert child.state == "verified" and child.provider_receipts[-1]["state"] == "unknown"
+    async with AsyncSessionLocal() as session:
+        family = await activity_detail(session, saga.access_event_id, admin=False)
+        admin = await activity_detail(session, saga.access_event_id, admin=True)
+    assert family["outcome"] == "confirmed" and "evidence" not in family
+    for detail in (family, admin):
+        steps = {step.kind: step for step in detail["activity"].steps}
+        assert steps["gate"].tone == "information" and "later" in steps["gate"].text
+        assert "couldn’t confirm" in steps["gate"].text
+        assert "No automatic garage command" in steps["garage"].text
+        assert steps["presence"].tone == "confirmed"
+    records = {r.kind: r.value for r in admin["evidence"]}
+    assert records["gate"] == records["target"] == "accepted · observed later"
 
 
 @pytest.mark.parametrize('cancelled', [False, True])
@@ -975,8 +993,10 @@ async def test_all_simulation_scenarios_use_extracted_fakes_and_persist(h):
     assert not await rows(LprWindowMember)
 
 
-@pytest.mark.parametrize('gate_accepted,garage_allowed', [(True,True),(True,False),(False,True)])
-async def test_assigned_garage_uses_device_owner_after_verified_gate_and_schedule(h, gate_accepted, garage_allowed):
+@pytest.mark.parametrize("gate_accepted,garage_allowed,late", [
+    (True, True, False), (True, False, False), (False, True, False), (True, True, True),
+])
+async def test_assigned_garage_uses_device_owner_after_verified_gate_and_schedule(h, gate_accepted, garage_allowed, late):
     person_id, _ = await resident()
     h.gate_accepted = gate_accepted
     provider_calls = []
@@ -996,7 +1016,7 @@ async def test_assigned_garage_uses_device_owner_after_verified_gate_and_schedul
                 AccessDeviceCommandRecord.gate_command_id.is_(None)))
             assert child.state == "attempting"
         provider_calls.append((binding.external_id, action))
-        garage_state = GateState.OPENING
+        garage_state = GateState.CLOSED if late else GateState.OPENING
         return AccessDeviceCommandResult(True, garage_state, 'Synthetic garage',
             provider='home_assistant', external_id=binding.external_id, delivery=CommandDelivery.ACCEPTED)
 
@@ -1021,6 +1041,12 @@ async def test_assigned_garage_uses_device_owner_after_verified_gate_and_schedul
     direct = [row for row in await rows(AccessDeviceCommandRecord) if row.gate_command_id is None]
     assert len(direct) == int(gate_accepted)
     if direct:
+        if late:
+            assert direct[0].state == "accepted"
+            direct[0] = await AccessDeviceCommandJournal().reconcile_observation(
+                direct[0].id, binding_fingerprint=direct[0].binding_fingerprint,
+                observation={"provider": "home_assistant", "state": "open", "observed_at": datetime.now(UTC)},
+            )
         assert direct[0].state == ('verified' if garage_allowed else 'not_sent')
         assert bool(direct[0].provider_receipts) is garage_allowed
         assert direct[0].reason_code == (None if garage_allowed else "outside_schedule")
@@ -1030,7 +1056,8 @@ async def test_assigned_garage_uses_device_owner_after_verified_gate_and_schedul
         steps = {step.kind: step for step in detail["activity"].steps}
         assert steps["gate"].tone == "confirmed"
         assert ("schedule" in steps["garage"].text) is (not garage_allowed)
-        assert steps["garage"].tone == ("confirmed" if garage_allowed else "information")
+        assert steps["garage"].tone == ("confirmed" if garage_allowed and not late else "information")
+        assert ("later" in steps["garage"].text) is late
         assert any(record.id == direct[0].id for record in detail["evidence"])
         assert not [item for item in await rows(Anomaly) if item.anomaly_type.value == "operational"]
         if not garage_allowed:

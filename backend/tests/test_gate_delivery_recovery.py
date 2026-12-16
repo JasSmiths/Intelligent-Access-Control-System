@@ -119,24 +119,26 @@ async def test_esphome_exception_during_native_write_is_uncertain(monkeypatch, l
 
     device = {"id": "synthetic", "name": "Synthetic", "host": "synthetic.invalid"}
     client = SimpleNamespace(cover_command=send)
+    covers = {"gate": {"key": 12, "device_id": "synthetic", "object_id": "gate"}}
     provider = esphome_module.ESPHomeAccessDeviceProvider()
     binding = AccessDeviceBinding("esphome", "synthetic:gate", config={"key": 7})
     now = asyncio.get_running_loop().time()
     if live:
         session = esphome_module._ESPHomeDeviceSession(provider, device, asyncio.Queue())
         session.client, session.connected = client, True
+        session.cover_metadata = covers
         monkeypatch.setattr(session, "_force_disconnect", AsyncMock())
-        invocation = session.command_cover(binding, "open", "Synthetic", cover=SimpleNamespace(key=7),
-            started_at=now, device_resolved_at=now, cover_resolution="binding_config")
+        invocation = session.command_cover(binding, "open", "Synthetic",
+            started_at=now, device_resolved_at=now)
     else:
         monkeypatch.setattr(provider, "_connected_client", AsyncMock(return_value=(None, client)))
+        monkeypatch.setattr(provider, "_discover_entities", AsyncMock(return_value=(covers, {})))
         monkeypatch.setattr(esphome_module, "_disconnect", AsyncMock())
         invocation = provider._command_cover_cold(device, binding, "open", "Synthetic",
-            started_at=now, device_resolved_at=now, fallback_reason="Synthetic disconnected stream",
-            configured_cover=SimpleNamespace(key=7))
+            started_at=now, device_resolved_at=now)
     with pytest.raises(AccessDeviceCommandUncertain):
         await invocation
-    assert calls == [{"key": 7, "position": 1.0}]
+    assert calls == [{"key": 12, "position": 1.0}]
 
 
 @pytest.mark.asyncio
@@ -174,3 +176,18 @@ async def test_esphome_state_timeout_cannot_verify_with_a_pre_command_value():
     assert await session.wait_state_after(7, after=after, timeout=0) == GateState.UNKNOWN
     session.states[7].updated_monotonic = after
     assert await session.wait_state_after(7, after=after, timeout=0) == GateState.OPEN
+
+
+@pytest.mark.asyncio
+async def test_esphome_key_reused_during_confirmation_cannot_verify_an_earlier_write():
+    session = esphome_module._ESPHomeDeviceSession(esphome_module.ESPHomeAccessDeviceProvider(),
+        {"id": "synthetic", "name": "Synthetic", "host": "synthetic.invalid"}, asyncio.Queue())
+    session.client = object()
+    now = asyncio.get_running_loop().time()
+    sample = asyncio.create_task(session.wait_state_after(7, after=now, timeout=1))
+    await asyncio.sleep(0)
+    session.client = object()
+    session.states[7] = esphome_module._ESPHomeStateRecord(
+        GateState.OPEN, "open", datetime.now(tz=UTC), now)
+    session.state_events[7].set()
+    assert await sample == GateState.UNKNOWN

@@ -78,13 +78,24 @@ def _esphome_endpoints(settings: BindingSettings) -> list[dict[str, Any]]:
     ]
 
 
+def binding_target(external_id: str, config: dict[str, Any]) -> tuple[str, str]:
+    """The saved controller and cover identify the target across firmware updates."""
+    device_id = str(config.get("device_id") or "").strip()
+    prefix, separator, cover = external_id.partition(":")
+    if not separator:
+        return device_id, external_id.strip()
+    if device_id and device_id != prefix:
+        return device_id, ""
+    return prefix, cover.strip()
+
+
 def _esphome_configured(
     external_id: str, config: dict[str, Any], settings: BindingSettings
 ) -> bool:
     devices = _esphome_endpoints(settings)
-    device_id = str(config.get("device_id") or "").strip()
-    if not device_id and ":" in external_id:
-        device_id = external_id.split(":", 1)[0]
+    device_id, cover = binding_target(external_id, config)
+    if not cover:
+        return False
     if device_id:
         return any(str(item.get("id")) == device_id for item in devices)
     return len(devices) == 1
@@ -93,7 +104,7 @@ def _esphome_configured(
 def _esphome_identity(
     external_id: str, config: dict[str, Any], settings: BindingSettings
 ) -> list[Any]:
-    device_id = config.get("device_id") or external_id.split(":", 1)[0]
+    device_id, cover = binding_target(external_id, config)
     devices = _esphome_endpoints(settings)
     endpoint = next((item for item in devices if str(item.get("id")) == str(device_id)), None)
     if endpoint is None and len(devices) == 1:
@@ -101,7 +112,7 @@ def _esphome_identity(
     return [
         endpoint.get("host") if endpoint else device_id,
         endpoint.get("port", 6053) if endpoint else 6053,
-        config.get("key") or external_id.split(":", 1)[-1],
+        cover,
     ]
 
 

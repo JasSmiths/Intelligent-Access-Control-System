@@ -65,6 +65,17 @@ def test_identity_single_device_fallback_is_not_commandability_authority():
     assert not policy.configured(binding.external_id, binding.config, enabled=True, settings=settings)
 
 
+def test_duplicate_target_detection_survives_esphome_key_changes():
+    owner = AccessDeviceConfiguration()
+    settings = config()
+    def identity(cover, key):
+        binding = AccessDeviceBinding("esphome", f"esp-a:{cover}", config={"key": key})
+        return owner.binding_identity(binding, settings)
+
+    assert identity("gate", 7) == identity("gate", 9)
+    assert identity("gate", 7) != identity("garage", 7)
+
+
 def test_vendor_configuration_metadata_and_existing_coercion_are_preserved():
     value = {"device_id": " esp-a ", "future_vendor_metadata": {"ordered": ["z", "a"], "flag": None}}
     before = copy.deepcopy(value)
