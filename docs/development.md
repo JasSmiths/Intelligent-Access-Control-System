@@ -238,8 +238,9 @@ services and timeouts. ESPHome resolves to 46.30.1 on the container platform;
 the lock retains 45.6.2 on Intel macOS because newer ESPHome releases cap
 `cryptography` below the reviewed application version on that platform.
 Python Playwright 1.65.2 renders report PDFs with its bundled Chromium.
-JavaScript Playwright 1.65.1 uses its own matching Chromium and WebKit for browser tests. The November UniFi refresh pins `uiprotect==25.5.0`,
-Pydantic 2.14.4 and platformdirs 4.14.7. The adapter reads the public camera
+JavaScript Playwright 1.65.1 uses its own matching Chromium and WebKit for browser tests.
+The UniFi integration uses `uiprotect==25.8.3`, Pydantic 2.14.4 and
+platformdirs 4.14.7. The adapter reads the public camera
 capabilities and retains the private fields used by zone matching and LPR evidence.
 See the
 [SDK integration contract](integrations.md#unifi-protect-sdk-contract).

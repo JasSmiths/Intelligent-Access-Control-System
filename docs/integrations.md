@@ -577,8 +577,8 @@ migration, enabling credentials and live provider tests require separate authori
 
 ## UniFi Protect SDK contract
 
-The locked SDK is `uiprotect==25.5.0`, whose supported console requirement is
-[UniFi Protect 7.2+](https://github.com/uilibs/uiprotect/tree/v25.5.0#requirements). IACS retains
+The locked SDK, `uiprotect==25.8.3`, requires
+[UniFi Protect 7.2+](https://github.com/uilibs/uiprotect/tree/v25.8.3#requirements). IACS retains
 local username/password and Integration API key credentials for its private
 bootstrap/media and public event/device channels. An upgrade does not enable
 new hardware actions or replay historical detections.
