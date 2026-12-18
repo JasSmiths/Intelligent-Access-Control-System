@@ -336,18 +336,20 @@ async def activity_detail(
     attempt = await _recovery(session, event_id, _identity(row["original_event"]))
     subject = (attempt.owner_name if attempt else row["person_name"]) or event["visitor_name"] or event["registration_number"]
     denied, departure = event["decision"] == "denied", event["direction"] == "exit"
+    manual = event["outcome"] == VisitOutcome.HISTORICAL and event["source"] == "operator_reported_backfill"
+    history_label = "Manual" if manual else "Historical"
     title = {
         VisitOutcome.DENIED: "· Access denied",
         VisitOutcome.DEPARTURE: "departed",
         VisitOutcome.EXTERNAL: "· External departure" if departure else "· External admission",
-        VisitOutcome.HISTORICAL: "· Historical departure" if departure else "· Historical arrival",
+        VisitOutcome.HISTORICAL: f"· {history_label} {'departure' if departure else 'arrival'}",
         VisitOutcome.CONFIRMED: "arrived",
         VisitOutcome.FAILED: "· Entry failed",
         VisitOutcome.PENDING: "· Awaiting confirmation",
         VisitOutcome.SUPPRESSED: "· Suppressed",
         VisitOutcome.UNKNOWN: "· Outcome uncertain",
     }[event["outcome"]]
-    summary = ActivitySummary(title=f"{subject} {title}", steps=[_recognition(event, row)])
+    summary = ActivitySummary(title=f"{subject} {title}", steps=[] if manual else [_recognition(event, row)])
     steps = summary.steps
     detail: ActivityDetail = {**event, "activity": summary}
     links = _Evidence()
@@ -369,7 +371,8 @@ async def activity_detail(
         if attempt.recovery_event_id in (None, event_id):
             links.notices.add(uuid.uuid5(attempt.id, "resident-apology"))
     if event["outcome"] == VisitOutcome.HISTORICAL:
-        steps.append(ActivityStep(kind="access", text="Recovered from camera history. No device command was issued."))
+        origin = "Recorded manually" if manual else "Recovered from camera history"
+        steps.append(ActivityStep(kind="access", text=f"{origin}. No device command was issued."))
     elif event["outcome"] == VisitOutcome.EXTERNAL:
         steps.append(ActivityStep(kind="access", text="This departure was linked to an external admission."
             if departure else "The gate was opened outside IACS. No automatic command was issued."))

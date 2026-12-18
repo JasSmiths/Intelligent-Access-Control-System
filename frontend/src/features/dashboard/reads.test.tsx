@@ -3,6 +3,7 @@ import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { AccessEvent, RealtimeMessage } from "../../api/types";
 import { createReadSignals, ReadSignalsContext } from "../../lib/readSignals";
+import { getDashboardEvents } from "./model";
 import { useDashboardReads } from "./reads";
 
 function event(revision: number, id = "event"): AccessEvent {
@@ -36,6 +37,13 @@ function expectDashboardRequests(request: ReturnType<typeof fetches>) {
   ]);
 }
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.useRealTimers(); });
+
+it("shows manual records separately from camera reads in recent activity", () => {
+  const manual: AccessEvent = { ...event(1), source: "operator_reported_backfill", outcome: "historical" };
+  const rows = getDashboardEvents([manual, event(2)], [], []);
+  expect(rows[0].subtitle).toContain("Manual");
+  expect(rows[1].subtitle).toContain("LPR");
+});
 
 it("refreshes today’s summaries once at site midnight without reloading activity", async () => {
   const request = fetches(async () => [], "Europe/London");

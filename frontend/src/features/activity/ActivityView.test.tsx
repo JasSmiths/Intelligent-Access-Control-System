@@ -58,6 +58,21 @@ it("uses the recorded outcome and only counts open issues, even on completed mov
   expect(fetcher.mock.calls.every(([path]) => path.startsWith("/api/v1/events/history?"))).toBe(true);
 });
 
+it.each(["entry", "exit"])("distinguishes a manually recorded %s from camera history", async (direction) => {
+  const manual = { ...event("1", "MANUAL1"), direction, source: "operator_reported_backfill", outcome: "historical" };
+  const camera = { ...manual, id: "2", registration_number: "CAMERA2", source: "unifi_protect_restart_backfill" };
+  vi.stubGlobal("fetch", async (path: string) => Response.json(path.includes("history") ?
+    { items: [manual, camera], next_cursor: null } : manual));
+  render(<ActivityView search="?event=1" navigate={vi.fn()} user={{ role: "admin" } as UserAccount} />);
+  const row = await screen.findByRole("button", { name: /MANUAL1/ });
+  expect(row).toHaveTextContent(direction === "entry" ? "Arrival" : "Departure");
+  expect(row).toHaveTextContent("Manual");
+  expect(screen.getByRole("button", { name: /CAMERA2/ })).toHaveTextContent("Historical");
+  (await screen.findByText("Technical evidence")).click();
+  expect(await screen.findByText(manual.source)).toBeInTheDocument();
+  expect(screen.queryByText(/confidence/)).toBeNull();
+});
+
 it("discards Admin evidence if the role changes while the same visit is open", async () => {
   const item = event("1", "EXAMPLE");
   const fetcher = vi.fn(async (path: string) => Response.json(path.includes("history") ? { items: [], next_cursor: null } :

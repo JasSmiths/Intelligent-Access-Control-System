@@ -267,6 +267,9 @@ prove admission. A denial stays a denial. Confirmation needs verified admission
 with retained evidence. Ambiguous links remain uncertain. The event page selects
 IDs before reading the linked journals and both total and open alert counts.
 A successful visit can still have an outstanding problem.
+Manual arrivals and departures keep the historical outcome. The recorded
+`operator_reported_backfill` source distinguishes them from camera recovery,
+even when an older entry lacks a direction explanation.
 
 The [detail response](../backend/app/services/access/activity.py) at
 `GET /api/v1/events/{event_id}` follows stored event, movement, recovery,

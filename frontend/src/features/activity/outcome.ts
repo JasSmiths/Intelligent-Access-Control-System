@@ -1,5 +1,9 @@
-import type { VisitOutcome } from "../../api/types";
+import type { AccessEvent, VisitOutcome } from "../../api/types";
 import type { BadgeTone } from "../../ui/primitives";
+
+export function isManualVisit(item: Pick<AccessEvent, "source" | "outcome">) {
+  return item.outcome === "historical" && item.source === "operator_reported_backfill";
+}
 
 export const outcomes = {
   confirmed: { compact: "IN", label: "Arrival confirmed", tone: "green" },

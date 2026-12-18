@@ -3,7 +3,7 @@ import React from "react";
 import { createPortal } from "react-dom";
 import { activityApi, type Movement, type Visit } from "../../api/activity";
 import { notificationRunReceiptUrl } from "../../api/workflows";
-import { outcomes } from "./outcome";
+import { isManualVisit, outcomes } from "./outcome";
 import { isAbortError } from "../../api/client";
 import { isRecord, titleCase } from "../../lib/format";
 import { useCoordinatedRead } from "../../lib/useCoordinatedRead";
@@ -131,7 +131,7 @@ function Evidence({ visit, movement, open, afterFlag }: {
     finally { setPending(false); }
   }
   return <>
-    {visit && <p>{visit.source} · {Math.round(visit.confidence * 100)}% confidence<br /><code>{visit.id}</code></p>}
+    {visit && <p>{visit.source}{!isManualVisit(visit) && ` · ${Math.round(visit.confidence * 100)}% confidence`}<br /><code>{visit.id}</code></p>}
     {visit?.evidence?.map((record) => {
       const receipt = record.kind === "gate" || record.kind === "garage" || record.kind === "target";
       const href = receipt

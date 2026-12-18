@@ -3,7 +3,7 @@ import type React from "react";
 import type { AccessEvent, AlertSeverity, Anomaly, ExpectedPresencePerson, HomeAssistantManagedCover, Person, Presence, Vehicle } from "../../api/types";
 import type { BadgeTone } from "../../ui/primitives";
 import { alertTypeLabel, visitorEventDisplayName } from "../../lib/format";
-import { outcomes } from "../activity/outcome";
+import { isManualVisit, outcomes } from "../activity/outcome";
 import { mediaSource } from "../../lib/media";
 import type { DashboardCommand, DoorCommandAction } from "./types";
 
@@ -136,12 +136,13 @@ export function getDashboardEvents(events: AccessEvent[], vehicles: Vehicle[], p
     const ownerFirstName = owner?.first_name || vehicle?.owner?.split(" ")[0] || "";
     const visitorName = visitorEventDisplayName(event);
     const status = outcomes[event.outcome] ?? outcomes.unknown;
+    const source = isManualVisit(event) ? "Manual" : event.visitor_pass_id ? "Visitor Pass" : "LPR";
 
     return {
       id: event.id,
       time: formatTime(event.occurred_at),
       label: visitorName || ownerFirstName || "Unknown",
-      subtitle: `${event.registration_number}  •  ${event.visitor_pass_id ? "Visitor Pass" : "LPR"}`,
+      subtitle: `${event.registration_number}  •  ${source}`,
       snapshot_url: event.snapshot_url,
       snapshotLabel: `Snapshot for ${visitorName || ownerFirstName || event.registration_number}`,
       status: status.compact,

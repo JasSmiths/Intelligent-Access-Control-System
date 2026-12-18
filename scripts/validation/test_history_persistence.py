@@ -654,6 +654,42 @@ async def test_formatted_registration_search_and_literal_wildcards(monkeypatch):
             ):
                 assert [item["registration_number"] for item in items] == ["AB12 CDE"]
 
+@pytest.mark.parametrize("direction,source,label", [
+    (AccessDirection.ENTRY, "operator_reported_backfill", "Manual arrival"),
+    (AccessDirection.EXIT, "operator_reported_backfill", "Manual departure"),
+    (AccessDirection.ENTRY, "unifi_protect_restart_backfill", "Historical arrival"),
+    (AccessDirection.EXIT, "unifi_protect_lpr_reconciliation", "Historical departure"),
+])
+async def test_activity_describes_how_history_was_recorded(direction, source, label):
+    from app.models import Person, Vehicle
+    from app.services.access.activity import activity_detail
+
+    async with AsyncSessionLocal() as session:
+        person = Person(display_name="Alex")
+        vehicle = Vehicle(registration_number="SYNTH01", owner=person)
+        session.add(vehicle)
+        await session.flush()
+        event = AccessEvent(registration_number=vehicle.registration_number, person_id=person.id, vehicle_id=vehicle.id,
+            source=source, occurred_at=datetime.now(UTC), direction=direction, decision=AccessDecision.GRANTED, confidence=0)
+        session.add(MovementSagaRecord(access_event=event, source=source, idempotency_key=str(uuid4()),
+            occurred_at=event.occurred_at, direction=direction, decision=event.decision, state=MovementSagaState.COMPLETED,
+            registration_number=event.registration_number, admission_status="historical", presence_committed=True))
+        await session.flush()
+        for admin in (False, True):
+            detail = await activity_detail(session, event.id, admin=admin)
+            assert detail["outcome"] == "historical" and ("evidence" in detail) == admin
+            story = detail["activity"]
+            assert story.title == f"Alex · {label}"
+            texts = [step.text for step in story.steps]
+            where = "inside" if direction == AccessDirection.ENTRY else "away"
+            assert f"Presence was updated to {where}." in texts
+            if label.startswith("Manual"):
+                assert "Recorded manually. No device command was issued." in texts
+                assert not any("camera" in text.lower() for text in texts)
+            else:
+                assert "Recovered from camera history. No device command was issued." in texts
+
+
 async def test_missing_or_contradictory_records_never_claim_a_verified_arrival(monkeypatch):
     from app.services.access.activity import activity_detail
 

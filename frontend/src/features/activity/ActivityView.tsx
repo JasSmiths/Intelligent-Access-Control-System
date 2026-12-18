@@ -8,7 +8,7 @@ import { HistoryPagination } from "../../ui/HistoryPagination";
 import { DateInput, Badge, EmptyState, ErrorState, LoadingState, Toolbar } from "../../ui/primitives";
 import { RecoveryAttempts } from "../missedExitRecovery/RecoveryAttempts";
 import { ActivityDetail } from "./ActivityDetail";
-import { outcomes } from "./outcome";
+import { isManualVisit, outcomes } from "./outcome";
 import "./activity.css";
 
 const visits = [
@@ -130,7 +130,7 @@ function VisitRow({ item, onClick }: { item: AccessEvent | Movement; onClick: ()
       {!movement && item.snapshot_url && <Camera size={15} aria-label="Snapshot available" />}
       {!movement && item.open_anomaly_count > 0 && <Badge tone="amber">{item.open_anomaly_count} {item.open_anomaly_count === 1 ? "alert" : "alerts"}</Badge>}
       {movement && item.reconciliation_required && <Badge tone="amber">Needs review</Badge>}
-      <Badge tone={status.tone}>{status.label}</Badge>
+      <Badge tone={status.tone}>{isManualVisit(item) ? "Manual" : status.label}</Badge>
     </span>
     <ChevronRight size={17} aria-hidden />
   </button>;
