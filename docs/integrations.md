@@ -247,14 +247,19 @@ can prompt **one** more track check. The full plate must agree with the hint.
 Repeated messages never count as camera frames. Each check must establish
 the complete sequence on its own. Conflicting extensions are ambiguous.
 
-All track reads share the original 650 ms budget. IACS listens only while
-handling that webhook, within the original quiet period and at most 2.5 seconds
-from capture. Only an idle worker with connected listeners can spend the
-remaining quiet time waiting. New work, an earlier deadline or a disconnect
-ends that wait. No database session stays open during the wait or provider
-calls. Each track is limited to 512 rows. Missing, invalid or late evidence
-leaves the original read in place. A stream message alone cannot start a
-visit, reopen a decision or trigger historical processing.
+The original prefix and two distinct full readings must fall within 2.5
+seconds either side of capture. Later repetitions of the same plate are
+harmless. Conflicts anywhere in the track still block correction. Each track
+is limited to 512 rows.
+
+All track reads share 650 ms of provider time. An idle worker with connected
+listeners can wait for an update during the quiet period, up to 2.5 seconds
+from capture. Only an unresolved prefix of a longer directory registration
+can wait until the configured debounce maximum, capped at six seconds from
+capture. An indexed lookup determines whether to wait. Only the full camera
+reading can identify the vehicle. New work, an earlier deadline or a disconnect
+ends the wait. No database session stays open during the wait or provider calls.
+The stream cannot start a visit or reopen a decision.
 
 Admins can compare sources at `GET /api/v1/diagnostics/lpr-timing`. The
 `limit` controls the detail rows. The comparison uses the current in-memory
@@ -369,6 +374,16 @@ operator-reported exit for this resident and vehicle counts when its completed
 historical saga committed presence and its separate successful operator audit
 identifies that event. A newer live movement takes precedence. Historical repair
 itself sends no hardware commands.
+
+If Protect confirms a partial plate after a denial, [historical recovery](../backend/app/services/restart_backfill.py)
+can attach the full registration to the original open alert. It requires the
+same camera and event, the live frame rule, a single unconfirmed webhook and
+one active vehicle and owner. The original denial remains intact. A still-present
+resident, an open gate at capture and a permitted schedule allow a linked
+historical departure. The same transaction resolves that alert and records
+the audit. The exit counts on the next return while it owns presence. Other
+cases stay open for review. Late identification alone cannot admit anyone,
+consume a visitor pass, trigger hardware or resend a notification.
 
 For automatic missed-exit recovery, the last observed GPS fix in a qualifying
 journey can be timestamped from five minutes before plate capture through two

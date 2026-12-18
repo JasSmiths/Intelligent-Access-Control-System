@@ -23,6 +23,7 @@ from app.services.access.evidence import AccessEvidenceResolver
 from app.services.access.reads import GATE_OBSERVATION_PAYLOAD_KEY
 from app.services.access_events import AccessEventService
 from app.services.auth import _encode_jwt, authenticate_token, serialize_user
+from app.services.resident_recovery import has_conflict
 from app.services.directory.reads import list_people
 from app.services.settings import DEFAULT_DYNAMIC_SETTINGS, runtime_config_from_values
 from scripts.benchmarks.evidence import plan_nodes, write_evidence
@@ -119,6 +120,7 @@ async def test_same_plate_confirmed_directly_and_after_stream_update(isolated_re
     from functools import partial
     from test_access_pipeline import SyntheticPlateTrack
     from app.services.access.plate_correction import correct_unmatched_plate
+    from app.services.access.plate_matching import has_plate_extension
     from app.services.access.reads import KNOWN_VEHICLE_PLATE_MATCH_PAYLOAD_KEY
     from app.services.durable_work import WorkWake
 
@@ -155,6 +157,18 @@ async def test_same_plate_confirmed_directly_and_after_stream_update(isolated_re
             "measurements": measurements, "track_requests": 1 + assisted, "query_plans": await plans(queries),
         }
     assert samples["direct"]["measurements"]["output"] == samples["assisted"]["measurements"]["output"]
+    for prefix, expected in (("SYN", True), ("XYZ", False)):
+        async def check_prefix():
+            async with AsyncSessionLocal() as session:
+                return await has_plate_extension(session, prefix)
+        measurements, queries = await measure(check_prefix)
+        assert measurements["output"] is expected and len(queries) == 1
+        query, = await plans(queries)
+        if size == 2000:
+            for plan in ("actual_plan", "generic_plan"):
+                assert any(n.get("Index Name") == "ix_vehicles_normalized_plate" and n["Actual Rows"] <= 1
+                           for n in plan_nodes(query[plan]))
+        samples[prefix] = {"measurements": measurements, "query_plan": query}
     write_evidence(tmp_path / f"plate-assist-{size}.json", {"vehicles": size, **samples})
 
 
@@ -213,6 +227,10 @@ async def test_access_auth_and_matching_workload(isolated_resources, tmp_path, s
         async with AsyncSessionLocal() as session:
             row = await latest_confirmed_movement(session, person=people[0], vehicle=vehicles[0], before=NOW)
             return {"id": str(row.id), "direction": row.direction.value, **materialization(session)}
+    async def return_check():
+        async with AsyncSessionLocal() as session:
+            state = await resolver._presence_state_for_person(session, people[0])
+            return await has_conflict(session, people[0], vehicles[0], NOW, presence=state)
     async def matching(plate):
         return {"match": await worker._known_vehicle_match((plate,), runtime.lpr_similarity_threshold)}
     async def ui_read():
@@ -224,7 +242,7 @@ async def test_access_auth_and_matching_workload(isolated_resources, tmp_path, s
     operations = {"known_photo_identity": lambda: lookup(), "historical_identity": historical_lookup, "unknown_identity": lambda: lookup("ZZZZZZZ"),
         "no_camera_open_probe": lambda: probe("open"), "no_camera_closed_absent_probe": lambda: probe("closed"),
         "authentication": authentication, "middleware_authentication": middleware_authentication, "live_predecessor_person_or_vehicle": predecessor,
-        "exact_matching": lambda: matching(known), "unknown_fuzzy_matching": lambda: matching("ZZZZZZZ"),
+        "return_check": return_check, "exact_matching": lambda: matching(known), "unknown_fuzzy_matching": lambda: matching("ZZZZZZZ"),
         "ocr_fuzzy_matching": lambda: matching("A00000Z"), "concurrent_ui_reads": concurrent_ui}
     measurements, query_plans = {}, {}
     for name, operation in operations.items():
@@ -245,7 +263,9 @@ async def test_access_auth_and_matching_workload(isolated_resources, tmp_path, s
                 assert output["match"]["registration_number"] == known and len(returned) < size
         if name == "historical_identity":
             assert measurements[name]["output"] == measurements["known_photo_identity"]["output"]
-        if name in {"known_photo_identity", "historical_identity", "live_predecessor_person_or_vehicle", "exact_matching", "unknown_fuzzy_matching", "ocr_fuzzy_matching"}:
+        if name == "return_check":
+            assert measurements[name]["output"] is False and len(queries) == 2
+        if name in {"known_photo_identity", "historical_identity", "live_predecessor_person_or_vehicle", "return_check", "exact_matching", "unknown_fuzzy_matching", "ocr_fuzzy_matching"}:
             query_plans[name] = await plans(queries)
     artifact = Path(tmp_path)/f"access-efficiency-{size}.json"
     write_evidence(artifact, {"dataset": {"people": size//2, "vehicles": size, "events": size, "photo_scalar_bytes_each": len(BLOB.encode())},

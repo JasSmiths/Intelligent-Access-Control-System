@@ -58,7 +58,8 @@ class FakePresenceSession:
     def __init__(self, state: PresenceState | None = None) -> None:
         self._state = state
 
-    async def get(self, _model, _person_id):
+    async def get(self, _model, _person_id, *, populate_existing=False):
+        assert populate_existing
         if not self._state:
             return None
         return SimpleNamespace(state=self._state)

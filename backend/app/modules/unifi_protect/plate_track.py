@@ -30,6 +30,16 @@ class PlateTrackRequest:
     event_id: str
     camera_id: str
 
+    def valid(self) -> bool:
+        return all(isinstance(value, str) and _PROTECT_ID.fullmatch(value)
+                   for value in (self.event_id, self.camera_id))
+
+    def matches(self, event: Any) -> bool:
+        camera = getattr(event, "camera", None)
+        return (getattr(event, "id", None) == self.event_id
+                and getattr(event, "camera_id", None) == self.camera_id
+                and (camera is None or getattr(camera, "id", None) == self.camera_id))
+
 
 @dataclass(frozen=True, slots=True)
 class PlateFrame:
@@ -60,7 +70,7 @@ def _identity_matches(data: dict[str, Any], request: PlateTrackRequest) -> bool:
     return _camera_matches(data, request.camera_id)
 
 
-def _frames(track: object, request: PlateTrackRequest) -> tuple[PlateFrame, ...]:
+def plate_frames_from_track(track: object, request: PlateTrackRequest) -> tuple[PlateFrame, ...]:
     if not isinstance(track, dict) or not _identity_matches(track, request):
         return ()
     rows = track.get("payload")
@@ -95,18 +105,9 @@ async def read_plate_frames(
     api: Any, request: PlateTrackRequest, *, deadline: float
 ) -> tuple[PlateFrame, ...]:
     """Return every OCR frame, including repeated text, for the verified event."""
-    for identity in (request.event_id, request.camera_id):
-        if not isinstance(identity, str) or not _PROTECT_ID.fullmatch(identity):
-            return ()
+    if not request.valid():
+        return ()
     event = await get_event_by_id(api, request.event_id)
-    if (
-        getattr(event, "id", None) != request.event_id
-        or getattr(event, "camera_id", None) != request.camera_id
-    ):
+    if not request.matches(event) or asyncio.get_running_loop().time() >= deadline:
         return ()
-    camera = getattr(event, "camera", None)
-    if camera is not None and getattr(camera, "id", None) != request.camera_id:
-        return ()
-    if asyncio.get_running_loop().time() >= deadline:
-        return ()
-    return _frames(await get_unifi_protect_track(api, request.event_id), request)
+    return plate_frames_from_track(await get_unifi_protect_track(api, request.event_id), request)

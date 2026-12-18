@@ -283,7 +283,9 @@ class AccessEvidenceResolver:
             observation_state = coerce_gate_state(gate_observation_from_read(direction_read).get("state"))
             relevant_conflict = self._movement_direction_fsm.recovery_conflict_is_relevant(
                 observation_state, candidate_presence, explicit_direction_from_read(direction_read))
-            if relevant_conflict and await has_conflict(session, person, vehicle, read.captured_at):
+            if relevant_conflict and await has_conflict(
+                session, person, vehicle, read.captured_at, presence=candidate_presence,
+            ):
                 safety_block = await blockers(session)
                 if not safety_block and await gate_moved_since(session, runtime.gate_admission_device_key,
                                                               min(read.captured_at, direction_read.captured_at)):
@@ -567,7 +569,7 @@ class AccessEvidenceResolver:
         session: AsyncSession,
         person: Person,
     ) -> PresenceState | None:
-        presence = await session.get(Presence, person.id)
+        presence = await session.get(Presence, person.id, populate_existing=True)
         return presence.state if presence else None
 
     def _previous_event_match_scope(

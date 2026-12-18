@@ -700,8 +700,9 @@ At both directory sizes the [access workload](../scripts/validation/test_access_
 also compares the same registration confirmed immediately and after a synthetic
 WebSocket update. The `plate-assist-*.json` files retain matching outputs,
 track request counts, SQL plans, timing samples and peak Python allocations.
-The assisted case includes the worker readiness check and a fresh check for
-a plate-specific pass. The fixture measures local work only. Use the Admin
+The assisted case includes a fresh check for a plate-specific pass. The
+fixture also checks the indexed prefix lookup with and without a possible
+extension, using actual and generic plans. It measures local work only. Use the Admin
 timing report for actual camera and network delays.
 
 Run these benchmarks only in disposable, network-isolated PostgreSQL namespaces

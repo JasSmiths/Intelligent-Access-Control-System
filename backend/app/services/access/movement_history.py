@@ -1,13 +1,15 @@
-"""Bounded direction history for one live decision, including audited operator exits."""
+"""Bounded direction history for one live decision, including audited exits."""
 from datetime import datetime
 
 from sqlalchemy import String, cast, literal_column, select, union_all
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import load_only
 
-from app.models import AccessEvent, AuditLog, MovementSagaRecord, Person, Vehicle
+from app.models import AccessEvent, AuditLog, MovementSagaRecord, Person, Presence, Vehicle
 from app.models.core import LIVE_ACCESS_EVENT_PREDICATE
 from app.models.enums import MovementSagaState
+
+PLATE_CORRECTION_ACTION = "access_event.protect_plate_corrected"
 
 
 async def latest_confirmed_movement(
@@ -35,23 +37,31 @@ async def latest_confirmed_movement(
         branches.append(live.where(AccessEvent.vehicle_id == vehicle.id).order_by(*order).limit(1))
         if person and getattr(person, "id", None):
             # External observations can carry arbitrary source and JSON. Only a
-            # committed historical movement with its separate operator audit counts.
+            # committed historical movement with its separate matching audit counts.
             audit = select(AuditLog.id).where(
                 AuditLog.target_entity == "AccessEvent", AuditLog.target_id == cast(AccessEvent.id, String),
-                AuditLog.category == "access_presence", AuditLog.action == "access_event.operator_reported_exit",
-                AuditLog.outcome == "success",
-            ).exists()
+                AuditLog.category == "access_presence", AuditLog.outcome == "success",
+            )
             committed = select(MovementSagaRecord.id).where(
                 MovementSagaRecord.access_event_id == AccessEvent.id,
                 MovementSagaRecord.state == MovementSagaState.COMPLETED,
                 MovementSagaRecord.admission_status == "historical", MovementSagaRecord.presence_committed.is_(True),
                 MovementSagaRecord.gate_command_required.is_(False),
             ).exists()
-            branches.append(base.where(
+            historical = base.where(
                 AccessEvent.vehicle_id == vehicle.id, AccessEvent.person_id == person.id,
-                AccessEvent.direction == literal_column("'EXIT'"),
-                AccessEvent.source == literal_column("'operator_reported_backfill'"), audit, committed,
+                AccessEvent.direction == literal_column("'EXIT'"), committed,
+            )
+            branches.append(historical.where(
+                AccessEvent.source == literal_column("'operator_reported_backfill'"),
+                audit.where(AuditLog.action == "access_event.operator_reported_exit").exists(),
             ).order_by(*order).limit(1))
+            # A corrected departure only supersedes the old entry while it owns
+            # presence. Seek that one event without searching backfill history.
+            branches.append(historical.where(
+                AccessEvent.id == select(Presence.last_event_id).where(Presence.person_id == person.id).scalar_subquery(),
+                audit.where(AuditLog.action == PLATE_CORRECTION_ACTION).exists(),
+            ))
     if not branches:
         return None
     candidates = (union_all(*branches) if len(branches) > 1 else branches[0]).subquery()

@@ -1,4 +1,4 @@
-"""Corroborate an unmatched, live Alarm Manager prefix before window classification."""
+"""One frame rule for live and historical Alarm Manager prefix corrections."""
 
 import asyncio
 from collections.abc import Awaitable, Callable
@@ -13,17 +13,17 @@ from app.modules.lpr.ubiquiti import single_plate_event
 from app.modules.unifi_protect.plate_track import PlateFrame, PlateTrackRequest
 from app.services.access.completion_database import access_session
 from app.services.access.pipeline_contracts import PlateCheck
-from app.services.access.plate_matching import PlateMatch, exact_plate_match
+from app.services.access.plate_matching import PlateMatch, exact_plate_match, has_plate_extension
 from app.services.access.reads import KNOWN_VEHICLE_PLATE_MATCH_PAYLOAD_KEY
 from app.services.settings import RuntimeConfig
 from app.services.unifi_protect_contracts import PlateUpdate
 from app.services.visitor_passes import get_visitor_pass_service
 
-# All provider work shares one budget. Only idle, interruptible time in
-# the original quiet period can be used to listen for a better reading.
+# Listening is interruptible. It never replenishes the shared provider budget.
 PROBE_BUDGET_SECONDS = 0.65
 RECHECK_SECONDS = 0.25
 MAX_FRAME_AGE_MS = 2500
+MAX_PREFIX_WAIT_SECONDS = 6.0
 
 
 class PlateTracks(Protocol):
@@ -40,17 +40,21 @@ class PlateTracks(Protocol):
 class TrackMatch:
     plate: str | None  # A conflicting track is ambiguous, including for generic passes.
     frame_count: int
+    prefix: str = ""
+    first_ms: int = 0
+    confirmed_ms: int = 0
+
+    def fits(self, captured_ms: int) -> bool:
+        return (captured_ms - MAX_FRAME_AGE_MS <= self.first_ms
+                < self.confirmed_ms <= captured_ms + MAX_FRAME_AGE_MS)
 
 
 def track_match(
-    prefix: str, frames: tuple[PlateFrame, ...], *, captured_ms: int, now_ms: int,
+    prefix: str, frames: tuple[PlateFrame, ...], *, captured_ms: int | None, now_ms: int,
     previous: frozenset[str] = frozenset(),
 ) -> TrackMatch | None:
     """Require the original OCR, followed by the same extension on distinct frames."""
-    latest_ms = min(now_ms, captured_ms + MAX_FRAME_AGE_MS)
-    if not frames or any(
-        not captured_ms - MAX_FRAME_AGE_MS <= frame.timestamp_ms <= latest_ms for frame in frames
-    ):
+    if not frames or any(frame.timestamp_ms > now_ms for frame in frames):
         return None
     original = {frame.timestamp_ms for frame in frames if frame.plate == prefix}
     if not original:
@@ -61,10 +65,16 @@ def track_match(
     if len(other | previous) != 1:
         return TrackMatch(None, 0)
     full = next(iter(other))
-    times = {frame.timestamp_ms for frame in frames if frame.plate == full}
-    if not full.startswith(prefix) or min(times) <= max(original):
+    times = sorted({frame.timestamp_ms for frame in frames if frame.plate == full})
+    if not full.startswith(prefix) or times[0] <= max(original):
         return TrackMatch(None, 0)
-    return TrackMatch(full, len(times)) if len(times) >= 2 else None
+    if len(times) < 2:
+        return None
+    # The prefix and two votes must be timely. Later frames still veto a
+    # contradiction. Discovery checks the bounds against the original webhook
+    # when it joins the saved candidate to that decision.
+    match = TrackMatch(full, len(times), prefix, min(original), times[1])
+    return match if captured_ms is None or match.fits(captured_ms) else None
 
 
 async def _probe(
@@ -110,8 +120,8 @@ async def correct_unmatched_plate(
         return read, None
     loop = asyncio.get_running_loop()
     now = loop.time()
-    quiet_end = now + min(quiet, MAX_FRAME_AGE_MS / 1000) - age
-    deadline = now + min(PROBE_BUDGET_SECONDS, quiet - age)
+    listen_until = now + min(quiet, MAX_FRAME_AGE_MS / 1000) - age
+    deadline = min(now + PROBE_BUDGET_SECONDS, listen_until)
     async with access_session(AsyncSessionLocal) as session:
         if await get_visitor_pass_service().has_specific_match(
             session, occurred_at=read.captured_at, registration_number=read.registration_number,
@@ -122,14 +132,19 @@ async def correct_unmatched_plate(
     previous: set[str] = set()
     with tracks.watch_plate(request, read.registration_number, wake) as update:
         evidence = await _probe(tracks, request, read, deadline, previous)
-        deadline = min(deadline, quiet_end)
         if (evidence is None and update and not update.plate and update.stamp.current()
                 and loop.time() < deadline):
             remaining = deadline - loop.time()
-            await wait_if_idle(quiet_end)
-            deadline = min(quiet_end, loop.time() + remaining)
+            limit = now + min(runtime.lpr_debounce_max_seconds, MAX_PREFIX_WAIT_SECONDS) - age
+            if limit > listen_until:
+                async with access_session(AsyncSessionLocal) as session:
+                    if await has_plate_extension(session, read.registration_number):
+                        listen_until = limit
+            if not update.plate and update.stamp.current():
+                await wait_if_idle(listen_until)
+            deadline = min(listen_until, loop.time() + remaining)
         if (update and update.plate and update.received_at and update.stamp.current()
-                and loop.time() < quiet_end):
+                and loop.time() < listen_until):
             check.hint_ms = round((update.received_at - received_at).total_seconds() * 1000, 3)
             previous.add(update.plate)
             if evidence is None and len(previous) == 1 and not update.conflicting and loop.time() < deadline:

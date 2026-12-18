@@ -5,7 +5,7 @@ import os
 import uuid
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -19,7 +19,12 @@ from app.core.task_lifecycle import drain_owned
 from app.db.session import AsyncSessionLocal
 from app.models import (
     AccessEvent,
+    Anomaly,
     GateStateObservation,
+    LprDebounceWindow,
+    LprIngestEvent,
+    LprWindowMember,
+    MovementSagaRecord,
     Person,
     Presence,
     Vehicle,
@@ -28,10 +33,14 @@ from app.models import (
 from app.models.enums import (
     AccessDecision,
     AccessDirection,
+    AnomalyType,
+    MovementSagaState,
+    PresenceState,
     TimingClassification,
 )
 from app.modules.gate.base import GateState
 from app.modules.lpr.base import normalize_registration_number
+from app.modules.lpr.ubiquiti import UbiquitiLprAdapter, single_plate_event
 from app.modules.unifi_protect.client import (
     ProtectRecoveryPageInvalid,
     UnifiProtectError,
@@ -44,8 +53,11 @@ from app.services.access.historical import (
     HistoricalSessionInput,
     persist_historical_event_in_session,
 )
+from app.services.access.movement_history import PLATE_CORRECTION_ACTION
+from app.services.access.plate_correction import TrackMatch, track_match
 from app.services.access.plate_matching import normalized_vehicle_plate
 from app.services.access.publication import reserve_initial_publication_in_session
+from app.services.access.read_codec import read_from_ingest
 from app.services.attention import commit_with_alerts, observation_alerts
 from app.services.ha_presence_contracts import HaCoordinationBusy
 from app.services.historical_candidates import (
@@ -116,6 +128,15 @@ class ProtectBackfillCandidate:
     camera_name: str | None
     protect_event: dict[str, Any]
     track_candidate: dict[str, Any]
+    confirmation: TrackMatch | None = None
+
+
+@dataclass(frozen=True)
+class ConfirmedPlate:
+    vehicle: Vehicle
+    alert: Anomaly
+    gate_observation: dict[str, Any]
+    departure: bool
 
 
 @dataclass
@@ -386,6 +407,8 @@ class MissedAccessEventBackfillService:
                 else:
                     result.lpr_candidates += 1
                     candidate_payload = asdict(candidate)
+                    if not candidate.confirmation:
+                        candidate_payload.pop("confirmation")
                     candidate_payload['captured_at'] = candidate.captured_at.isoformat()
                     candidate_payload['backfill_reason'] = claim.reason
                     candidate_payload['discovery_source'] = claim.source
@@ -421,6 +444,9 @@ class MissedAccessEventBackfillService:
         track = await track_reader(protect_event_id)
 
         observations = [row for row in track.get("observations", []) if isinstance(row, dict)]
+        event = track.get("event")
+        event_payload = event if isinstance(event, dict) else protect_event
+        frames = track.get("frames")
         track_candidate = _best_track_candidate(observations)
         if not track_candidate:
             return None
@@ -438,8 +464,14 @@ class MissedAccessEventBackfillService:
         if not registration_number or not captured_at:
             return None
 
-        event = track.get("event")
-        event_payload = event if isinstance(event, dict) else protect_event
+        confirmation = None
+        if (frames and event_payload.get("id") == protect_event_id
+                and event_payload.get("camera_id") == protect_event.get("camera_id")):
+            prefix = min(frames, key=lambda frame: frame.timestamp_ms).plate
+            match = track_match(prefix, frames, captured_ms=None, now_ms=milliseconds(datetime.now(UTC)))
+            if match and match.plate == registration_number:
+                confirmation = match
+
         return ProtectBackfillCandidate(
             protect_event_id=protect_event_id,
             registration_number=registration_number,
@@ -451,8 +483,9 @@ class MissedAccessEventBackfillService:
                 event_payload.get("camera_name") or protect_event.get("camera_name") or ""
             )
             or None,
-            protect_event=event_payload if isinstance(event_payload, dict) else protect_event,
+            protect_event=event_payload,
             track_candidate=track_candidate,
+            confirmation=confirmation,
         )
 
     async def _drain_candidates(self, result: MissedAccessEventBackfillResult, *, limit: int) -> int:
@@ -496,10 +529,15 @@ class MissedAccessEventBackfillService:
         candidate = ProtectBackfillCandidate(protect_event_id=claim.protect_event_id,
             registration_number=str(saved["registration_number"]), captured_at=claim.captured_at,
             confidence=float(saved["confidence"]), camera_id=saved["camera_id"], camera_name=saved["camera_name"],
-            protect_event=saved["protect_event"], track_candidate=saved["track_candidate"])
+            protect_event=saved["protect_event"], track_candidate=saved["track_candidate"],
+            confirmation=TrackMatch(**saved["confirmation"]) if saved.get("confirmation") else None)
         async with self.candidate_store.session() as session:
             existing = await self._matching_existing_event(session, candidate)
         if existing is not None:
+            if candidate.confirmation and existing.registration_number == candidate.confirmation.prefix:
+                # The original event owns its media. Use the same lease and
+                # commit path, rechecking eligibility inside that transaction.
+                return await self._create_backfill_event(candidate, claim, None)
             async with self.candidate_store.session() as session:
                 row = await self.candidate_store.lock_owned(session, claim)
                 await self.candidate_store.complete_in_session(session, row, claim, skipped=True)
@@ -525,19 +563,26 @@ class MissedAccessEventBackfillService:
         return created
 
     async def _create_backfill_event(
-        self, candidate: ProtectBackfillCandidate, claim: HistoricalClaim, media: dict[str, Any]
+        self, candidate: ProtectBackfillCandidate, claim: HistoricalClaim, media: dict[str, Any] | None
     ) -> bool:
         config = await get_runtime_config()
         async with asyncio.timeout(HISTORICAL_TRANSACTION_SECONDS), self.candidate_store.session() as session:
             candidate_row = await self.candidate_store.lock_owned(session, claim)
             lease_until = candidate_row.lease_until
             duplicate = await self._matching_existing_event(session, candidate)
-            if duplicate:
-                await self.candidate_store.complete_in_session(session, candidate_row, claim, skipped=True)
-                await session.commit()
-                return False
-
-            vehicle = await self._lookup_vehicle(session, candidate.registration_number)
+            correction = None
+            if duplicate or media is None:
+                correction = await self._confirmed_denial(session, candidate, duplicate) if duplicate else None
+                if correction is None or duplicate is None:
+                    await self.candidate_store.complete_in_session(session, candidate_row, claim, skipped=True)
+                    await session.commit()
+                    return False
+                # Anchor policy, ordering and presence to the webhook, not the
+                # first clearer frame or the time at which Protect published it.
+                candidate = replace(candidate, captured_at=duplicate.occurred_at)
+                vehicle = correction.vehicle
+            else:
+                vehicle = await self._lookup_vehicle(session, candidate.registration_number)
             if not vehicle:
                 suppressed_by = await self._recent_known_arrival_for_candidate(session, candidate)
                 if suppressed_by:
@@ -570,12 +615,28 @@ class MissedAccessEventBackfillService:
                 identity_active=identity_active, visitor_pass_matched=visitor_pass is not None,
                 external_admission_matched=False,
             )
+            if correction:
+                # Preserve the original decision. Even when passage cannot be
+                # established, the review can explain the late identification.
+                correction.alert.context = {**(correction.alert.context or {}),
+                    "confirmed_registration_number": candidate.registration_number}
+                if not (allowed and correction.departure):
+                    await write_audit_log(session, category=TELEMETRY_CATEGORY_ACCESS,
+                        action="access_event.plate_identified", actor="System", target_entity="AccessEvent",
+                        target_id=correction.alert.event_id, target_label=candidate.registration_number,
+                        metadata={"alert_id": str(correction.alert.id), "protect_event_id": candidate.protect_event_id,
+                                  "presence_updated": False, "hardware_actions_suppressed": True})
+                    await self.candidate_store.complete_in_session(session, candidate_row, claim, skipped=True)
+                    session.info["alerts_changed"] = True
+                    await commit_with_alerts(session)
+                    return False
             direction, direction_resolution = await self._direction_for_backfill(
                 session,
                 person,
                 captured_at=candidate.captured_at,
                 allowed=allowed,
                 visitor_pass_mode=visitor_pass_mode,
+                correction=correction,
             )
             decision = plan_access(allowed=allowed, direction=direction).decision
             trace = telemetry.start_trace(
@@ -617,7 +678,7 @@ class MissedAccessEventBackfillService:
                 raw_payload={
                     "backfill": {
                         "source": self._backfill_payload_source(),
-                        "reason": self.backfill_reason,
+                        "reason": "Protect confirmed an incomplete webhook plate." if correction else self.backfill_reason,
                         "created_by": "System",
                         "created_at": datetime.now(tz=UTC).isoformat(),
                         "hardware_actions_suppressed": True,
@@ -629,7 +690,7 @@ class MissedAccessEventBackfillService:
                         "event_id": candidate.protect_event_id,
                         "camera_id": candidate.camera_id,
                         "camera_name": candidate.camera_name,
-                        "captured_at": candidate.captured_at.isoformat(),
+                        "captured_at": claim.captured_at.isoformat(),
                         "confidence": candidate.confidence,
                         "event": candidate.protect_event,
                         "track_candidate": candidate.track_candidate,
@@ -642,10 +703,15 @@ class MissedAccessEventBackfillService:
                     "telemetry": {"trace_id": trace.trace_id},
                 },
             )
+            if correction:
+                event.raw_payload = {**(event.raw_payload or {}),
+                    "corrects_access_event_id": str(correction.alert.event_id),
+                    "plate_confirmation": asdict(candidate.confirmation) if candidate.confirmation else None}
             session.add(event)
             await session.flush()
 
-            self._apply_prepared_thumbnail(event, candidate, media)
+            if media is not None:
+                self._apply_prepared_thumbnail(event, candidate, media)
             anomalies = observation_alerts(
                 event, person, vehicle, visitor_pass=visitor_pass, backfilled=True,
                 snapshot=alert_snapshot_metadata_from_event(event) if not vehicle and not visitor_pass else None,
@@ -656,16 +722,23 @@ class MissedAccessEventBackfillService:
                 session, event, candidate, direction_resolution=direction_resolution
             )
             presence_updated = finalized.presence_changed
+            if correction:
+                correction.alert.resolved_at = datetime.now(UTC)
+                correction.alert.resolution_note = (
+                    f"Protect confirmed {event.registration_number}. Departure recorded without hardware commands."
+                )
 
             await write_audit_log(
                 session,
                 category=TELEMETRY_CATEGORY_ACCESS,
-                action=self._audit_backfill_action(),
+                action=PLATE_CORRECTION_ACTION if correction else self._audit_backfill_action(),
                 actor="System",
                 target_entity="AccessEvent",
                 target_id=event.id,
                 target_label=event.registration_number,
                 metadata={
+                    **({"corrects_access_event_id": str(correction.alert.event_id),
+                        "resolved_alert_id": str(correction.alert.id)} if correction else {}),
                     "protect_event_id": candidate.protect_event_id,
                     "camera_name": candidate.camera_name,
                     "direction": event.direction.value,
@@ -777,12 +850,61 @@ class MissedAccessEventBackfillService:
                 .limit(50)
             )
         ).all()
+        # An already recorded full plate always wins over a partial denial.
+        matching_event = None
         for row in rows:
-            if candidate.protect_event_id in protect_event_ids_from_payload(row.raw_payload):
-                return row
             if row.registration_number == candidate.registration_number:
                 return row
-        return None
+            if matching_event is None and candidate.protect_event_id in protect_event_ids_from_payload(row.raw_payload):
+                matching_event = row
+        return matching_event
+
+    async def _confirmed_denial(
+        self, session: AsyncSession, candidate: ProtectBackfillCandidate, original: AccessEvent,
+    ) -> ConfirmedPlate | None:
+        """Only a completed, unclaimed unknown-plate denial can be corrected."""
+        proof = candidate.confirmation
+        if (not proof or proof.plate != candidate.registration_number or proof.frame_count < 2
+                or not proof.fits(milliseconds(original.occurred_at))
+                or original.registration_number != proof.prefix or original.source != UbiquitiLprAdapter.source_name
+                or original.decision != AccessDecision.DENIED or original.direction != AccessDirection.DENIED
+                or original.vehicle_id or original.person_id):
+            return None
+        # Re-establish the original authority from the selected immutable member.
+        # Matching a nearby registration or trusting a provider JSON field is unsafe.
+        rows = (await session.execute(
+            select(LprIngestEvent, Anomaly)
+            .join(LprWindowMember, LprWindowMember.ingest_id == LprIngestEvent.id)
+            .join(LprDebounceWindow, LprDebounceWindow.id == LprWindowMember.window_id)
+            .join(MovementSagaRecord, MovementSagaRecord.id == LprIngestEvent.movement_saga_id)
+            .join(Anomaly, Anomaly.event_id == LprIngestEvent.access_event_id)
+            .where(
+                LprIngestEvent.access_event_id == original.id, LprIngestEvent.terminal_reason == "window_committed",
+                LprIngestEvent.captured_at == original.occurred_at, LprIngestEvent.registration_number == proof.prefix,
+                LprDebounceWindow.best_ingest_id == LprIngestEvent.id, LprDebounceWindow.member_count == 1,
+                LprWindowMember.prepared_context["plate_check"]["outcome"].astext == "unconfirmed",
+                MovementSagaRecord.access_event_id == original.id, MovementSagaRecord.state == MovementSagaState.COMPLETED,
+                MovementSagaRecord.admission_status == "denied", MovementSagaRecord.gate_command_required.is_(False),
+                MovementSagaRecord.reconciliation_required.is_(False), MovementSagaRecord.presence_committed.is_(False),
+                Anomaly.anomaly_type == AnomalyType.UNAUTHORIZED_PLATE, Anomaly.resolved_at.is_(None),
+            ).with_for_update(of=Anomaly).limit(2)
+        )).all()
+        if len(rows) != 1:
+            return None
+        ingest, alert = rows[0]
+        if single_plate_event(read_from_ingest(ingest)) != (candidate.protect_event_id, candidate.camera_id):
+            return None
+        vehicle = await self._lookup_vehicle(session, candidate.registration_number)
+        if not vehicle or not vehicle.owner or not vehicle.owner.is_active:
+            return None
+        presence = await session.get(Presence, vehicle.person_id)
+        gate = ingest.original_observation or {}
+        # A plate alone cannot establish entry. Use the gate state captured for
+        # this webhook, never a different opening found minutes later.
+        departure = (gate.get("state") == GateState.OPEN.value and presence is not None
+                     and presence.state == PresenceState.PRESENT and presence.last_changed_at is not None
+                     and presence.last_changed_at < original.occurred_at)
+        return ConfirmedPlate(vehicle, alert, gate, departure)
 
     async def _lookup_vehicle(
         self, session: AsyncSession, registration_number: str
@@ -840,6 +962,7 @@ class MissedAccessEventBackfillService:
         captured_at: datetime,
         allowed: bool,
         visitor_pass_mode: str | None = None,
+        correction: ConfirmedPlate | None = None,
     ) -> tuple[AccessDirection, dict[str, Any]]:
         if not allowed:
             return AccessDirection.DENIED, {
@@ -858,6 +981,11 @@ class MissedAccessEventBackfillService:
                 "source": "visitor_pass_presence",
                 "direction": AccessDirection.ENTRY.value,
                 "restart_backfill": True,
+            }
+        if correction:
+            return AccessDirection.EXIT, {
+                "source": "protect_plate_correction", "direction": AccessDirection.EXIT.value,
+                "gate_observation": correction.gate_observation,
             }
         gate_observation, closed_at = await _gate_observation_for_backfill(session, captured_at)
         gate_observation_payload = _gate_observation_payload(gate_observation, closed_at=closed_at)

@@ -61,7 +61,22 @@ def match(*frames):
 def test_distinct_later_extensions_count_once_each_regardless_of_order():
     # The first complete reading can precede the webhook timestamp.
     result = match(("ABC673", -271), ("ABC", -839), ("ABC673", -488), ("ABC673", -271))
-    assert result == correction.TrackMatch("ABC673", 2)
+    assert result == correction.TrackMatch("ABC673", 2, "ABC", 9161, 9729)
+
+
+def test_late_agreement_is_harmless_but_cannot_supply_a_missing_vote_or_hide_conflict():
+    prefix = ("ABC", -989)
+    first, second = ("ABC673", -647), ("ABC673", -296)
+    late = ("ABC673", 2712)
+
+    def recorded(*frames):
+        return correction.track_match("ABC", observed(prefix, *frames), captured_ms=10_000, now_ms=16_000)
+
+    assert recorded(first, second, late) == correction.TrackMatch("ABC673", 3, "ABC", 9011, 9704)
+    assert recorded(first, late) is None
+    assert recorded(first, second, ("ABC999", 2712)) == correction.TrackMatch(None, 0)
+    assert recorded(first, second, ("ABC", 2712)) == correction.TrackMatch(None, 0)
+    assert recorded(first, second, ("ABC673", 6001)) is None
 
 
 @pytest.mark.parametrize("frames", [
@@ -104,7 +119,7 @@ async def test_incomplete_track_has_at_most_one_recheck_with_original_deadline(m
     conflicting = (original[0], PlateFrame("ABC987", at - 400), PlateFrame("ABC987", at - 100))
     for snapshot, expected in (
         (original, None),
-        (updated, correction.TrackMatch("ABC673", 2)),
+        (updated, correction.TrackMatch("ABC673", 2, "ABC", at - 839, at - 271)),
         (conflicting, correction.TrackMatch(None, 0)),
     ):
         tracks = SimpleNamespace(plate_frames=AsyncMock(side_effect=[original, snapshot]))

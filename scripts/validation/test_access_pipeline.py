@@ -289,6 +289,63 @@ class SyntheticPlateTrack:
                        confidence=observation.confidence, raw_payload=observation.raw_payload,
                        candidate_registration_numbers=observation.candidate_registration_numbers)
 
+    def delayed_frames(self):
+        # Real relative frame times, synthetic registration and camera.
+        times = (-647, -296, 7, 306, 512, 700, 894, 1094, 1296, 1582, 1873, 2161, 2437, 2712)
+        return (PlateFrame("SYN", self.captured_ms - 989),
+                *(PlateFrame("SYNTH01", self.captured_ms + offset) for offset in times))
+
+
+@pytest.mark.parametrize("plate,maximum,expected", [("SYN", 6, 6), ("OTHER", 6, 2.5), ("SYN", 4, 4)])
+async def test_only_possible_extensions_can_wait_for_delayed_protect_frames(h, monkeypatch, plate, maximum, expected):
+    from app.services.access import plate_correction as correction
+
+    await resident(PresenceState.PRESENT)
+    track = SyntheticPlateTrack()
+    first = track.webhook(plate, gate="open")
+    h.runtime = replace(h.runtime, lpr_debounce_quiet_seconds=2.5, lpr_debounce_max_seconds=maximum)
+    service = h.service(plate_tracks=track)
+    # Advance only the correction owner's clock, never the worker, lease or database clocks.
+    start = asyncio.get_running_loop().time()
+    elapsed = .1
+    clock = SimpleNamespace(time=lambda: start + elapsed)
+    now = lambda: first.captured_at + timedelta(seconds=elapsed)
+    monkeypatch.setattr(correction, "datetime", SimpleNamespace(now=lambda tz: now()))
+    monkeypatch.setattr(correction, "asyncio", SimpleNamespace(
+        get_running_loop=lambda: clock, timeout_at=asyncio.timeout_at))
+
+    async def wait(ordinal, runtime, until):
+        nonlocal elapsed
+        assert engine.pool.checkedout() == 0
+        assert until - start == pytest.approx(expected)
+        elapsed = min(5.423, expected)
+        if elapsed < expected:
+            track.pending.observe("SYNTH01", now())
+
+    async def frames(request, *, deadline):
+        nonlocal elapsed
+        track.requests.append(request)
+        if len(track.requests) == 1:
+            return ()
+        elapsed = 5.994
+        return track.delayed_frames()
+
+    service._wait_for_plate_update = wait
+    track.plate_frames = frames
+    await process(service, first)
+    event, = await rows(AccessEvent)
+    member, = await rows(LprWindowMember)
+    check = member.prepared_context["plate_check"]
+    if expected == 6:
+        assert check["outcome"] == "corrected" and check["websocket_recheck"]
+        assert (event.registration_number, event.direction) == ("SYNTH01", AccessDirection.EXIT)
+        assert event.raw_payload["best"][KNOWN_VEHICLE_PLATE_MATCH_PAYLOAD_KEY]["protect_track"]["frame_count"] == 14
+        assert len(track.requests) == 2
+    else:
+        assert check["outcome"] == "unconfirmed" and not check["websocket_recheck"]
+        assert event.decision == AccessDecision.DENIED and len(track.requests) == 1
+    assert not h.gate_calls and track.pending is None
+
 
 @pytest.mark.parametrize("case", ["success", "incomplete", "one_frame", "different", "gap", "no_hint", "direct"])
 async def test_websocket_rechecks_only_the_pending_webhook_and_records_its_contribution(h, case):
@@ -362,6 +419,41 @@ async def test_websocket_rechecks_only_the_pending_webhook_and_records_its_contr
         assert event.registration_number == "SYN" and event.decision == AccessDecision.DENIED
         assert not h.gate_calls and not await rows(GateCommandRecord)
         assert all(row.status == VisitorPassStatus.ACTIVE for row in await rows(VisitorPass))
+
+
+async def test_exact_webhook_interrupts_the_prefix_wait_and_uses_no_extra_track(h):
+    await resident()
+    track = SyntheticPlateTrack()
+    track.frames = ()
+    wake = WorkWake()
+    wake.connected = True
+    service = h.service(plate_tracks=track, wake=wake)
+    coordinator = await service._pipeline.acquire_coordinator()
+    waiting = asyncio.Event()
+    interrupted = asyncio.Event()
+    original_wait = wake.wait
+
+    async def signal_wait(*args, **kwargs):
+        waiting.set()
+        await original_wait(*args, **kwargs)
+        interrupted.set()
+
+    wake.wait = signal_wait
+    first, exact = track.webhook(), track.webhook("SYNTH01", delay_ms=1000)
+    try:
+        await service.enqueue_plate_read(first, observation=first.observation)
+        async with asyncio.TaskGroup() as tasks:
+            tasks.create_task(service._process_boundary(coordinator))
+            await asyncio.wait_for(waiting.wait(), 2)
+            assert engine.pool.checkedout() == 0
+            await service.enqueue_plate_read(exact, observation=exact.observation)
+        assert interrupted.is_set() and track.pending is None
+        assert await service._process_boundary(coordinator)
+    finally:
+        await service._pipeline.release_coordinator(coordinator)
+    event, = await rows(AccessEvent)
+    assert event.registration_number == "SYNTH01" and event.decision == AccessDecision.GRANTED
+    assert track.requests == [track.request] and len(h.gate_calls) == 1
 
 
 async def test_real_stream_callback_and_a_subsequent_exact_webhook_share_one_decision(h):
@@ -449,6 +541,122 @@ async def test_protect_partial_at_open_gate_records_resident_departure_without_c
     assert (event.decision, event.direction) == (AccessDecision.GRANTED, AccessDirection.EXIT)
     assert presence.state == PresenceState.EXITED and presence.last_event_id == event.id
     assert not h.gate_calls and not await rows(GateCommandRecord)
+
+
+@pytest.mark.parametrize("case", [
+    "departure", "closed", "newer", "other_camera", "conflicting", "single_vote",
+    "inactive", "duplicate", "schedule", "ambiguous", "resolved", "outside", "away", "other_event",
+])
+async def test_late_track_reconciles_only_a_proven_original_departure(h, monkeypatch, case):
+    from app.models import HistoricalAccessCandidate
+    from app.services import restart_backfill as history
+    from app.services.access.movement_history import latest_confirmed_movement
+    from app.services.unifi_protect import UnifiProtectIntegrationService
+
+    initial = PresenceState.EXITED if case == "away" else PresenceState.PRESENT
+    person_id, vehicle_id = await resident(initial)
+    track = SyntheticPlateTrack()
+    # The webhook was handled live. The completed track becomes visible only
+    # to the subsequent discovery pass, including the otherwise late repeats.
+    first = track.webhook(gate="closed" if case == "closed" else "open")
+    track.frames = ()
+    live = h.service(plate_tracks=track)
+    await process(live, first)
+    original, = await rows(AccessEvent)
+    assert original.decision == AccessDecision.DENIED
+    alert, = await rows(Anomaly)
+    member, = await rows(LprWindowMember)
+    assert member.prepared_context["plate_check"]["outcome"] == "unconfirmed"
+    async with AsyncSessionLocal() as session:
+        if case == "newer":
+            presence = await session.get(Presence, person_id)
+            presence.last_changed_at = datetime.now(UTC)
+        if case == "resolved":
+            (await session.get(Anomaly, alert.id)).resolved_at = datetime.now(UTC)
+        if case == "inactive":
+            (await session.get(Vehicle, vehicle_id)).is_active = False
+        if case == "duplicate":
+            session.add(Vehicle(registration_number="SYN-TH01"))
+        if case == "ambiguous":
+            saved = await session.get(LprWindowMember, member.ingest_id)
+            saved.prepared_context = {**saved.prepared_context, "plate_check": {"outcome": "ambiguous"}}
+        await session.commit()
+    if case == "schedule":
+        h.runtime = replace(h.runtime, schedule_default_policy="deny")
+    monkeypatch.setattr(history, "get_runtime_config", AsyncMock(return_value=h.runtime))
+    service = history.MissedAccessEventBackfillService()
+    webhook_ms = int(original.occurred_at.timestamp() * 1000)
+    track.captured_ms = webhook_ms - (5000 if case == "outside" else 0)
+    frames = track.delayed_frames()[:3]
+    if case == "single_vote":
+        frames = (frames[0], frames[1], frames[1])
+    if case == "conflicting":
+        frames += (PlateFrame("SYNTH02", webhook_ms - 50),)
+    camera = "cd" * 12 if case == "other_camera" else track.request.camera_id
+    event_id = str(uuid.uuid4()) if case == "other_event" else track.request.event_id
+    api = SimpleNamespace(
+        get_event=AsyncMock(return_value=SimpleNamespace(id=event_id, camera_id=camera)),
+        api_request_obj=AsyncMock(return_value={"payload": [
+            {"licensePlate": f.plate, "timestamp": f.timestamp_ms, "confidence": 92} for f in frames
+        ]}),
+    )
+    protect = UnifiProtectIntegrationService()
+    async def collect(identity):
+        return await protect._event_lpr_track(api, identity)
+    candidate = await service._candidate_from_protect_event(collect, {
+        "id": track.request.event_id, "camera_id": camera, "smart_detect_types": ["licensePlate"],
+    })
+    assert candidate is not None
+    payload = {**history.asdict(candidate), "captured_at": candidate.captured_at.isoformat(),
+               "discovery_source": service.source, "backfill_reason": "Synthetic recovery"}
+    store = service.candidate_store
+    assert await store.reserve(protect_event_id=candidate.protect_event_id,
+                               captured_at=candidate.captured_at, candidate=payload)
+    before = len(await rows(NotificationRun))
+    claim = await store.claim()
+    assert await service._process_candidate(claim) is (case == "departure")
+    assert await store.claim() is None
+    assert len(await rows(NotificationRun)) == before
+    assert not h.gate_calls and not await rows(GateCommandRecord) and not await rows(AccessDeviceCommandRecord)
+    saved = next(row for row in await rows(HistoricalAccessCandidate) if row.id == claim.id)
+    events = {row.id: row for row in await rows(AccessEvent)}
+    assert events[original.id].registration_number == "SYN" and events[original.id].decision == AccessDecision.DENIED
+    presence, = await rows(Presence)
+    alert, = await rows(Anomaly)
+    async with AsyncSessionLocal() as session:
+        review = await activity_detail(session, original.id, admin=False)
+        identified = case in {"departure", "closed", "newer", "away", "schedule"}
+        assert ("confirmed SYNTH01 after the decision" in review["activity"].steps[0].text) == identified
+        assert "evidence" not in review
+    if case != "departure":
+        assert saved.state == "skipped" and len(events) == 1 and presence.state == initial
+        assert bool(alert.resolved_at) == (case == "resolved")
+        return
+    corrected = events[claim.event_id]
+    assert saved.state == "completed" and len(events) == 2
+    assert corrected.occurred_at == original.occurred_at and corrected.direction == AccessDirection.EXIT
+    assert corrected.raw_payload["corrects_access_event_id"] == str(original.id)
+    assert alert.resolved_at and presence.last_event_id == corrected.id and presence.state == PresenceState.EXITED
+    saga = next(row for row in await rows(MovementSagaRecord) if row.access_event_id == corrected.id)
+    assert saga.admission_status == "historical" and saga.presence_committed and not saga.gate_command_required
+    async with AsyncSessionLocal() as session:
+        story = await activity_detail(session, corrected.id, admin=False)
+        assert "Later frames" in story["activity"].steps[0].text
+        assert any("updated to away" in step.text for step in story["activity"].steps)
+        # The prior live entry would otherwise cause spurious missed-exit recovery.
+        session.add(AccessEvent(person_id=person_id, vehicle_id=vehicle_id, source="ubiquiti",
+            registration_number="SYNTH01", occurred_at=original.occurred_at - timedelta(hours=1),
+            direction=AccessDirection.ENTRY, decision=AccessDecision.GRANTED, confidence=1))
+        await session.flush()
+        latest = await latest_confirmed_movement(session, person=await session.get(Person, person_id),
+            vehicle=await session.get(Vehicle, vehicle_id), before=datetime.now(UTC), include_person_history=False)
+        assert latest.id == corrected.id
+        audit = await session.scalar(select(AuditLog).where(AuditLog.action == history.PLATE_CORRECTION_ACTION))
+        audit.outcome = "failed"
+        await session.flush()
+        latest = await latest_confirmed_movement(session, person=await session.get(Person, person_id),
+            vehicle=await session.get(Vehicle, vehicle_id), before=datetime.now(UTC), include_person_history=False)
+        assert latest.direction == AccessDirection.ENTRY
 
 
 async def test_protect_correction_survives_wait_for_an_earlier_resident_check(h):

@@ -35,7 +35,6 @@ from app.models import (
     NotificationActionContext,
     NotificationRun,
     Person,
-    Presence,
     ResidentRecoveryJourney,
     SystemSetting,
     Vehicle,
@@ -46,6 +45,7 @@ from app.models.enums import (
     GateCommandState,
     GateMalfunctionStatus,
     MovementSagaState,
+    PresenceState,
     TimingClassification,
 )
 from app.modules.notifications.base import NotificationContext
@@ -206,11 +206,13 @@ async def observe_tracker(entity_id: str, new_state: dict, old_state: dict) -> N
         **({"pending_arrival": str(pending)} if pending else {})})
 
 
-async def has_conflict(session: AsyncSession, person: Person, vehicle: Vehicle, captured_at: datetime) -> bool:
+async def has_conflict(
+    session: AsyncSession, person: Person, vehicle: Vehicle, captured_at: datetime, *,
+    presence: PresenceState | None,
+) -> bool:
     from app.services.access.movement_history import latest_confirmed_movement
     from app.services.movement_fsm import MovementDirectionFSM
 
-    presence = await session.scalar(select(Presence.state).where(Presence.person_id == person.id))
     latest = await latest_confirmed_movement(session, person=person, vehicle=vehicle,
                                              before=captured_at, include_person_history=False)
     return MovementDirectionFSM.has_arrival_conflict(presence, latest.direction if latest else None)

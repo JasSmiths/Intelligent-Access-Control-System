@@ -810,12 +810,14 @@ async def test_audited_historical_exit_allows_one_ordinary_arrival(h):
         await session.flush()
         await persist_historical_event_in_session(session, exit_event, idempotency_key=str(exit_event.id),
             evidence={"backfill": True}, session_input=HistoricalSessionInput(4, 30))
-        assert await recovery.has_conflict(session, item.person, vehicle, item.now)
+        state = (await session.get(Presence, item.person.id)).state
+        assert state == PresenceState.EXITED
+        assert await recovery.has_conflict(session, item.person, vehicle, item.now, presence=state)
         session.add(AuditLog(category="access_presence", action="access_event.operator_reported_exit",
             actor="synthetic operator", target_entity="AccessEvent", target_id=str(exit_event.id), outcome="success"))
         await session.flush()
-        assert not await recovery.has_conflict(session, item.person, vehicle, item.now)
-        assert await recovery.has_conflict(session, item.person, item.vehicles[1], item.now)
+        assert not await recovery.has_conflict(session, item.person, vehicle, item.now, presence=state)
+        assert await recovery.has_conflict(session, item.person, item.vehicles[1], item.now, presence=state)
         await session.commit()
     observation = await plate_read(h, item)
     identity = await h.execute(observation)
@@ -823,7 +825,8 @@ async def test_audited_historical_exit_allows_one_ordinary_arrival(h):
         event = await session.get(AccessEvent, identity)
         assert event.decision == AccessDecision.GRANTED and event.direction == AccessDirection.ENTRY
         assert "missed_exit_recovery" not in event.raw_payload["direction_resolution"]
-        assert await recovery.has_conflict(session, item.person, vehicle, datetime.now(UTC))
+        state = (await session.get(Presence, item.person.id)).state
+        assert await recovery.has_conflict(session, item.person, vehicle, datetime.now(UTC), presence=state)
     assert not await rows(MissedExitRecoveryAttempt)
     assert len(h.intents) == 1
 
@@ -846,10 +849,10 @@ async def test_refused_gate_is_not_a_previous_entry_but_uncertainty_still_blocks
             direction=AccessDirection.ENTRY, admission_status="pending", state=MovementSagaState.RECONCILIATION_REQUIRED)
         session.add(saga)
         await session.flush()
-        assert await recovery.has_conflict(session, item.person, vehicle, item.now)
+        assert await recovery.has_conflict(session, item.person, vehicle, item.now, presence=presence.state)
         saga.admission_status, saga.state = "denied", MovementSagaState.FAILED
         await session.flush()
-        assert not await recovery.has_conflict(session, item.person, vehicle, item.now)
+        assert not await recovery.has_conflict(session, item.person, vehicle, item.now, presence=presence.state)
         await session.commit()
     identity = await h.execute(await plate_read(h, item))
     async with AsyncSessionLocal() as session:

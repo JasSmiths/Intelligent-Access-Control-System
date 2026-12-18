@@ -55,6 +55,13 @@ async def exact_plate_match(
     return match_candidates(candidates, exact, threshold) if exact else None
 
 
+async def has_plate_extension(session: AsyncSession, prefix: str) -> bool:
+    """One indexed successor can justify waiting. It never supplies an identity."""
+    plate = normalized_vehicle_plate()
+    following = await session.scalar(select(plate).where(plate > prefix).order_by(plate).limit(1))
+    return bool(following and following.startswith(prefix))
+
+
 def fuzzy_registration_pattern(candidates: tuple[str, ...], threshold: float) -> str:
     """Necessary overlap for *any* candidate. Input plates are normalized ASCII."""
     filters: list[tuple[str, int]] = []

@@ -103,7 +103,7 @@ def _recognition(event: PublicAccessEvent, row: Mapping[str, Any]) -> ActivitySt
     if event["visitor_pass_id"]:
         return ActivityStep(kind="recognition", text="A visitor pass matched.", tone="confirmed")
     if row["vehicle_id"]:
-        if outcome == "corrected" and match.get("protect_track"):
+        if (outcome == "corrected" and match.get("protect_track")) or row["direction_source"] == "protect_plate_correction":
             return ActivityStep(kind="recognition", tone="confirmed",
                 text="The camera read part of the plate. Later frames confirmed the full registration.")
         corrected = outcome == "corrected" or match.get("exact") is False
@@ -351,9 +351,15 @@ async def activity_detail(
     steps = summary.steps
     detail: ActivityDetail = {**event, "activity": summary}
     links = _Evidence()
-    incidents = await session.execute(select(Anomaly.id, Anomaly.resolved_at).where(
+    incidents = await session.execute(select(
+        Anomaly.id, Anomaly.resolved_at, Anomaly.context["confirmed_registration_number"].astext,
+    ).where(
         Anomaly.event_id == event_id).order_by(Anomaly.resolved_at.asc().nulls_first(), Anomaly.id).limit(64))
-    for identity, resolved_at in incidents:
+    for identity, resolved_at, confirmed_plate in incidents:
+        if denied and confirmed_plate:
+            steps[0] = ActivityStep(kind="recognition", text=(
+                f"The camera read part of the plate. It confirmed {confirmed_plate} after the decision."
+            ))
         if resolved_at is None:
             links.incidents.add(identity)
         if admin:

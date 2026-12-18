@@ -48,7 +48,8 @@ class ProbeSession:
     async def close(self):
         self.exited = True
 
-    async def get(self, model, identity):
+    async def get(self, model, identity, *, populate_existing=False):
+        assert populate_existing
         return SimpleNamespace(state=PresenceState.PRESENT)
 
     async def scalars(self, statement):

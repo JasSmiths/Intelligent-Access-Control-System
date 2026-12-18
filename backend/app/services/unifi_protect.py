@@ -38,7 +38,12 @@ from app.modules.unifi_protect.client import (
     subscribe_unifi_protect,
     websocket_message_payload,
 )
-from app.modules.unifi_protect.plate_track import PlateFrame, PlateTrackRequest, read_plate_frames
+from app.modules.unifi_protect.plate_track import (
+    PlateFrame,
+    PlateTrackRequest,
+    plate_frames_from_track,
+    read_plate_frames,
+)
 from app.services.event_bus import event_bus
 from app.services.lpr_timing import (
     extract_unifi_protect_lpr_observations,
@@ -433,9 +438,16 @@ class UnifiProtectIntegrationService:
             event_id=event_id,
             received_at=datetime.now(tz=UTC),
         )
+        # Timing observations deduplicate text. Only a mixed track can contain
+        # a prefix and its extension, and only the actual frames can prove it.
+        request = PlateTrackRequest(event_id, getattr(event, "camera_id", ""))
+        frames: tuple[PlateFrame, ...] = ()
+        if len(observations) > 1 and request.valid() and request.matches(event):
+            frames = plate_frames_from_track(track, request)
         return {
             "event": serialize_unifi_event(event) if event is not None else {"id": event_id},
             "observations": [asdict(observation) for observation in observations],
+            "frames": frames,
             "count": len(observations),
         }
 

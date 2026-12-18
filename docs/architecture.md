@@ -92,7 +92,10 @@ owner explicitly; vendor modules never construct business services.
    the original plate, the event and camera IDs and the count of distinct frames.
    The member's classification stores the check outcome and elapsed times
    separately from decision evidence for [Admin diagnostics](integrations.md).
-   A correction keeps the quiet wait and cannot satisfy exact-only recovery.
+   A plausible prefix may use idle time up to the [bounded listening deadline](integrations.md#lpr-ingress).
+   A correction cannot satisfy exact-only recovery. Historical discovery
+   applies the same frame rule to the original capture without a second
+   provider read or a new live decision.
    Suppression, fresh authorization and verification still govern the outcome.
 2. [Evidence resolution](../backend/app/services/access/evidence.py) loads
    identity, schedules, movement history, and applicable camera/recovery evidence.
