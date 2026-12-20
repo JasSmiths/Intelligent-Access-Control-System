@@ -388,7 +388,8 @@ async def test_actual_event_gets_and_publication_share_journal_snapshot_and_pers
     payload = detail.json()
     assert payload.pop("activity")["steps"]
     assert payload.pop("evidence")
-    assert payload == listed.json()[0] == history.json()["items"][0]
+    assert payload == listed.json()[0]
+    assert history.json()["items"][0] == {**payload, "person_name": None}
     assert payload["resource_revision"] == 1
     assert payload["movement_saga"]["state"] == "failed"
     assert payload["movement_saga"]["failure_detail"] is None

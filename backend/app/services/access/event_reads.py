@@ -12,13 +12,15 @@ from datetime import datetime
 from enum import Enum, StrEnum
 from typing import Any
 
-from sqlalchemy import ColumnElement, case, func, literal_column, or_, select, true
+from sqlalchemy import ColumnElement, case, func, literal, literal_column, or_, select, true
 from sqlalchemy.orm import aliased, defer, selectinload
 from sqlalchemy.sql import Select
 from typing_extensions import TypedDict
 
-from app.models import AccessDeviceCommandRecord, AccessEvent, Anomaly, MovementSagaRecord
+from app.models import AccessDeviceCommandRecord, AccessEvent, Anomaly, MovementSagaRecord, Person
+from app.models.core import EVENT_VISITOR_IS_TEXT, EVENT_VISITOR_NAME
 from app.models.enums import AccessDecision, AccessDirection, MovementSagaState
+from app.services.access.plate_matching import history_match
 from app.services.snapshots import access_event_snapshot_url
 
 
@@ -87,6 +89,10 @@ class PublicAccessEvent(TypedDict):
     movement_saga: dict[str, Any] | None
 
 
+class HistoryVisit(PublicAccessEvent):
+    person_name: str | None
+
+
 def _text_json(path: Any) -> Any:
     return case((func.jsonb_typeof(path) == "string", path.astext), else_=None)
 
@@ -142,7 +148,7 @@ def _event_queries() -> tuple[Select[Any], Select[Any]]:
         journal.gate_command_required, journal.presence_committed, journal.reconciliation_required,
         journal.updated_at.label("journal_updated_at"),
         _text_json(raw["visitor_pass"]["id"]).label("visitor_pass_id"),
-        _text_json(raw["visitor_pass"]["visitor_name"]).label("visitor_name"),
+        case((EVENT_VISITOR_IS_TEXT, EVENT_VISITOR_NAME)).label("visitor_name"),
         _text_json(raw["visitor_pass"]["mode"]).label("visitor_pass_mode"),
         _text_json(raw["external_admission"]["mode"]).label("external_admission_mode"),
         _text_json(raw["external_admission"]["source"]).label("external_admission_source"),
@@ -153,12 +159,37 @@ def _event_queries() -> tuple[Select[Any], Select[Any]]:
 
 
 EVENT_SUMMARY, EVENT_DETAIL = _event_queries()
+EVENT_PERSON_NAME = (
+    select(Person.display_name).where(Person.id == AccessEvent.person_id)
+    .correlate(AccessEvent).scalar_subquery().label("person_name")
+)
 
 
-def public_event_page(ids: Select[tuple[uuid.UUID]], limit: int) -> Select[Any]:
+def public_event_page(ids: Select[tuple[uuid.UUID]], limit: int, *, search: str = "") -> Select[Any]:
     """Page the IDs before looking up movement and alert evidence, including for broad searches."""
     order = (AccessEvent.occurred_at.desc(), AccessEvent.id.desc())
-    page = ids.order_by(*order).limit(limit).subquery()
+    if search:
+        # Keep each lookup indexable. An event can match both the registered
+        # person and the plate, so deduplicate before taking the final page.
+        # A generic plan with an unknown LIMIT favours scanning timestamps
+        # until it finds a match. Supply the bounded page size when preparing it.
+        candidates = ids.add_columns(AccessEvent.occurred_at).order_by(*order).limit(
+            literal(limit, literal_execute=True)
+        )
+        events = candidates.where(or_(
+            history_match(search, AccessEvent.registration_number, AccessEvent.source),
+            EVENT_VISITOR_IS_TEXT & EVENT_VISITOR_NAME.icontains(search, autoescape=True),
+        ))
+        people = candidates.join(Person, Person.id == AccessEvent.person_id).where(
+            Person.display_name.icontains(search, autoescape=True),
+        )
+        matches = events.union(people).subquery()
+        page = (
+            select(matches.c.id).order_by(matches.c.occurred_at.desc(), matches.c.id.desc())
+            .limit(limit).subquery()
+        )
+    else:
+        page = ids.order_by(*order).limit(limit).subquery()
     return EVENT_SUMMARY.join(page, page.c.id == AccessEvent.id).order_by(*order)
 
 

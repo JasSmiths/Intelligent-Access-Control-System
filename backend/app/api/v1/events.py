@@ -24,8 +24,12 @@ from app.db.session import AsyncSessionLocal, get_db_session
 from app.models import AccessEvent, Anomaly, User
 from app.models.enums import AccessDecision, AccessDirection, AnomalySeverity, AnomalyType, UserRole
 from app.services.access.activity import ActivityDetail, activity_detail
-from app.services.access.event_reads import public_event_page, public_event_payload
-from app.services.access.plate_matching import history_match
+from app.services.access.event_reads import (
+    EVENT_PERSON_NAME,
+    HistoryVisit,
+    public_event_page,
+    public_event_payload,
+)
 from app.services.access.window_candidates import (
     CandidateEvidenceConflict,
     CandidateEvidencePage,
@@ -68,7 +72,7 @@ from app.services.telemetry import TELEMETRY_CATEGORY_ACCESS, actor_from_user, w
 router = APIRouter()
 
 
-@router.get("/events/history", response_model=HistoryPage[dict[str, Any]])
+@router.get("/events/history")
 async def events_history(
     _: Annotated[User, Depends(current_user)],
     session: Annotated[AsyncSession, Depends(get_db_session)],
@@ -80,7 +84,7 @@ async def events_history(
     direction: AccessDirection | None = None,
     decision: AccessDecision | None = None,
     category: Literal["attention"] | None = None,
-) -> HistoryPage[dict[str, Any]]:
+) -> HistoryPage[HistoryVisit]:
     zone = site_zone((await get_runtime_config()).site_timezone)
     start, end = range_boundary(from_, zone), range_boundary(to, zone)
     if start and end and start >= end:
@@ -108,22 +112,24 @@ async def events_history(
         query = query.where(AccessEvent.direction == direction)
     if decision:
         query = query.where(AccessEvent.decision == decision)
-    if text:
-        query = query.where(history_match(text, AccessEvent.registration_number, AccessEvent.source))
     if after_stamp and after_id:
         query = query.where(
             older_than(AccessEvent.occurred_at, AccessEvent.id, after_stamp, after_id)
         )
-    rows = (await session.execute(public_event_page(query, limit + 1))).mappings().all()
+    page = public_event_page(query, limit + 1, search=text).add_columns(EVENT_PERSON_NAME)
+    rows = (await session.execute(page)).mappings().all()
     page_rows = rows[:limit]
     next_cursor = (
         write_cursor(as_of, page_rows[-1]["occurred_at"], page_rows[-1]["id"], filters)
         if len(rows) > limit
         else None
     )
-    return HistoryPage(
+    return HistoryPage[HistoryVisit](
         cursor=cursor or write_cursor(as_of, None, None, filters),
-        items=[dict(public_event_payload(row, admin=_.role == UserRole.ADMIN)) for row in page_rows],
+        items=[
+            HistoryVisit(**public_event_payload(row, admin=_.role == UserRole.ADMIN), person_name=row["person_name"])
+            for row in page_rows
+        ],
         next_cursor=next_cursor,
         as_of=as_of,
     )

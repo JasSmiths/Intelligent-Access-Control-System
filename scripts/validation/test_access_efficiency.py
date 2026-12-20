@@ -553,6 +553,46 @@ async def test_console_workload(isolated_resources, tmp_path, size):
 
 
 @pytest.mark.parametrize("size", [16, 10000])
+async def test_activity_name_search_workload(isolated_resources, tmp_path, size, monkeypatch):
+    from unittest.mock import AsyncMock
+    from app.api.v1 import events
+
+    runtime = runtime_config_from_values({key: default for key, (_, default, _) in DEFAULT_DYNAMIC_SETTINGS.items()})
+    monkeypatch.setattr(events, "get_runtime_config", AsyncMock(return_value=runtime))
+    await seed_incidents(size)
+    async with AsyncSessionLocal() as session:
+        person = Person(display_name="Robin Cedar", profile_photo_data_url=BLOB)
+        session.add(person)
+        await session.flush()
+        first, second = (await session.scalars(select(AccessEvent)
+            .where(AccessEvent.registration_number.in_(["SYN1", "SYN2"]))
+            .order_by(AccessEvent.occurred_at))).all()
+        first.person_id = person.id
+        second.raw_payload = {"visitor_pass": {"visitor_name": "Guest: Lee Cedar"}}
+        await session.commit()
+
+    async def visit():
+        async with AsyncSessionLocal() as session:
+            return (await events.events_history(User(role=UserRole.STANDARD), session, q="cedar")).items
+
+    measurements, queries = await measure(visit)
+    assert [item["registration_number"] for item in measurements["output"]] == ["SYN2", "SYN1"]
+    assert len(queries) == 1 and "profile_photo_data_url" not in queries[0][0]
+    query_plans = await plans(queries)
+    write_evidence(tmp_path / f"activity-names-{size}.json", {
+        "dataset": {"events": size}, "measurements": measurements, "query_plans": query_plans,
+    })
+    if size == 10000:
+        for kind in ("actual_plan", "generic_plan"):
+            nodes = list(plan_nodes(query_plans[0][kind]))
+            assert {"ix_access_events_activity", "ix_access_events_visitor_name"} <= {
+                node.get("Index Name") for node in nodes}
+            for node in nodes:
+                if node.get("Relation Name") == "access_events" and node["Actual Loops"]:
+                    assert node["Actual Rows"] + node.get("Rows Removed by Filter", 0) < 20
+
+
+@pytest.mark.parametrize("size", [16, 10000])
 async def test_search_history_workload(isolated_resources, tmp_path, size):
     from app.api.v1.search import global_search
 

@@ -18,7 +18,6 @@ from app.models import (
     GateCommandRecord,
     MissedExitRecoveryAttempt,
     NotificationRun,
-    Person,
 )
 from app.modules.access_devices.base import admission_target
 from app.services.access.delivery import (
@@ -29,6 +28,7 @@ from app.services.access.delivery import (
 )
 from app.services.access.event_reads import (
     EVENT_DETAIL,
+    EVENT_PERSON_NAME,
     PublicAccessEvent,
     VisitOutcome,
     automatic_garages,
@@ -317,8 +317,7 @@ async def activity_detail(
     raw = AccessEvent.raw_payload
     query = EVENT_DETAIL.add_columns(
         AccessEvent.vehicle_id, AccessEvent.person_id,
-        select(Person.display_name).where(Person.id == AccessEvent.person_id).correlate(AccessEvent)
-        .scalar_subquery().label("person_name"),
+        EVENT_PERSON_NAME,
         raw["best"][KNOWN_VEHICLE_PLATE_MATCH_PAYLOAD_KEY].label("match"),
         raw["visitor_reservation"]["status"].astext.label("pass_conflict"),
         raw["schedule"]["source"].astext.label("schedule_source"),

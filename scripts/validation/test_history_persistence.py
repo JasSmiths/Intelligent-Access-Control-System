@@ -631,6 +631,49 @@ async def test_group_detail_dashboard_and_history_keep_latest_available_image(tm
         assert detail.pop("as_of") and detail == group
 
 
+async def test_activity_names_follow_event_links_and_search_across_pages():
+    from app.models import Person, Vehicle
+
+    family, admin = await synthetic_user(UserRole.STANDARD), await synthetic_user()
+    stamp = datetime.now(UTC) - timedelta(minutes=3)
+    async with AsyncSessionLocal() as session:
+        original = Person(display_name="Casey North", profile_photo_data_url="private-photo")
+        current = Person(display_name="New owner")
+        vehicle = Vehicle(registration_number="EV12 OLD", owner=current)
+        session.add_all([vehicle, original])
+        await session.flush()
+
+        def visit(plate, **fields):
+            return AccessEvent(id=uuid4(), occurred_at=stamp, registration_number=plate,
+                direction=AccessDirection.ENTRY, decision=AccessDecision.GRANTED, confidence=1,
+                source="fixture", **fields)
+
+        # One row matches both registration and person. An unrelated newer
+        # observation must not use up the page before name filtering.
+        resident = visit("NORTH1", person_id=original.id)
+        linked = visit(vehicle.registration_number, vehicle_id=vehicle.id, person_id=original.id)
+        visitor = visit("GUEST1", raw_payload={"visitor_pass": {"visitor_name": "Rowan North%_",
+            "visitor_phone": "private-phone"}})
+        unrelated = visit("OTHER", raw_payload={"visitor_pass": {"visitor_name": {"private": "North"}}})
+        unrelated.occurred_at += timedelta(seconds=5)
+        session.add_all([resident, linked, visitor, unrelated])
+        await session.flush()
+        for actor in (family, admin):
+            first = await events.events_history(actor, session, q="noRTh", limit=2)
+            assert first.next_cursor and len(first.items) == 2
+            last = await events.events_history(actor, session, q="noRTh", limit=2, cursor=first.next_cursor)
+            rows = first.items + last.items
+            assert not last.next_cursor
+            assert [item["id"] for item in rows] == sorted(map(str, [resident.id, linked.id, visitor.id]), reverse=True)
+            assert len([item for item in rows if item["person_name"] == "Casey North"]) == 2
+            assert "private" not in str(rows)
+            guest, = (await events.events_history(actor, session, q="North%_")).items
+            assert guest["person_name"] is None and guest["visitor_name"] == "Rowan North%_"
+            assert not (await events.events_history(actor, session, q="North", direction=AccessDirection.EXIT)).items
+            for term in ("New owner", "private-phone", "private-photo"):
+                assert not (await events.events_history(actor, session, q=term)).items
+
+
 async def test_formatted_registration_search_and_literal_wildcards(monkeypatch):
     monkeypatch.setattr(access, "get_runtime_config", _site_config)
     actor = await synthetic_user()

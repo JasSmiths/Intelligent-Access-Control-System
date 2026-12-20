@@ -10,7 +10,9 @@ function historyEventMatches(path: string, event: RealtimeMessage) {
   if (event.type === "access_event.finalized" || event.type === "access_event.updated" || event.type === "access_event.finalize_failed") return true;
   if (event.type === "alerts.updated") return path.includes("alerts") || path.includes("events");
   if (path.includes("alerts")) return false;
-  return event.type === "vehicle_information.updated" || event.type.startsWith("visitor_pass.") || ["vehicle", "visitor_pass"].includes(auditResource(event));
+  const resource = auditResource(event);
+  return event.type === "vehicle_information.updated" || event.type.startsWith("visitor_pass.") ||
+    ["vehicle", "visitor_pass"].includes(resource) || (resource === "person" && path === "/api/v1/events/history");
 }
 
 export function useHistoryPage<T>(path: string, filters: URLSearchParams) {

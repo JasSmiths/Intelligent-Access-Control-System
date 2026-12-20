@@ -78,6 +78,19 @@ function signalHistory() {
   let now = 0; vi.spyOn(Date, "now").mockImplementation(() => now);
   return { signals, wrapper, advance: () => { now += 6000; } };
 }
+
+it("rechecks a name filter when a linked person changes", async () => {
+  const { signals, wrapper, advance } = signalHistory();
+  const fetcher = vi.fn().mockResolvedValueOnce(page([1], null)).mockResolvedValueOnce(page([], null));
+  vi.stubGlobal("fetch", fetcher);
+  const { result } = renderHook(() => useHistoryPage<number>("/api/v1/events/history", new URLSearchParams({ q: "Robin" })), { wrapper });
+  await waitFor(() => expect(result.current.items).toEqual([1]));
+  advance();
+  await act(async () => { await signals.publish({ type: "realtime", message: { type: "audit.log.created", payload: { action: "person.update" } } }); });
+  expect(result.current.items).toEqual([]);
+  expect(fetcher.mock.calls[1][0]).toContain("q=Robin");
+});
+
 it.each(["previous", "failed-next"] as const)("refreshes the displayed first page after %s without a stale pending navigation target", async (navigation) => {
   const { signals, wrapper, advance } = signalHistory();
   const fetcher = vi.fn().mockResolvedValueOnce(page([1], "older"))

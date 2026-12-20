@@ -1,6 +1,8 @@
 import { api } from "./client";
 import type { AccessEvent, MovementSagaSummary, VisitOutcome } from "./types";
 
+export type HistoryVisit = AccessEvent & { person_name: string | null };
+
 type ActivityRecord = {
   kind: "movement" | "gate" | "target" | "garage" | "audit" | "notification" | "recovery";
   id: string;

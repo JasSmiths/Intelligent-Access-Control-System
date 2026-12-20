@@ -261,6 +261,12 @@ or Needs attention. Use `/activity?event=<id>` to open a visit. Technical filter
 `/movements` and `/activity?movement=<id>` require an Admin account. The
 [movement API](../backend/app/api/v1/access.py) enforces that boundary.
 
+Each `GET /api/v1/events/history` item includes `person_name`, the current display
+name of the person linked to that event, or null. Reassigning the plate cannot
+relabel old visits. Activity falls back to the recorded visitor name and then
+the plate. Search matches names, plates and sources before pagination. A row
+opens visit details. Its photo button loads the snapshot separately on request.
+
 [Visit reads](../backend/app/services/access/event_reads.py) derive the same
 outcome for list rows, movement filters and detail. Finishing a workflow cannot
 prove admission. A denial stays a denial. Confirmation needs verified admission

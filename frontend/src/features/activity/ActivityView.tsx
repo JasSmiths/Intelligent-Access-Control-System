@@ -1,14 +1,14 @@
-import { Activity, ArrowDownLeft, ArrowUpRight, Ban, Camera, ChevronRight, RefreshCw, ScanLine } from "lucide-react";
+import { Activity, RefreshCw } from "lucide-react";
 import React from "react";
-import type { Movement } from "../../api/activity";
-import { visitOutcomes, type AccessEvent, type NavigateToView, type UserAccount } from "../../api/types";
-import { visitorEventDisplayName } from "../../lib/format";
+import type { HistoryVisit, Movement } from "../../api/activity";
+import { visitOutcomes, type NavigateToView, type UserAccount } from "../../api/types";
 import { useHistoryPage } from "../../lib/useHistoryPage";
 import { HistoryPagination } from "../../ui/HistoryPagination";
-import { DateInput, Badge, EmptyState, ErrorState, LoadingState, Toolbar } from "../../ui/primitives";
+import { DateInput, EmptyState, ErrorState, LoadingState, Toolbar } from "../../ui/primitives";
 import { RecoveryAttempts } from "../missedExitRecovery/RecoveryAttempts";
 import { ActivityDetail } from "./ActivityDetail";
-import { isManualVisit, outcomes } from "./outcome";
+import { ActivityTable } from "./ActivityTable";
+import { outcomes } from "./outcome";
 import "./activity.css";
 
 const visits = [
@@ -20,8 +20,6 @@ const adminViews = [
   ["movements", "All movements"], ["recovery", "Recovery attempts"]
 ] as const;
 const movements = ["movements", "suppressed", "needs_reconciliation"];
-const day = new Intl.DateTimeFormat(undefined, { weekday: "short", day: "numeric", month: "long", year: "numeric" });
-const time = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
 
 export function ActivityView({ user, search, navigate }: { user: UserAccount; search: string; navigate: NavigateToView }) {
   const query = new URLSearchParams(search);
@@ -74,14 +72,15 @@ function VisitHistory({ filter, admin, event, movement, open, close }: {
   } else if (filter === "denied") filters.set("decision", "denied");
   else if (filter === "movements" && state) filters.set("category", state);
   else if (filter !== "all" && filter !== "movements") filters.set("category", filter);
-  const history = useHistoryPage<AccessEvent | Movement>(
+  const history = useHistoryPage<HistoryVisit | Movement>(
     movementList ? "/api/v1/access/movements/history" : "/api/v1/events/history", filters);
   const filtered = query || from || to || (state && filter === "movements");
   const id = event || movement;
 
   return <>
     <div className="history-filters" aria-label="Activity filters">
-      <label>Search activity<input type="search" maxLength={120} value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Plate or source" /></label>
+      <label>Search activity<input type="search" maxLength={120} value={query} onChange={(e) => setQuery(e.target.value)}
+        placeholder={movementList ? "Plate or source" : "Name, plate, source"} /></label>
       <label>From<DateInput hint="Any date" type="date" value={from} onChange={(e) => setFrom(e.target.value)} /></label>
       <label>Before<DateInput hint="Any date" type="date" value={to} onChange={(e) => setTo(e.target.value)} /></label>
       {filter === "movements" && <label>Status<select value={state} onChange={(e) => setState(e.target.value)}>
@@ -89,20 +88,14 @@ function VisitHistory({ filter, admin, event, movement, open, close }: {
         {visitOutcomes.map((key) => <option key={key} value={key}>{outcomes[key].label}</option>)}
       </select></label>}
       {filtered && <button className="secondary-button" type="button" onClick={() => { setQuery(""); setFrom(""); setTo(""); setState(""); }}>Clear filters</button>}
-      <button className="secondary-button" type="button" onClick={history.refresh} disabled={history.loading}><RefreshCw size={15} /> Refresh</button>
+      <button className="secondary-button activity-reload" type="button" aria-label="Refresh" onClick={history.refresh}
+        disabled={history.loading}><RefreshCw size={15} /><span>Refresh</span></button>
       {(from || to) && <p className="history-date-hint">Dates use the site timezone. Before excludes the selected date.</p>}
     </div>
     {history.newActivity && <button className="history-new-activity" type="button" onClick={history.refresh}>New activity available. Return to latest.</button>}
     {history.error && <ErrorState title="Activity unavailable" description={history.error} onRetry={history.refresh} retrying={history.loading} />}
     <div className="activity-feed">
-      {history.items.map((item, index) => {
-        const date = day.format(new Date(item.occurred_at));
-        const showDay = !index || day.format(new Date(history.items[index - 1].occurred_at)) !== date;
-        return <React.Fragment key={item.id}>
-          {showDay && <h2>{date}</h2>}
-          <VisitRow item={item} onClick={() => open("access_event_id" in item ? "movement" : "event", item.id)} />
-        </React.Fragment>;
-      })}
+      {history.items.length > 0 && <ActivityTable items={history.items} movements={movementList} open={open} />}
       {history.loading && <LoadingState label="Loading activity…" compact={!!history.items.length} />}
       {!history.loading && !history.error && !history.items.length && <EmptyState icon={Activity}
         label={filtered || filter !== "all" ? "No activity matches these filters." : "No activity recorded yet."} />}
@@ -111,27 +104,4 @@ function VisitHistory({ filter, admin, event, movement, open, close }: {
     {id && <ActivityDetail key={`${event ? "event" : "movement"}:${id}`} id={id} kind={event ? "event" : "movement"} admin={admin}
       close={close} open={open} onFlag={history.refresh} />}
   </>;
-}
-
-function VisitRow({ item, onClick }: { item: AccessEvent | Movement; onClick: () => void }) {
-  const movement = "access_event_id" in item;
-  const status = outcomes[item.outcome] ?? outcomes.unknown;
-  const Icon = item.outcome === "denied" ? Ban : item.direction === "entry" ? ArrowDownLeft :
-    item.direction === "exit" ? ArrowUpRight : ScanLine;
-  const direction = item.direction === "exit" ? "Departure" : item.direction === "entry" ? "Arrival" : "Camera reading";
-  const context = item.outcome === "external" || item.outcome === "historical" ? direction : null;
-  const visitor = !movement && visitorEventDisplayName(item);
-  return <button className="activity-row" type="button" onClick={onClick} aria-haspopup="dialog">
-    <time dateTime={item.occurred_at}>{time.format(new Date(item.occurred_at))}</time>
-    <span className={`activity-icon ${status.tone}`}><Icon size={18} aria-hidden /></span>
-    <span className="activity-subject"><strong>{visitor || item.registration_number || "Unknown vehicle"}</strong>
-      {(visitor || context) && <small>{[visitor && item.registration_number, context].filter(Boolean).join(" · ")}</small>}</span>
-    <span className="activity-indicators">
-      {!movement && item.snapshot_url && <Camera size={15} aria-label="Snapshot available" />}
-      {!movement && item.open_anomaly_count > 0 && <Badge tone="amber">{item.open_anomaly_count} {item.open_anomaly_count === 1 ? "alert" : "alerts"}</Badge>}
-      {movement && item.reconciliation_required && <Badge tone="amber">Needs review</Badge>}
-      <Badge tone={status.tone}>{isManualVisit(item) ? "Manual" : status.label}</Badge>
-    </span>
-    <ChevronRight size={17} aria-hidden />
-  </button>;
 }

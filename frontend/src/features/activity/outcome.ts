@@ -16,3 +16,19 @@ export const outcomes = {
   suppressed: { compact: "Skipped", label: "Suppressed", tone: "gray" },
   unknown: { compact: "Uncertain", label: "Outcome uncertain", tone: "gray" }
 } satisfies Record<VisitOutcome, { compact: string; label: string; tone: BadgeTone }>;
+
+// Movement is already labelled in the table. A departure records direction
+// without asserting that an entry or a device command was verified.
+export function activityStatus(item: Pick<AccessEvent, "source" | "outcome">): { label: string; tone: BadgeTone } {
+  const status = outcomes[item.outcome] ?? outcomes.unknown;
+  switch (item.outcome) {
+    case "confirmed": return { label: "Confirmed", tone: status.tone };
+    case "departure": return { label: "Recorded", tone: "blue" };
+    case "historical": return { label: isManualVisit(item) ? "Manual" : status.label, tone: status.tone };
+    case "pending":
+    case "unknown": return { label: status.compact, tone: "amber" };
+    case "failed":
+    case "denied": return { label: status.compact, tone: status.tone };
+    default: return status;
+  }
+}

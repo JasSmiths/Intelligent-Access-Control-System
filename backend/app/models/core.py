@@ -932,6 +932,19 @@ EVENT_SEARCH_TEXT = func.lower(
 ).label("search_text")
 Index("ix_access_events_search", EVENT_SEARCH_TEXT, postgresql_using="gin",
       postgresql_ops={"search_text": "gin_trgm_ops"})
+# Keep the JSON path literal so prepared searches can use the same expression
+# as the index. Only the public string is searchable, never a provider object.
+_visitor_path = literal_column("'{visitor_pass,visitor_name}'")
+EVENT_VISITOR_IS_TEXT = func.jsonb_typeof(AccessEvent.raw_payload.op("#>")(_visitor_path)) == literal_column("'string'")
+EVENT_VISITOR_NAME = AccessEvent.raw_payload.op("#>>", return_type=Text())(_visitor_path)
+Index("ix_access_events_visitor_name", EVENT_VISITOR_NAME.label("visitor"), postgresql_using="gin",
+      postgresql_ops={"visitor": "gin_trgm_ops"}, postgresql_where=EVENT_VISITOR_IS_TEXT)
+Index(
+    "ix_access_events_activity",
+    func.upper(func.regexp_replace(AccessEvent.registration_number, literal_column("'[^A-Za-z0-9]'"),
+                                  literal_column("''"), literal_column("'g'"))).label("plate"),
+    AccessEvent.source, postgresql_using="gin", postgresql_ops={"plate": "gin_trgm_ops", "source": "gin_trgm_ops"},
+)
 Index("ix_access_events_created_at", AccessEvent.created_at)
 Index(
     "ix_access_events_decision_occurred_person_vehicle",

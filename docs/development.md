@@ -388,6 +388,12 @@ a recovery version. Reconcile any difference before applying the migration.
 Existing reviews, legacy history and original deliveries are preserved. This
 step queues no work, sends no messages and makes no device calls.
 
+The [Activity search migration](../backend/alembic/versions/20261220_0031_activity_search.py)
+uses the existing `pg_trgm` extension. Allow disk space and a maintenance
+window for two GIN index builds on `access_events`. One covers normalised
+plates and sources. The other covers only recorded visitor names. These builds
+block writes to the table until the migration commits.
+
 For an existing PostgreSQL 16 installation, review its indexes before rollout.
 The release recommends rebuilding B-tree indexes on `bpchar`, GiST indexes
 using `gist_trgm_ops`, and GIN indexes when corruption is suspected. IACS

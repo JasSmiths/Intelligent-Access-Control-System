@@ -550,6 +550,84 @@ test("retains older investigation activity across updates and retries failed evi
   expect(unexpected).toEqual([]);
 });
 
+test("Activity aligns visit columns and opens photos independently of details", async ({ page }, testInfo) => {
+  const unexpected = await installFixtures(page, "standard");
+  const url = "/api/v1/events/event-1/snapshot";
+  const visit = { ...event, person_name: person.display_name, snapshot_url: url };
+  const items = [
+    visit,
+    { ...visit, direction: "exit", outcome: "departure" },
+    { ...event, visitor_name: "Guest: Sam Hughes", registration_number: "GL24 TKV", snapshot_url: "/api/v1/events/event-3/snapshot" },
+    { ...event, direction: "denied", decision: "denied", outcome: "denied", registration_number: "QT18 XYZ", open_anomaly_count: 2, snapshot_url: url },
+    { ...visit, outcome: "pending", registration_number: "EN24 HJT", snapshot_url: null },
+    { ...event, person_name: "Christopher Patel-Harrison", registration_number: "PK18 NOP", direction: "exit", outcome: "historical", source: "operator_reported_backfill" },
+    { ...visit, outcome: "failed", open_anomaly_count: 1 },
+    { ...visit, direction: "exit", outcome: "departure" }
+  ].map((item, index) => {
+    // Keep the two local date groups independent of the test runner's UTC offset.
+    const stamp = new Date(2026, 8, index < 6 ? 23 : 22, 11, 30 - index * 76).toISOString();
+    return { ...item, id: `event-${index + 1}`, occurred_at: stamp, snapshot_captured_at: item.snapshot_url ? stamp : null };
+  });
+  let images = 0, details = 0;
+  page.on("request", request => { if (new URL(request.url()).pathname === "/api/v1/events/event-1") details++; });
+  await page.route("**/api/v1/events/history?**", route => route.fulfill({ json: history(items) }));
+  await page.route("**/api/v1/events/*/snapshot", route => ++images === 1 ? route.fulfill({ status: 404 }) :
+    route.fulfill({ path: "public/favicon.svg", contentType: "image/svg+xml", headers: { "Cache-Control": "private, no-store" } }));
+  await page.goto("/activity");
+  const feed = page.locator(".activity-feed");
+  const first = feed.locator(".activity-entry").first();
+  const photo = first.getByRole("button", { name: /View photo/ });
+  await expect(photo).toBeVisible();
+  await expect(feed.getByRole("heading")).toHaveCount(2);
+  await expect(feed.getByRole("button", { name: /View photo/ })).toHaveCount(6);
+  for (const [width, height] of [[1440, 960], [1024, 760], [768, 1024], [390, 844], [320, 640], [280, 640], [740, 340]]) {
+    await page.setViewportSize({ width, height });
+    const rects = await feed.locator(".activity-status .badge").evaluateAll(elements =>
+      elements.map(node => { const { x, width, height } = node.getBoundingClientRect(); return { x, width, height }; }));
+    expect(new Set(rects.map(rect => rect.width)).size).toBe(1);
+    expect(new Set(rects.map(rect => rect.height)).size).toBe(1);
+    expect(new Set(rects.map(rect => rect.x)).size).toBe(1);
+    if (width === 1440) expect((await first.boundingBox())!.height).toBeLessThanOrEqual(58);
+    const overlap = await feed.locator(".activity-entry").evaluateAll(rows => rows.some(row => {
+      const movement = row.querySelector(".activity-movement span")!;
+      const status = row.querySelector(".badge")!.getBoundingClientRect();
+      return movement.getBoundingClientRect().left + movement.scrollWidth > status.left + 1;
+    }));
+    expect(overlap, `Movement overlaps status at ${width}px`).toBe(false);
+    expect(await feed.evaluate(node => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);
+    await page.screenshot({ fullPage: true, animations: "disabled", path: testInfo.outputPath(`activity-table-${width}.png`) });
+  }
+  await page.setViewportSize({ width: 390, height: 640 });
+  await photo.focus();
+  expect(images).toBe(0);
+  await photo.press("Enter");
+  const preview = page.getByRole("dialog", { name: /Ada Resident · AB12 CDE/ });
+  await expect(preview.getByRole("alert")).toContainText("unavailable");
+  await preview.getByRole("button", { name: "Try again" }).click();
+  await expect(preview.getByRole("img")).toBeVisible();
+  expect(images).toBe(2);
+  await page.keyboard.press("Escape");
+  await expect(photo).toBeFocused();
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.evaluate(() => { document.documentElement.dataset.theme = "dark"; });
+  await page.screenshot({ fullPage: true, animations: "disabled", path: testInfo.outputPath("activity-table-dark.png") });
+  await feed.getByRole("button", { name: /View photo for GL24 TKV/ }).click();
+  const guest = page.getByRole("dialog", { name: /Sam Hughes · GL24 TKV/ });
+  const image = guest.getByRole("img");
+  await expect(image).toHaveAttribute("src", "/api/v1/events/event-3/snapshot");
+  expect((await image.boundingBox())!.width).toBeGreaterThan(800);
+  await page.mouse.click(5, 5);
+  await expect(guest).toHaveCount(0);
+  expect(details).toBe(0);
+  await expect(page).toHaveURL(/\/activity$/);
+  const status = (await first.locator(".activity-status").boundingBox())!;
+  await page.mouse.click(status.x + status.width / 2, status.y + status.height / 2);
+  await expect(page.getByRole("dialog", { name: "Ada Resident arrived" })).toBeVisible();
+  expect(details).toBe(1);
+  expect(images).toBe(3);
+  expect(unexpected).toEqual([]);
+});
+
 test("Activity keeps movement evidence, filters and history on desktop and mobile", async ({ page }, testInfo) => {
   const unexpected = await installFixtures(page);
   const seen: string[] = [];
@@ -1035,10 +1113,12 @@ test("Activity keeps the older page, search and scroll when returning from a vis
     const params = new URL(route.request().url()).searchParams;
     const cursor = params.get("cursor");
     if (cursor) older.push(params.get("q") ?? "");
-    const items = Array.from({ length: 50 }, (_, index) =>
-      ({ ...event, id: index === 30 && cursor ? event.id : `fixture-${cursor ?? "new"}-${index}` }));
+    const items = Array.from({ length: 50 }, (_, index) => index === 30 && cursor
+      ? { ...event, person_name: "Ada Resident", snapshot_url: "/api/v1/events/event-1/snapshot" }
+      : { ...event, id: `fixture-${cursor ?? "new"}-${index}` });
     return route.fulfill({ json: { ...history(items), next_cursor: cursor ? null : "earlier" } });
   });
+  await page.route("**/api/v1/events/event-1/snapshot", route => route.fulfill({ path: "public/favicon.svg" }));
   await page.goto("/activity");
   await page.getByLabel("Search activity").fill("AB12");
   await page.getByRole("button", { name: "Next page" }).click();
@@ -1046,6 +1126,13 @@ test("Activity keeps the older page, search and scroll when returning from a vis
   const row = page.locator(".activity-row").nth(30);
   await row.scrollIntoViewIfNeeded();
   const top = await row.evaluate(node => node.getBoundingClientRect().top);
+  const photo = page.getByRole("button", { name: /View photo for AB12 CDE/ });
+  await photo.click();
+  await expect(page.getByRole("img", { name: "Snapshot for AB12 CDE" })).toBeVisible();
+  await page.getByRole("button", { name: "Close photo" }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(photo).toBeFocused();
+  await expect.poll(async () => Math.abs(await row.evaluate(node => node.getBoundingClientRect().top) - top)).toBeLessThan(3);
   await row.click();
   const detail = page.getByRole("dialog", { name: "Ada Resident arrived" });
   await expect(detail).toHaveCount(1);
