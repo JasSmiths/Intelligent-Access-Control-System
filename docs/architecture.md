@@ -264,7 +264,10 @@ or Needs attention. Use `/activity?event=<id>` to open a visit. Technical filter
 Each `GET /api/v1/events/history` item includes `person_name`, the current display
 name of the person linked to that event, or null. Reassigning the plate cannot
 relabel old visits. Activity falls back to the recorded visitor name and then
-the plate. Search matches names, plates and sources before pagination. A row
+the plate. For unnamed, unregistered vehicles, the optional `vehicle_description`
+under the plate uses the visit's saved colour, make and short model name.
+It shares the announcement rules for shortening models and needs no new lookup.
+Search matches names, plates and sources before pagination. A row
 opens visit details. Its photo button loads the snapshot separately on request.
 
 [Visit reads](../backend/app/services/access/event_reads.py) derive the same

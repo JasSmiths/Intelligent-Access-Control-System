@@ -10,7 +10,7 @@ import uuid
 from collections.abc import Mapping
 from datetime import datetime
 from enum import Enum, StrEnum
-from typing import Any
+from typing import Any, NotRequired
 
 from sqlalchemy import ColumnElement, case, func, literal, literal_column, or_, select, true
 from sqlalchemy.orm import aliased, defer, selectinload
@@ -22,6 +22,7 @@ from app.models.core import EVENT_VISITOR_IS_TEXT, EVENT_VISITOR_NAME
 from app.models.enums import AccessDecision, AccessDirection, MovementSagaState
 from app.services.access.plate_matching import history_match
 from app.services.snapshots import access_event_snapshot_url
+from app.services.vehicle_information_contracts import vehicle_model_name
 
 
 class VisitOutcome(StrEnum):
@@ -91,6 +92,7 @@ class PublicAccessEvent(TypedDict):
 
 class HistoryVisit(PublicAccessEvent):
     person_name: str | None
+    vehicle_description: NotRequired[str]
 
 
 def _text_json(path: Any) -> Any:
@@ -162,6 +164,20 @@ EVENT_SUMMARY, EVENT_DETAIL = _event_queries()
 EVENT_PERSON_NAME = (
     select(Person.display_name).where(Person.id == AccessEvent.person_id)
     .correlate(AccessEvent).scalar_subquery().label("person_name")
+)
+
+
+def _unregistered_vehicle_field(key: str) -> ColumnElement[str | None]:
+    # Use the event's own data even if the plate has since been registered.
+    value = _text_json(AccessEvent.raw_payload["vehicle_information"][key])
+    return case((AccessEvent.vehicle_id.is_(None), value)).label(f"vehicle_{key}")
+
+
+HISTORY_COLUMNS = (
+    EVENT_PERSON_NAME,
+    _unregistered_vehicle_field("colour"),
+    _unregistered_vehicle_field("make"),
+    _unregistered_vehicle_field("model"),
 )
 
 
@@ -258,6 +274,21 @@ def public_event_payload(row: Mapping[str, Any], *, admin: bool) -> PublicAccess
         "snapshot_camera": row["snapshot_camera"] if has_snapshot else None,
         "movement_saga": movement,
     }
+
+
+def history_visit_payload(row: Mapping[str, Any], *, admin: bool) -> HistoryVisit:
+    visit = HistoryVisit(**public_event_payload(row, admin=admin), person_name=row["person_name"])
+    if visit["person_name"] or visit["visitor_name"]:
+        return visit
+    colour = (row["vehicle_colour"] or "").strip().title()
+    make = (row["vehicle_make"] or "").strip()
+    # Earlier visits can still have the full trim and powertrain in their model.
+    model = vehicle_model_name(make, row["vehicle_model"])
+    make = make.upper() if len(make) <= 3 else make.title()
+    description = " ".join(part for part in (colour, make, model) if part)
+    if description:
+        visit["vehicle_description"] = description
+    return visit
 
 
 def automatic_garages(event_id: uuid.UUID) -> Select[Any]:

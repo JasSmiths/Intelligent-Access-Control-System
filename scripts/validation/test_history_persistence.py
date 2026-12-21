@@ -650,10 +650,11 @@ async def test_activity_names_follow_event_links_and_search_across_pages():
 
         # One row matches both registration and person. An unrelated newer
         # observation must not use up the page before name filtering.
-        resident = visit("NORTH1", person_id=original.id)
+        info = {"colour": "BLUE", "make": "FORD", "model": "TRANSIT CUSTOM"}
+        resident = visit("NORTH1", person_id=original.id, raw_payload={"vehicle_information": info})
         linked = visit(vehicle.registration_number, vehicle_id=vehicle.id, person_id=original.id)
         visitor = visit("GUEST1", raw_payload={"visitor_pass": {"visitor_name": "Rowan North%_",
-            "visitor_phone": "private-phone"}})
+            "visitor_phone": "private-phone"}, "vehicle_information": info})
         unrelated = visit("OTHER", raw_payload={"visitor_pass": {"visitor_name": {"private": "North"}}})
         unrelated.occurred_at += timedelta(seconds=5)
         session.add_all([resident, linked, visitor, unrelated])
@@ -666,12 +667,46 @@ async def test_activity_names_follow_event_links_and_search_across_pages():
             assert not last.next_cursor
             assert [item["id"] for item in rows] == sorted(map(str, [resident.id, linked.id, visitor.id]), reverse=True)
             assert len([item for item in rows if item["person_name"] == "Casey North"]) == 2
+            assert all("vehicle_description" not in item for item in rows)
             assert "private" not in str(rows)
             guest, = (await events.events_history(actor, session, q="North%_")).items
             assert guest["person_name"] is None and guest["visitor_name"] == "Rowan North%_"
             assert not (await events.events_history(actor, session, q="North", direction=AccessDirection.EXIT)).items
             for term in ("New owner", "private-phone", "private-photo"):
                 assert not (await events.events_history(actor, session, q=term)).items
+
+
+async def test_activity_describes_unregistered_vehicles_from_the_visit_only():
+    from app.models import Vehicle
+
+    async with AsyncSessionLocal() as session:
+        registered = Vehicle(registration_number="DEMO1")
+        session.add(registered)
+        await session.flush()
+
+        def visit(plate, info, **fields):
+            return AccessEvent(id=uuid4(), occurred_at=datetime.now(UTC), registration_number=plate,
+                direction=AccessDirection.DENIED, decision=AccessDecision.DENIED, confidence=1,
+                source="fixture", raw_payload={"vehicle_information": info}, **fields)
+
+        # The same plate was unregistered at the first visit, then linked later.
+        bmw = {"colour": " BLUE ", "make": "BMW", "model": "3 SERIES 320D M SPORT",
+               "providers": {"private": "provider evidence"}}
+        earlier = visit("DEMO1", bmw)
+        linked = visit("DEMO1", bmw, vehicle_id=registered.id)
+        partial = visit("DEMO2", {"colour": "red", "make": "FORD"})
+        malformed = visit("DEMO3", {"colour": " ", "make": ["private"], "model": {"private": 1}})
+        session.add_all([earlier, linked, partial, malformed])
+        await session.flush()
+
+        for actor in (await synthetic_user(UserRole.STANDARD), await synthetic_user()):
+            page = await events.events_history(actor, session, q="DEMO")
+            rows = {item["id"]: item for item in page.items}
+            assert rows[str(earlier.id)]["vehicle_description"] == "Blue BMW 3 Series"
+            assert rows[str(partial.id)]["vehicle_description"] == "Red Ford"
+            assert "vehicle_description" not in rows[str(linked.id)]
+            assert "vehicle_description" not in rows[str(malformed.id)]
+            assert "private" not in str(rows)
 
 
 async def test_formatted_registration_search_and_literal_wildcards(monkeypatch):

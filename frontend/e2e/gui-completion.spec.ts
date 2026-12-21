@@ -558,7 +558,8 @@ test("Activity aligns visit columns and opens photos independently of details", 
     visit,
     { ...visit, direction: "exit", outcome: "departure" },
     { ...event, visitor_name: "Guest: Sam Hughes", registration_number: "GL24 TKV", snapshot_url: "/api/v1/events/event-3/snapshot" },
-    { ...event, direction: "denied", decision: "denied", outcome: "denied", registration_number: "QT18 XYZ", open_anomaly_count: 2, snapshot_url: url },
+    { ...event, direction: "denied", decision: "denied", outcome: "denied", registration_number: "QT18 XYZ",
+      vehicle_description: "Blue BMW 3 Series", open_anomaly_count: 2, snapshot_url: url },
     { ...visit, outcome: "pending", registration_number: "EN24 HJT", snapshot_url: null },
     { ...event, person_name: "Christopher Patel-Harrison", registration_number: "PK18 NOP", direction: "exit", outcome: "historical", source: "operator_reported_backfill" },
     { ...visit, outcome: "failed", open_anomaly_count: 1 },
@@ -578,6 +579,7 @@ test("Activity aligns visit columns and opens photos independently of details", 
   const first = feed.locator(".activity-entry").first();
   const photo = first.getByRole("button", { name: /View photo/ });
   await expect(photo).toBeVisible();
+  await expect(feed.getByRole("button", { name: /QT18 XYZ Blue BMW 3 Series/ })).toBeVisible();
   await expect(feed.getByRole("heading")).toHaveCount(2);
   await expect(feed.getByRole("button", { name: /View photo/ })).toHaveCount(6);
   for (const [width, height] of [[1440, 960], [1024, 760], [768, 1024], [390, 844], [320, 640], [280, 640], [740, 340]]) {

@@ -52,6 +52,8 @@ function VisitRow({ item, open, preview }: { item: Item; open: OpenDetails; prev
   const movement = "access_event_id" in item;
   const name = movement ? "" : visitName(item);
   const plate = item.registration_number || "Unknown vehicle";
+  const primary = name || plate;
+  const secondary = name ? plate : !movement && item.vehicle_description;
   const when = time.format(new Date(item.occurred_at));
   const status = activityStatus(item);
   const [Icon, direction] = item.outcome === "denied" ? [Ban, "Access attempt"] as const
@@ -64,9 +66,9 @@ function VisitRow({ item, open, preview }: { item: Item; open: OpenDetails; prev
     <td className="activity-time"><time dateTime={item.occurred_at}>{when}</time></td>
     <td className="activity-subject">
       <button className="activity-row" type="button" aria-haspopup="dialog"
-        aria-label={[name, plate, when, direction, status.label, issue].filter(Boolean).join(" ")}
+        aria-label={[primary, secondary, when, direction, status.label, issue].filter(Boolean).join(" ")}
         onClick={() => open(movement ? "movement" : "event", item.id)}>
-        <strong>{name || plate}</strong> {name && <small>{plate}</small>}
+        <strong>{primary}</strong> {secondary && <small>{secondary}</small>}
       </button>
     </td>
     <td className="activity-movement">

@@ -25,8 +25,9 @@ from app.models import AccessEvent, Anomaly, User
 from app.models.enums import AccessDecision, AccessDirection, AnomalySeverity, AnomalyType, UserRole
 from app.services.access.activity import ActivityDetail, activity_detail
 from app.services.access.event_reads import (
-    EVENT_PERSON_NAME,
+    HISTORY_COLUMNS,
     HistoryVisit,
+    history_visit_payload,
     public_event_page,
     public_event_payload,
 )
@@ -116,7 +117,7 @@ async def events_history(
         query = query.where(
             older_than(AccessEvent.occurred_at, AccessEvent.id, after_stamp, after_id)
         )
-    page = public_event_page(query, limit + 1, search=text).add_columns(EVENT_PERSON_NAME)
+    page = public_event_page(query, limit + 1, search=text).add_columns(*HISTORY_COLUMNS)
     rows = (await session.execute(page)).mappings().all()
     page_rows = rows[:limit]
     next_cursor = (
@@ -126,10 +127,7 @@ async def events_history(
     )
     return HistoryPage[HistoryVisit](
         cursor=cursor or write_cursor(as_of, None, None, filters),
-        items=[
-            HistoryVisit(**public_event_payload(row, admin=_.role == UserRole.ADMIN), person_name=row["person_name"])
-            for row in page_rows
-        ],
+        items=[history_visit_payload(row, admin=_.role == UserRole.ADMIN) for row in page_rows],
         next_cursor=next_cursor,
         as_of=as_of,
     )

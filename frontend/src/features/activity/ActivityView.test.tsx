@@ -41,7 +41,7 @@ it("opens older direct results when the target changes within the same route", a
 it("uses the recorded outcome and only counts open issues, even on completed movements", async () => {
   const base = { ...event("1", "DENIED"), movement_saga: { state: "completed", presence_committed: true } };
   const items = [
-    { ...base, decision: "denied", outcome: "denied", anomaly_count: 1 },
+    { ...base, decision: "denied", outcome: "denied", anomaly_count: 1, vehicle_description: "Blue Ford Transit" },
     { ...base, id: "2", registration_number: "LEGACY", outcome: "unknown" },
     { ...base, id: "3", registration_number: "SUCCESS", anomaly_count: 3, open_anomaly_count: 1 }
   ];
@@ -49,9 +49,13 @@ it("uses the recorded outcome and only counts open issues, even on completed mov
   vi.stubGlobal("fetch", fetcher);
   render(<ActivityView search="?movement=private&filter=movements" navigate={vi.fn()} user={{ role: "standard" } as UserAccount} />);
   const denied = await screen.findByRole("button", { name: /DENIED/ });
-  expect(denied).toHaveAccessibleName(/Access attempt Denied/);
+  expect(denied).toHaveAccessibleName(/DENIED Blue Ford Transit.*Access attempt Denied/);
+  expect(denied.querySelector("strong")).toHaveTextContent("DENIED");
+  expect(denied.querySelector("small")).toHaveTextContent("Blue Ford Transit");
   expect(denied).not.toHaveAccessibleName(/confirmed|alert/i);
-  expect(screen.getByRole("button", { name: /LEGACY/ })).toHaveAccessibleName(/Uncertain/);
+  const legacy = screen.getByRole("button", { name: /LEGACY/ });
+  expect(legacy).toHaveAccessibleName(/Uncertain/);
+  expect(legacy.querySelector("small")).toBeNull();
   expect(screen.getByRole("button", { name: /SUCCESS/ })).toHaveAccessibleName(/Arrival Confirmed 1 alert/);
   expect(screen.getAllByRole("option").map(option => option.textContent)).toEqual(
     ["All visits", "Arrivals", "Departures", "Denied", "Needs attention"]);

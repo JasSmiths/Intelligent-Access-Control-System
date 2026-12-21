@@ -367,7 +367,8 @@ async def test_actual_event_gets_and_publication_share_journal_snapshot_and_pers
     from app.models.enums import MovementSagaState
     from types import SimpleNamespace
     identity = await reserve(snapshot_path="synthetic/missing-file.jpg", snapshot_bytes=123,
-        raw_payload={"movement_saga": {"state": "completed", "presence_committed": True}})
+        raw_payload={"movement_saga": {"state": "completed", "presence_committed": True},
+                     "vehicle_information": {"colour": "BLUE", "make": "FORD", "model": "TRANSIT CUSTOM GLX TDCi"}})
     async with AsyncSessionLocal() as session:
         saga = MovementSagaRecord(idempotency_key=f"synthetic-{identity}", source="synthetic",
             occurred_at=NOW, access_event_id=identity, state=MovementSagaState.FAILED,
@@ -389,7 +390,8 @@ async def test_actual_event_gets_and_publication_share_journal_snapshot_and_pers
     assert payload.pop("activity")["steps"]
     assert payload.pop("evidence")
     assert payload == listed.json()[0]
-    assert history.json()["items"][0] == {**payload, "person_name": None}
+    assert "vehicle_description" not in payload
+    assert history.json()["items"][0] == {**payload, "person_name": None, "vehicle_description": "Blue Ford Transit"}
     assert payload["resource_revision"] == 1
     assert payload["movement_saga"]["state"] == "failed"
     assert payload["movement_saga"]["failure_detail"] is None
