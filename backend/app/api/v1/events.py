@@ -25,7 +25,7 @@ from app.models import AccessEvent, Anomaly, User
 from app.models.enums import AccessDecision, AccessDirection, AnomalySeverity, AnomalyType, UserRole
 from app.services.access.activity import ActivityDetail, activity_detail
 from app.services.access.event_reads import (
-    HISTORY_COLUMNS,
+    HISTORY_SUMMARY,
     HistoryVisit,
     history_visit_payload,
     public_event_page,
@@ -117,8 +117,8 @@ async def events_history(
         query = query.where(
             older_than(AccessEvent.occurred_at, AccessEvent.id, after_stamp, after_id)
         )
-    page = public_event_page(query, limit + 1, search=text).add_columns(*HISTORY_COLUMNS)
-    rows = (await session.execute(page)).mappings().all()
+    page = public_event_page(query, limit + 1, search=text, projection=HISTORY_SUMMARY)
+    rows = (await session.execute(page, {"as_of": as_of, "site_zone": zone.key})).mappings().all()
     page_rows = rows[:limit]
     next_cursor = (
         write_cursor(as_of, page_rows[-1]["occurred_at"], page_rows[-1]["id"], filters)

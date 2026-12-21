@@ -12,7 +12,18 @@ from datetime import datetime
 from enum import Enum, StrEnum
 from typing import Any, NotRequired
 
-from sqlalchemy import ColumnElement, case, func, literal, literal_column, or_, select, true
+from sqlalchemy import (
+    ColumnElement,
+    String,
+    bindparam,
+    case,
+    func,
+    literal,
+    literal_column,
+    or_,
+    select,
+    true,
+)
 from sqlalchemy.orm import aliased, defer, selectinload
 from sqlalchemy.sql import Select
 from typing_extensions import TypedDict
@@ -167,31 +178,18 @@ EVENT_PERSON_NAME = (
 )
 
 
-def _unregistered_vehicle_field(key: str) -> ColumnElement[str | None]:
-    # Use the event's own data even if the plate has since been registered.
-    value = _text_json(AccessEvent.raw_payload["vehicle_information"][key])
-    return case((AccessEvent.vehicle_id.is_(None), value)).label(f"vehicle_{key}")
-
-
-HISTORY_COLUMNS = (
-    EVENT_PERSON_NAME,
-    _unregistered_vehicle_field("colour"),
-    _unregistered_vehicle_field("make"),
-    _unregistered_vehicle_field("model"),
-)
-
-
-def public_event_page(ids: Select[tuple[uuid.UUID]], limit: int, *, search: str = "") -> Select[Any]:
+def public_event_page(
+    ids: Select[tuple[uuid.UUID]], limit: int, *, search: str = "", projection: Select[Any] = EVENT_SUMMARY,
+) -> Select[Any]:
     """Page the IDs before looking up movement and alert evidence, including for broad searches."""
     order = (AccessEvent.occurred_at.desc(), AccessEvent.id.desc())
+    # Generic plans can scan the whole event table to join even a small page
+    # when LIMIT is unknown. Expose the validated size at each paging step.
+    page_size = literal(limit, literal_execute=True)
     if search:
         # Keep each lookup indexable. An event can match both the registered
         # person and the plate, so deduplicate before taking the final page.
-        # A generic plan with an unknown LIMIT favours scanning timestamps
-        # until it finds a match. Supply the bounded page size when preparing it.
-        candidates = ids.add_columns(AccessEvent.occurred_at).order_by(*order).limit(
-            literal(limit, literal_execute=True)
-        )
+        candidates = ids.add_columns(AccessEvent.occurred_at).order_by(*order).limit(page_size)
         events = candidates.where(or_(
             history_match(search, AccessEvent.registration_number, AccessEvent.source),
             EVENT_VISITOR_IS_TEXT & EVENT_VISITOR_NAME.icontains(search, autoescape=True),
@@ -202,11 +200,57 @@ def public_event_page(ids: Select[tuple[uuid.UUID]], limit: int, *, search: str 
         matches = events.union(people).subquery()
         page = (
             select(matches.c.id).order_by(matches.c.occurred_at.desc(), matches.c.id.desc())
-            .limit(limit).subquery()
+            .limit(page_size).subquery()
         )
     else:
-        page = ids.order_by(*order).limit(limit).subquery()
-    return EVENT_SUMMARY.join(page, page.c.id == AccessEvent.id).order_by(*order)
+        page = ids.order_by(*order).limit(page_size).subquery()
+    return projection.join(page, page.c.id == AccessEvent.id).order_by(*order)
+
+
+def _unnamed_vehicle(event: type[AccessEvent]) -> ColumnElement[bool]:
+    return (
+        event.vehicle_id.is_(None) & event.person_id.is_(None)
+        & event.raw_payload["visitor_pass"]["visitor_name"].astext.is_(None)
+    )
+
+
+def _vehicle_fields(event: type[AccessEvent]) -> dict[str, ColumnElement[str | None]]:
+    info = event.raw_payload["vehicle_information"]
+    return {
+        key: func.nullif(func.btrim(_text_json(info[key])), "")
+        for key in ("colour", "make", "model")
+    }
+
+
+def _history_query() -> Select[Any]:
+    """Fill a missing label from an earlier exact plate match in the same site day."""
+    earlier = aliased(AccessEvent)
+    own = _vehicle_fields(AccessEvent)
+    saved = _vehicle_fields(earlier)
+    day_start = func.date_trunc("day", AccessEvent.occurred_at, bindparam("site_zone", type_=String))
+    # A second sighting need not have qualified for an arrival lookup. Search
+    # beyond the visible page, but never mix records or borrow a later result.
+    previous = (
+        select(*(value.label(key) for key, value in saved.items()))
+        .where(
+            _unnamed_vehicle(AccessEvent), func.coalesce(*own.values()).is_(None),
+            earlier.registration_number == AccessEvent.registration_number,
+            earlier.occurred_at >= day_start, earlier.occurred_at < AccessEvent.occurred_at,
+            earlier.created_at <= bindparam("as_of"),
+            earlier.raw_payload.has_key("vehicle_information"),
+            _unnamed_vehicle(earlier), func.coalesce(*saved.values()).is_not(None),
+        )
+        .order_by(earlier.occurred_at.desc(), earlier.id.desc())
+        .limit(1).correlate(AccessEvent).lateral()
+    )
+    fields = [
+        case((AccessEvent.vehicle_id.is_(None), func.coalesce(value, previous.c[key]))).label(f"vehicle_{key}")
+        for key, value in own.items()
+    ]
+    return EVENT_SUMMARY.outerjoin(previous, true()).add_columns(EVENT_PERSON_NAME, *fields)
+
+
+HISTORY_SUMMARY = _history_query()
 
 
 def _enum_text(value: object) -> str:

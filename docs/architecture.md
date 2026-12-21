@@ -266,7 +266,10 @@ name of the person linked to that event, or null. Reassigning the plate cannot
 relabel old visits. Activity falls back to the recorded visitor name and then
 the plate. For unnamed, unregistered vehicles, the optional `vehicle_description`
 under the plate uses the visit's saved colour, make and short model name.
-It shares the announcement rules for shortening models and needs no new lookup.
+If all three are missing, Activity uses the latest earlier description for the
+exact same plate from an unnamed, unregistered visit on that site-local day.
+This works across pages and filters. It shares the announcement rules for
+shortening models and never triggers a lookup or changes the saved visit.
 Search matches names, plates and sources before pagination. A row
 opens visit details. Its photo button loads the snapshot separately on request.
 

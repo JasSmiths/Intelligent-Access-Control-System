@@ -552,13 +552,37 @@ async def test_console_workload(isolated_resources, tmp_path, size):
         })
 
 
-@pytest.mark.parametrize("size", [16, 10000])
-async def test_activity_name_search_workload(isolated_resources, tmp_path, size, monkeypatch):
+async def measure_activity_page(tmp_path, size, monkeypatch, name, **filters):
     from unittest.mock import AsyncMock
     from app.api.v1 import events
 
     runtime = runtime_config_from_values({key: default for key, (_, default, _) in DEFAULT_DYNAMIC_SETTINGS.items()})
     monkeypatch.setattr(events, "get_runtime_config", AsyncMock(return_value=runtime))
+
+    async def visit():
+        async with AsyncSessionLocal() as session:
+            return (await events.events_history(User(role=UserRole.STANDARD), session, **filters)).items
+
+    measurements, queries = await measure(visit)
+    assert len(queries) == 1 and "profile_photo_data_url" not in queries[0][0]
+    query_plans = await plans(queries)
+    write_evidence(tmp_path / f"activity-{name}-{size}.json", {
+        "dataset": {"events": size}, "measurements": measurements, "query_plans": query_plans,
+    })
+    if size == 10000:
+        for kind in ("actual_plan", "generic_plan"):
+            nodes = list(plan_nodes(query_plans[0][kind]))
+            if filters.get("q"):
+                assert {"ix_access_events_activity", "ix_access_events_visitor_name"} <= {
+                    node.get("Index Name") for node in nodes}
+            for node in nodes:
+                if node.get("Relation Name") == "access_events" and node["Actual Loops"]:
+                    assert node["Actual Rows"] + node.get("Rows Removed by Filter", 0) < 20
+    return measurements["output"]
+
+
+@pytest.mark.parametrize("size", [16, 10000])
+async def test_activity_name_search_workload(isolated_resources, tmp_path, size, monkeypatch):
     await seed_incidents(size)
     async with AsyncSessionLocal() as session:
         person = Person(display_name="Robin Cedar", profile_photo_data_url=BLOB)
@@ -570,26 +594,24 @@ async def test_activity_name_search_workload(isolated_resources, tmp_path, size,
         first.person_id = person.id
         second.raw_payload = {"visitor_pass": {"visitor_name": "Guest: Lee Cedar"}}
         await session.commit()
+    rows = await measure_activity_page(tmp_path, size, monkeypatch, "names", q="cedar")
+    assert [item["registration_number"] for item in rows] == ["SYN2", "SYN1"]
 
-    async def visit():
-        async with AsyncSessionLocal() as session:
-            return (await events.events_history(User(role=UserRole.STANDARD), session, q="cedar")).items
 
-    measurements, queries = await measure(visit)
-    assert [item["registration_number"] for item in measurements["output"]] == ["SYN2", "SYN1"]
-    assert len(queries) == 1 and "profile_photo_data_url" not in queries[0][0]
-    query_plans = await plans(queries)
-    write_evidence(tmp_path / f"activity-names-{size}.json", {
-        "dataset": {"events": size}, "measurements": measurements, "query_plans": query_plans,
-    })
-    if size == 10000:
-        for kind in ("actual_plan", "generic_plan"):
-            nodes = list(plan_nodes(query_plans[0][kind]))
-            assert {"ix_access_events_activity", "ix_access_events_visitor_name"} <= {
-                node.get("Index Name") for node in nodes}
-            for node in nodes:
-                if node.get("Relation Name") == "access_events" and node["Actual Loops"]:
-                    assert node["Actual Rows"] + node.get("Rows Removed by Filter", 0) < 20
+@pytest.mark.parametrize("size", [16, 10000])
+async def test_activity_repeat_plate_workload(isolated_resources, tmp_path, size, monkeypatch):
+    await seed_incidents(size)
+    async with AsyncSessionLocal() as session:
+        first, last = (await session.scalars(select(AccessEvent)
+            .where(AccessEvent.registration_number.in_(["SYN1", f"SYN{size}"]))
+            .order_by(AccessEvent.occurred_at))).all()
+        first.raw_payload = {"vehicle_information": {"colour": "WHITE", "make": "PEUGEOT", "model": "PARTNER HDI"}}
+        last.registration_number = first.registration_number
+        await session.commit()
+
+    rows = await measure_activity_page(tmp_path, size, monkeypatch, "repeat", limit=10)
+    assert len(rows) == 10 and rows[0]["vehicle_description"] == "White Peugeot Partner"
+    assert all("vehicle_description" not in row for row in rows[1:])
 
 
 @pytest.mark.parametrize("size", [16, 10000])

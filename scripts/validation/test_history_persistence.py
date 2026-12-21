@@ -676,7 +676,7 @@ async def test_activity_names_follow_event_links_and_search_across_pages():
                 assert not (await events.events_history(actor, session, q=term)).items
 
 
-async def test_activity_describes_unregistered_vehicles_from_the_visit_only():
+async def test_activity_prefers_the_unregistered_vehicles_own_saved_details():
     from app.models import Vehicle
 
     async with AsyncSessionLocal() as session:
@@ -707,6 +707,49 @@ async def test_activity_describes_unregistered_vehicles_from_the_visit_only():
             assert "vehicle_description" not in rows[str(linked.id)]
             assert "vehicle_description" not in rows[str(malformed.id)]
             assert "private" not in str(rows)
+
+
+async def test_activity_reuses_only_an_earlier_unnamed_exact_plate_on_the_same_site_day():
+    # London midnight is 23:00 UTC in July. Exercise both sides of it and a
+    # second sighting after UTC midnight, outside the first sighting's page.
+    midnight = datetime(2026, 7, 1, 23, tzinfo=UTC)
+    details = {"colour": "WHITE", "make": "PEUGEOT", "model": "PARTNER BLUEHDI PROFESSIONAL"}
+
+    def visit(minutes, info=None, *, plate="AX14VAN", visitor=None, **fields):
+        payload = {}
+        if info is not None:
+            payload["vehicle_information"] = info
+        if visitor:
+            payload["visitor_pass"] = {"visitor_name": visitor}
+        return AccessEvent(id=uuid4(), occurred_at=midnight + timedelta(minutes=minutes),
+            registration_number=plate, decision=AccessDecision.DENIED, direction=AccessDirection.DENIED,
+            confidence=1, source="fixture", raw_payload=payload, **fields)
+
+    async with AsyncSessionLocal() as session:
+        first = visit(1)
+        repeat = visit(100)
+        partial = visit(110, {"colour": "Red"})
+        session.add_all([
+            visit(-1, details), first, visit(5, {"make": "Ford"}), visit(10, details),
+            visit(30, {"colour": "Blue"}, plate="AX14VAM"),
+            visit(40, {"colour": "Black"}, visitor="Named Guest"),
+            visit(50, {"make": [], "model": " "}),
+            visit(60, {"make": "Late"}, created_at=datetime.now(UTC) + timedelta(hours=1)),
+            repeat, partial,
+        ])
+        await session.flush()
+        for actor in (await synthetic_user(UserRole.STANDARD), await synthetic_user()):
+            page = await events.events_history(actor, session, q="AX14VAN", limit=1)
+            assert page.items[0]["vehicle_description"] == "Red"
+            second = await events.events_history(actor, session, q="AX14VAN", limit=1, cursor=page.next_cursor)
+            assert second.items[0]["id"] == str(repeat.id)
+            assert second.items[0]["vehicle_description"] == "White Peugeot Partner"
+            visible = await events.events_history(actor, session, q="AX14VAN", from_="2026-07-02T00:00Z")
+            assert visible.items[1] == second.items[0]
+            earlier = await events.events_history(actor, session, q="AX14VAN", to="2026-07-01T23:04Z")
+            assert earlier.items[0]["id"] == str(first.id)
+            assert "vehicle_description" not in earlier.items[0]
+        assert repeat.raw_payload == {}
 
 
 async def test_formatted_registration_search_and_literal_wildcards(monkeypatch):
